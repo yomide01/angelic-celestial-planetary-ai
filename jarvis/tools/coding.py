@@ -32,14 +32,13 @@ def _python() -> str:
 
 
 def _run(cmd: str, cwd: Path | None = None, timeout: int = 180, env: dict | None = None) -> tuple[int, str]:
-    try:
-        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd], cwd=cwd,
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
-                           creationflags=NO_WINDOW, env=env)
-        return r.returncode, (r.stdout + ("\n" + r.stderr if r.stderr.strip() else "")).strip()
-    except subprocess.TimeoutExpired as e:
-        out = (e.stdout or "") if isinstance(e.stdout, str) else ""
-        return 124, f"{out}\n[stopped after {timeout}s - for servers or long jobs use background=true]"
+    from ..util import run_process
+    code, out, err = run_process(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd], timeout=timeout,
+                                 cwd=cwd, env=env)
+    text = (out + ("\n" + err if err.strip() else "")).strip()
+    if code == 124:
+        text += " - for servers or long jobs use background=true"
+    return code, text
 
 
 def _env_for(p: Path) -> dict:

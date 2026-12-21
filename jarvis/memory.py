@@ -34,6 +34,8 @@ class Memory:
 
     # ── conversation ──
     def add_message(self, role: str, content: str):
+        from .core.redact import redact
+        content = redact(content)   # keys, passwords and card numbers never reach the database
         with self.lock:
             self.db.execute("INSERT INTO messages(ts, role, content) VALUES (?,?,?)", (time.time(), role, content))
             self.db.commit()

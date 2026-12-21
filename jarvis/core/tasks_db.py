@@ -1,0 +1,141 @@
+"""Persistent record of tasks, plan steps and every action Junior takes (data/tasks.db).
+
+This is what lets Junior (and you) tell what was actually done, what failed, and what was abandoned when you
+said stop or changed your mind. It survives restarts, so an interrupted task can be resumed.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+
+from ..config import DATA
+from .redact import redact, redact_args
+
+ACTIVE = ("planned", "running", "waiting_user", "paused")
+
+
+class TaskDB:
+    def __init__(self, path=None):
+        self.path = path or DATA / "tasks.db"
+        self.lock = threading.Lock()
+        self.db = sqlite3.connect(str(self.path), check_same_thread=False)
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS tasks(
+                id INTEGER PRIMARY KEY, created REAL, updated REAL, request TEXT, kind TEXT,
+                status TEXT, goal TEXT, result TEXT, voice INTEGER DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS steps(
+                id INTEGER PRIMARY KEY, task_id INTEGER, idx INTEGER, text TEXT, done_when TEXT,
+                status TEXT, note TEXT, updated REAL);
+            CREATE TABLE IF NOT EXISTS actions(
+                id INTEGER PRIMARY KEY, task_id INTEGER, step_idx INTEGER, ts REAL, tool TEXT, args TEXT,
+                tier TEXT, status TEXT, result TEXT, seconds REAL);
+            CREATE INDEX IF NOT EXISTS actions_task ON actions(task_id);
+            CREATE INDEX IF NOT EXISTS steps_task ON steps(task_id);
+        """)
+        self.db.commit()
+
+    # ── tasks ──
+    def new_task(self, request: str, kind: str = "task", voice: bool = False) -> int:
+        with self.lock:
+            cur = self.db.execute(
+                "INSERT INTO tasks(created, updated, request, kind, status, goal, result, voice) "
+                "VALUES (?,?,?,?,?,?,?,?)", (time.time(), time.time(), redact(request)[:4000], kind, "running",
+                                             "", "", int(voice)))
+            self.db.commit()
+            return cur.lastrowid
+
+    def set_task(self, task_id: int, **fields):
+        if not task_id or not fields:
+            return
+        fields["updated"] = time.time()
+        for k in ("goal", "result", "request"):
+            if k in fields:
+                fields[k] = redact(fields[k])[:4000]
+        cols = ", ".join(f"{k}=?" for k in fields)
+        with self.lock:
+            self.db.execute(f"UPDATE tasks SET {cols} WHERE id=?", (*fields.values(), task_id))
+            self.db.commit()
+
+    def task(self, task_id: int) -> dict | None:
+        with self.lock:
+            row = self.db.execute("SELECT id, created, updated, request, kind, status, goal, result, voice "
+                                  "FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if not row:
+            return None
+        keys = ("id", "created", "updated", "request", "kind", "status", "goal", "result", "voice")
+        return dict(zip(keys, row))
+
+    def unfinished(self, max_age_hours: float = 12) -> list[dict]:
+        cutoff = time.time() - max_age_hours * 3600
+        with self.lock:
+            ids = [r[0] for r in self.db.execute(
+                f"SELECT id FROM tasks WHERE status IN ({','.join('?' * len(ACTIVE))}) AND updated > ? "
+                "ORDER BY id DESC", (*ACTIVE, cutoff))]
+        return [self.task(i) for i in ids]
+
+    def recent_tasks(self, n: int = 10) -> list[dict]:
+        with self.lock:
+            ids = [r[0] for r in self.db.execute("SELECT id FROM tasks ORDER BY id DESC LIMIT ?", (n,))]
+        return [self.task(i) for i in ids]
+
+    # ── plan steps ──
+    def set_plan(self, task_id: int, steps: list[dict]):
+        with self.lock:
+            self.db.execute("DELETE FROM steps WHERE task_id=?", (task_id,))
+            for i, s in enumerate(steps, 1):
+                self.db.execute("INSERT INTO steps(task_id, idx, text, done_when, status, note, updated) "
+                                "VALUES (?,?,?,?,?,?,?)", (task_id, i, redact(s.get("text", ""))[:500],
+                                                           redact(s.get("done_when", ""))[:300],
+                                                           s.get("status", "pending"), "", time.time()))
+            self.db.commit()
+
+    def set_step(self, task_id: int, idx: int, status: str, note: str = ""):
+        with self.lock:
+            self.db.execute("UPDATE steps SET status=?, note=?, updated=? WHERE task_id=? AND idx=?",
+                            (status, redact(note)[:500], time.time(), task_id, idx))
+            self.db.commit()
+
+    def steps(self, task_id: int) -> list[dict]:
+        with self.lock:
+            rows = self.db.execute("SELECT idx, text, done_when, status, note FROM steps WHERE task_id=? "
+                                   "ORDER BY idx", (task_id,)).fetchall()
+        return [dict(zip(("idx", "text", "done_when", "status", "note"), r)) for r in rows]
+
+    # ── actions ──
+    def add_action(self, task_id: int | None, tool: str, args: dict, tier: str, status: str, result: str,
+                   seconds: float = 0.0, step_idx: int = 0) -> int:
+        with self.lock:
+            cur = self.db.execute(
+                "INSERT INTO actions(task_id, step_idx, ts, tool, args, tier, status, result, seconds) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (task_id or 0, step_idx, time.time(), tool,
+                 json.dumps(redact_args(args), ensure_ascii=False, default=str)[:1500], tier, status,
+                 redact(result)[:600], round(seconds, 2)))
+            self.db.commit()
+            return cur.lastrowid
+
+    def actions(self, task_id: int) -> list[dict]:
+        with self.lock:
+            rows = self.db.execute("SELECT step_idx, tool, args, tier, status, result, seconds FROM actions "
+                                   "WHERE task_id=? ORDER BY id", (task_id,)).fetchall()
+        return [dict(zip(("step", "tool", "args", "tier", "status", "result", "seconds"), r)) for r in rows]
+
+    def summary(self, task_id: int, limit: int = 12) -> str:
+        """One line per action: what Junior did and how it ended (for history and reports)."""
+        acts = self.actions(task_id)
+        mark = {"ok": "done", "error": "failed", "cancelled": "cancelled", "timeout": "timed out",
+                "denied": "not allowed", "refused": "refused"}
+        lines = []
+        skip = len(acts) - limit
+        if skip > 0:
+            lines.append(f"({skip} earlier actions)")
+        for a in acts[-limit:]:
+            try:
+                args = json.loads(a["args"])
+            except ValueError:
+                args = {}
+            brief = ", ".join(f"{k}={str(v)[:40]}" for k, v in list(args.items())[:3])
+            lines.append(f"{mark.get(a['status'], a['status'])}: {a['tool']}({brief})")
+        return "; ".join(lines)

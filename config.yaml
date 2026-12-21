@@ -105,8 +105,18 @@ helpers:
 helper_max_steps: 10     # most actions a helper may take for one job
 
 # --- Safety -----------------------------------------------------------------
-# You asked Junior to just do what you tell it, so nothing asks first (false).
-# Set any of these to true to be asked (yes/no) before that kind of action.
+# --- Safety policy -------------------------------------------------------------
+# Every action has a risk tier: read < change < destructive < external < financial.
+# Ordinary changes just happen. These tiers ask you first (remove one to stop being asked for it):
+#   destructive = deletes, overwriting files outside your Code workspace, ending processes, shut down/restart
+#   external    = sending/submitting/publishing, installing apps or packages, git push
+#   financial   = orders and payments (always asks, whatever this list says)
+# Junior never touches Windows / Program Files / its own program files, and never types passwords.
+policy:
+  ask_for: [destructive, external, financial]
+  workspace: ~/Documents/Code      # coding projects: Junior may create and overwrite files here freely
+
+# Older per-kind switches (still honoured: true = also ask for that kind of action)
 safety:
   ask_before_shell_commands: false
   ask_before_file_changes: false    # deletes still go to the Recycle Bin, so they can be undone

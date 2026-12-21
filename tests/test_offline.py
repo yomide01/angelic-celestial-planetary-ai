@@ -7,6 +7,10 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import os  # noqa: E402
+
+# never touch Junior's real memory, logs or settings: everything goes to a throw-away folder
+os.environ["JUNIOR_DATA"] = tempfile.mkdtemp(prefix="junior_test_")
 
 import openai  # noqa: E402
 
@@ -154,7 +158,9 @@ def main():
         check("Progress so far" in sent[-1]["content"] and "laptop_info" in sent[-1]["content"],
               "backup brain gets a hand-over of steps already done")
         check(any("dark mode" in t for _, _, t in mem.profile_facts()), "fact was remembered")
-        check(mem.recent_messages()[-1]["content"] == "Your battery is fine.", "conversation saved")
+        saved = mem.recent_messages()[-1]["content"]
+        check(saved.startswith("Your battery is fine."), "conversation saved")
+        check("done: laptop_info" in saved, "history records the actions really taken")
         check(sent[0]["role"] == "system" and "battery health" in sent[0]["content"], "system prompt knows the laptop")
 
     print("Safety")

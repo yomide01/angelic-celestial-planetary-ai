@@ -34,10 +34,13 @@ class ToolContext:
     on_tool: Callable[[str, dict], None] = lambda name, args: None
     browser: Any = None
     extra: dict = field(default_factory=dict)
+    cancel: Any = None                # threading.Event set when the user says stop (the agent's cancel event)
 
-    def audit(self, name: str, args: Any, out: str):
+    def audit(self, name: str, args: Any, out: str, status: str = "", tier: str = ""):
+        from ..core.redact import redact, redact_args
         line = json.dumps({"time": datetime.datetime.now().isoformat(timespec="seconds"), "tool": name,
-                           "args": args, "result": (out or "")[:300]}, ensure_ascii=False, default=str)
+                           "tier": tier, "status": status, "args": redact_args(args),
+                           "result": redact((out or "")[:300])}, ensure_ascii=False, default=str)
         with open(DATA / "audit.log", "a", encoding="utf-8") as f:
             f.write(line + "\n")
 
@@ -107,36 +110,74 @@ def use_tools(ctx, set: str):
     return f"Unlocked '{set}': {', '.join(names) or '(nothing installed)'}. Use them now."
 
 
+# How long a tool may run before the agent gives up on it (seconds). Long-running tools get more.
+TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "delegate": 180, "web_agent": 180, "browser": 150,
+            "find_files": 150, "market": 120, "analyse_market": 180, "google": 90, "calendar": 90,
+            "look_at_screen": 90, "screen_marks": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120}
+
+
+def _timeout(name: str, args: dict) -> float:
+    if name in ("code_run", "terminal_run"):
+        return float(args.get("timeout") or 180) + 15
+    if name in ("run_powershell", "run_cmd"):
+        return float(args.get("timeout_seconds") or 60) + 10
+    return float(TIMEOUTS.get(name, 120))
+
+
+def _record(ctx: ToolContext, name: str, args: dict, tier: str, status: str, out: str, seconds: float = 0.0):
+    ctx.audit(name, args, out, status, tier)
+    ctx.extra["last_action"] = {"tool": name, "status": status, "tier": tier}
+    db = ctx.extra.get("taskdb")
+    if db is not None:
+        try:
+            db.add_action(ctx.extra.get("task_id"), name, args, tier, status, out, seconds,
+                          step_idx=int(ctx.extra.get("step_idx") or 0))
+        except Exception:
+            log_.exception("couldn't record the action")
+
+
 def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
+    """Run one tool call: policy check (refuse / ask), cancellable execution with a timeout, redacted audit
+    and an action record in the task database."""
+    from ..core import policy, runtime
     t = TOOLS.get(name)
     if t is None:
         return f"Error: there is no tool named {name!r}."
     if not isinstance(args, dict):
         return "Error: the tool arguments must be a JSON object."
-    try:
-        question = t.confirm(args, ctx) if t.confirm else None
-    except Exception:
-        question = f"Run {name} with {json.dumps(args, ensure_ascii=False)[:400]}?"
-    if question and not ctx.confirm(question):
-        out = "The user said no to this action. Don't retry it; ask what they'd like instead."
-        ctx.audit(name, args, out)
-        return out
-    ctx.on_tool(name, args)
     known = (t.parameters or {}).get("properties") or {}
     if known:  # brains sometimes invent extra settings (e.g. max_chars): drop them instead of failing
         dropped = [k for k in args if k not in known]
         args = {k: v for k, v in args.items() if k in known}
         if dropped:
             log_.debug("%s: ignored unknown arguments %s", name, dropped)
-    try:
-        out = t.fn(ctx, **args)
-    except TypeError as e:
-        out = f"Error: wrong arguments for {name}: {e}"
-    except Exception as e:
-        out = f"Error: {type(e).__name__}: {e}"
-    out = "" if out is None else str(out)
-    ctx.audit(name, args, out)
-    return truncate(out, int(ctx.cfg.get("assistant", {}).get("tool_output_chars", 12000)))
+    decision = policy.decide(name, args, ctx.cfg)
+    if decision.refuse:
+        out = f"Refused: {decision.refuse}"
+        _record(ctx, name, args, decision.tier, "refused", out)
+        return out
+    try:   # the tool's own, more detailed question (e.g. the full order details) wins over the generic one
+        question = t.confirm(args, ctx) if t.confirm else None
+    except Exception:
+        question = f"Run {name} with {json.dumps(args, ensure_ascii=False)[:400]}?"
+    question = question or decision.ask
+    if question and not ctx.confirm(question):
+        out = "The user said no to this action. Don't retry it; ask what they'd like instead."
+        _record(ctx, name, args, decision.tier, "denied", out)
+        return out
+    ctx.on_tool(name, args)
+
+    def call():
+        try:
+            return t.fn(ctx, **args)
+        except TypeError as e:
+            if "argument" in str(e):
+                return f"Error: wrong arguments for {name}: {e}"
+            raise
+
+    res = runtime.execute(call, timeout=_timeout(name, args), cancel=ctx.cancel, label=name)
+    _record(ctx, name, args, decision.tier, res.status, res.value, res.seconds)
+    return truncate(res.value, int(ctx.cfg.get("assistant", {}).get("tool_output_chars", 12000)))
 
 
 def load_builtin_tools():

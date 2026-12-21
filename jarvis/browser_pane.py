@@ -23,6 +23,12 @@ from .config import DATA
 
 log = logging.getLogger("junior.browser")
 PROFILE = DATA / "junior_browser"
+def _rt_sleep(seconds: float):
+    """A pause that ends early when the user stops the task (plain sleep outside a tool call)."""
+    from .core import runtime
+    runtime.sleep(seconds)
+
+
 DOWNLOADS = Path(os.path.expanduser("~")) / "Downloads" / "Junior"
 HOME = "https://www.google.com/"
 
@@ -305,7 +311,7 @@ class JuniorBrowser:
         """Background helper: skips YouTube ads the moment 'Skip' is offered (with a real click)."""
         last = 0.0
         while True:
-            time.sleep(1.0)
+            _rt_sleep(1.0)
             try:
                 if not self._ui(lambda: self.form.Visible):
                     continue
@@ -528,10 +534,15 @@ class JuniorBrowser:
 
     @staticmethod
     def _wait(task, timeout: float = 30.0):
+        from .core import runtime
         end = time.time() + timeout
+        n = 0
         while not task.IsCompleted:
             if time.time() > end:
                 raise BrowserError("the page took too long to respond")
+            n += 1
+            if n % 25 == 0:
+                runtime.check()   # "stop" ends a long page wait at once
             time.sleep(0.004)
         if task.IsFaulted:
             raise BrowserError(str(task.Exception.InnerException.Message if task.Exception else "failed"))
@@ -663,15 +674,15 @@ class JuniorBrowser:
 
     def wait_loaded(self, timeout: float = 25.0):
         end = time.time() + timeout
-        time.sleep(0.4)
+        _rt_sleep(0.4)
         while time.time() < end:
             try:
                 if self.js("document.readyState", 5) == "complete":
                     break
             except BrowserError:
                 pass
-            time.sleep(0.3)
-        time.sleep(0.6)  # let scripts draw the page
+            _rt_sleep(0.3)
+        _rt_sleep(0.6)  # let scripts draw the page
 
     def open(self, text: str):
         self.show()
@@ -786,7 +797,7 @@ class JuniorBrowser:
             hit = self.js(f"({FIND_JS}){arg}")
             if hit:
                 hit["frame"] = None
-                time.sleep(0.2)
+                _rt_sleep(0.2)
                 return hit
             if not t.isdigit():  # not on the page itself: look inside embedded frames
                 for fr in self._live_frames()[:8]:
@@ -816,7 +827,7 @@ class JuniorBrowser:
         hit["x"] += box["x"]
         hit["y"] += box["y"]
         hit["frame"] = fr
-        time.sleep(0.2)
+        _rt_sleep(0.2)
         return hit
 
     def _glide(self, x: float, y: float, buttons: int = 0):
@@ -834,7 +845,7 @@ class JuniorBrowser:
             e = t * t * (3 - 2 * t)          # ease in and out
             self.cdp("Input.dispatchMouseEvent", {**ev, "x": x0 + (x - x0) * e, "y": y0 + (y - y0) * e})
             if steps > 1:
-                time.sleep(0.008)
+                _rt_sleep(0.008)
         self._cur = (x, y)
 
     def _pointer(self, x: float, y: float, ms: int = 0, state: str = "move"):
@@ -868,21 +879,21 @@ class JuniorBrowser:
             hit = self._find(target)
             x, y = self._settle(hit)
         self._mouse(x, y, 2 if double else 1, button)
-        time.sleep(0.8)
+        _rt_sleep(0.8)
         self.wait_loaded(10)
 
     def _settle(self, hit: dict) -> tuple[float, float]:
         """Move the pointer over the target, let the page react (menus close, things shift), then aim again."""
         x, y = hit["x"], hit["y"]
         self._glide(x, y)
-        time.sleep(0.15)
+        _rt_sleep(0.15)
         if hit.get("frame") is None and not hit.get("xy"):
             r = self.js("(() => { const e = window.__juniorLast; if (!e || !e.isConnected) return null; "
                         "const r = e.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()")
             if r and (abs(r["x"] - x) > 2 or abs(r["y"] - y) > 2):
                 x, y = r["x"], r["y"]
                 self._glide(x, y)
-                time.sleep(0.1)
+                _rt_sleep(0.1)
         return x, y
 
     def hover(self, target: str = "", x: float | None = None, y: float | None = None):
@@ -891,7 +902,7 @@ class JuniorBrowser:
             x, y = hit["x"], hit["y"]
         self._glide(x - 6, y)           # arrive like a real pointer, so hover menus open
         self._glide(x, y)
-        time.sleep(0.9)
+        _rt_sleep(0.9)
 
     def drag(self, source: str = "", dest: str = "", dx: float = 0, dy: float = 0,
              x: float | None = None, y: float | None = None):
@@ -908,18 +919,18 @@ class JuniorBrowser:
         self._pointer(x, y, 0, "down")
         self.cdp("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left",
                                               "buttons": 1, "clickCount": 1})
-        time.sleep(0.05)
+        _rt_sleep(0.05)
         self._pointer(x2, y2, 16 * 45, "move")   # the pressed arrow travels with the drag
         steps = 16
         for i in range(1, steps + 1):
             self.cdp("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x + (x2 - x) * i / steps,
                                                   "y": y + (y2 - y) * i / steps, "button": "left", "buttons": 1})
-            time.sleep(0.025)
+            _rt_sleep(0.025)
         self.cdp("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x2, "y": y2, "button": "left",
                                               "buttons": 0, "clickCount": 1})
         self._pointer(x2, y2, 0, "up")
         self._cur = (x2, y2)
-        time.sleep(0.6)
+        _rt_sleep(0.6)
 
     KEYS = {"enter": ("Enter", "Enter", 13, "\r"), "return": ("Enter", "Enter", 13, "\r"),
             "tab": ("Tab", "Tab", 9, ""), "escape": ("Escape", "Escape", 27, ""), "esc": ("Escape", "Escape", 27, ""),
@@ -1003,7 +1014,7 @@ class JuniorBrowser:
                     raise BrowserError(f"that drop-down has no option like {text!r}")
                 return
             self._mouse(*self._settle(hit))
-            time.sleep(0.15)
+            _rt_sleep(0.15)
             if clear:
                 self.key("ctrl+a")
                 self.key("Backspace")
@@ -1022,9 +1033,9 @@ class JuniorBrowser:
             for ch in text:
                 self._type_char(ch)
         if submit:
-            time.sleep(0.25)
+            _rt_sleep(0.25)
             self.key("Enter")
-            time.sleep(1.0)
+            _rt_sleep(1.0)
             self.wait_loaded(15)
 
     def scroll(self, direction: str = "down", amount: int = 700, target: str = "",
@@ -1033,7 +1044,7 @@ class JuniorBrowser:
         d = (direction or "down").lower()
         if d in ("top", "bottom"):
             self.js("window.scrollTo(0, %s)" % ("0" if d == "top" else "document.body.scrollHeight"))
-            time.sleep(0.5)
+            _rt_sleep(0.5)
             return d
         if target:
             hit = self._find(target, scroll=False)
@@ -1046,7 +1057,7 @@ class JuniorBrowser:
         before = self.js("[scrollX, scrollY]")
         self._glide(x, y)
         self.cdp("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy})
-        time.sleep(0.6)
+        _rt_sleep(0.6)
         return "moved" if target or before != self.js("[scrollX, scrollY]") else "no movement (maybe the end)"
 
     # ── following the page over time ──
@@ -1082,7 +1093,7 @@ class JuniorBrowser:
         while time.time() < end:
             if cancel is not None and cancel.is_set():
                 return "Stopped watching."
-            time.sleep(1.5)
+            _rt_sleep(1.5)
             cur = self._snapshot()
             text = cur.get("t", "")
             took = int(time.time() - start)

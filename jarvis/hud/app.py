@@ -875,7 +875,7 @@ class Hud:
     def request_permission(self, question: str) -> bool:
         from .speak import clean_for_speech
         pid = uuid.uuid4().hex[:10]
-        entry = {"ev": threading.Event(), "ok": False}
+        entry = {"ev": threading.Event(), "ok": False, "question": question}
         self.permissions[pid] = entry
         was_open = self.panel_open
         if self.stealth:
@@ -894,7 +894,14 @@ class Hud:
             if not entry["ev"].is_set():
                 self.voice_perm = pid
                 self.listener.begin(follow_up=True)
-        answered = entry["ev"].wait(180)
+        end = time.time() + 180
+        answered = False
+        while time.time() < end:   # "stop" while the question is up counts as no
+            if entry["ev"].wait(0.25):
+                answered = True
+                break
+            if self.agent and self.agent.cancel.is_set():
+                break
         self.voice_perm = None
         self.listener.cancel()
         self.permissions.pop(pid, None)
@@ -1203,6 +1210,8 @@ class Hud:
 def setup_logging():
     DATA.mkdir(parents=True, exist_ok=True)
     handler = RotatingFileHandler(DATA / "hud.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+    from ..core.redact import RedactingFilter
+    handler.addFilter(RedactingFilter())   # no key, password or card number is ever written to the log
     logging.basicConfig(level=logging.INFO, handlers=[handler],
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if sys.stdout is None:
@@ -1283,6 +1292,20 @@ def serve_instance_requests(server: socket.socket, hud: Hud):
                         "queued_jobs": hud.jobs.qsize(), "speaking": getattr(hud.speaker, "speaking", None),
                         "brains": [(b.name, b.model, b.state()) for b in hud.router.brains],
                     }).encode())
+                elif cmd == b"pending":   # the approval questions waiting for an answer (testing)
+                    conn.sendall(json.dumps([{"id": k, "question": v.get("question", "")}
+                                             for k, v in list(hud.permissions.items())]).encode())
+                elif cmd in (b"answer yes", b"answer no"):   # same as the Allow / Deny buttons
+                    for pid in list(hud.permissions):
+                        hud.answer_permission(pid, cmd.endswith(b"yes"))
+                elif cmd == b"stop":   # same as Esc / saying "stop"
+                    hud.stop()
+                elif cmd.startswith(b"tasks"):   # recent tasks with their recorded actions (testing)
+                    db = hud.ctx.extra.get("taskdb")
+                    rows = []
+                    for t in (db.recent_tasks(int(cmd.split()[1]) if len(cmd.split()) > 1 else 3) if db else []):
+                        rows.append({**t, "actions": db.actions(t["id"]), "steps": db.steps(t["id"])})
+                    conn.sendall(json.dumps(rows, default=str).encode())
                 elif cmd == b"show":
                     hud.show_panel(focus=True)
                 elif cmd == b"hide":

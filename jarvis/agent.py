@@ -67,9 +67,28 @@ class Agent:
         self.laptop_summary = laptop.summary()
         self.last_model_check = time.time()
         self.last_brain: Brain | None = None
-        self.cancel = threading.Event()   # set to stop the current task between steps
+        self.cancel = threading.Event()   # set to stop the current task (also ends running tools: core.runtime)
         self.voice = False                # True while answering a spoken request
         self.groups: set[str] = set()
+        ctx.cancel = self.cancel
+        if "taskdb" not in ctx.extra:
+            from .core.tasks_db import TaskDB
+            ctx.extra["taskdb"] = TaskDB()
+        self.db = ctx.extra["taskdb"]
+        self.task_id: int | None = None
+
+    def _finish(self, text: str, status: str) -> str:
+        """End the current task: record its outcome, and keep in history what was really done."""
+        summary = ""
+        if self.task_id:
+            self.db.set_task(self.task_id, status=status, result=text)
+            summary = self.db.summary(self.task_id)
+        stored = text
+        if summary:
+            label = {"cancelled": "stopped by the user", "failed": "failed"}.get(status, status)
+            stored = f"{text}\n[task {label}; actions: {summary}]"
+        self.memory.add_message("assistant", stored)
+        return text
 
     # ── prompt ──
     def system_prompt(self, brain: Brain, user_text: str) -> str:
@@ -252,6 +271,9 @@ class Agent:
         except Exception:
             pass
         self.memory.add_message("user", user_text)
+        self.ctx.cancel = self.cancel
+        self.task_id = self.db.new_task(user_text, voice=voice)
+        self.ctx.extra["task_id"] = self.task_id
         steps: list[dict] = []
         a = self.cfg["assistant"]
         max_steps = int(a.get("max_tool_steps", 30))
@@ -273,9 +295,7 @@ class Agent:
                 steps, round_steps = [], 0
             round_steps += 1
             if self.cancel.is_set():
-                text = "Okay, I stopped."
-                self.memory.add_message("assistant", text)
-                return text
+                return self._finish("Okay, I stopped.", "cancelled")
             self.groups |= set(self.ctx.extra.get("unlock") or [])
             schemas = toolreg.schemas(self.groups)
             tool_tokens = est_tokens(schemas)
@@ -284,9 +304,7 @@ class Agent:
                     lambda b: self.build_messages(b, history, user_text, steps, tool_tokens), tools=schemas,
                     cancel=self.cancel, stick=bool(steps))   # later steps of a task stay on the same brain
             except AllBrainsBusy as e:
-                text = str(e)
-                self.memory.add_message("assistant", text)
-                return text
+                return self._finish(str(e), "cancelled" if self.cancel.is_set() else "failed")
             self.last_brain = brain
             choice = resp.choices[0]
             msg = choice.message
@@ -311,6 +329,10 @@ class Agent:
                         out = "Error: the arguments were not valid JSON. Try again."
                     results.append({"role": "tool", "tool_call_id": tc["id"], "content": out})
                     log.append((name, args, out))
+                    if self.cancel.is_set():
+                        break
+                if self.cancel.is_set():   # stopped mid-way: don't run the rest of this step's calls
+                    return self._finish("Okay, I stopped.", "cancelled")
                 steps.append({"brain": brain.key, "assistant": assistant, "results": results, "calls": log})
                 continue
             text = (msg.content or "").strip()
@@ -324,9 +346,6 @@ class Agent:
             if not text:
                 text = ("(My reply got cut off. Ask me to continue.)" if choice.finish_reason == "length"
                         else "(I came back with an empty reply. Please try again.)")
-            self.memory.add_message("assistant", text)
-            return text
-        text = ("I've been at this a long time and paused here. My progress is saved: say \"continue\" and "
-                "I'll pick it up where I stopped.")
-        self.memory.add_message("assistant", text)
-        return text
+            return self._finish(text, "done")
+        return self._finish("I've been at this a long time and paused here. My progress is saved: say \"continue\" "
+                            "and I'll pick it up where I stopped.", "paused")

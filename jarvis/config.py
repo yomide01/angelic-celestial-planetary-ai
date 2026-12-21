@@ -1,13 +1,16 @@
 """Paths and configuration loading."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import yaml
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "data"          # memory, logs, caches, browser profile (private, git-ignored)
+# memory, logs, caches, browser profile (private, git-ignored). Tests point JUNIOR_DATA at a temporary folder
+# so they never touch the real memory, logs or settings.
+DATA = Path(os.environ["JUNIOR_DATA"]) if os.environ.get("JUNIOR_DATA") else ROOT / "data"
 SKILLS = ROOT / "skills"      # skills Jarvis wrote for itself (with your approval)
 
 
