@@ -52,6 +52,7 @@ class Brain:
     group: str = ""          # the brain slot this belongs to (main / backup-1 / backup-2)
     fixed: bool = False      # an extra model of a slot: never auto-replaced, just switched off if it goes away
     extra: dict = field(default_factory=dict)  # extra request fields (e.g. reasoning_effort) from config
+    roles: dict = field(default_factory=dict)  # role scores from config, overriding the registry (core.models)
 
     @property
     def label(self) -> str:
@@ -95,6 +96,7 @@ def build_brains(cfg: dict) -> list[Brain]:
             vision=vision_cfg is True,
             vision_auto=str(vision_cfg).lower() == "auto",
             extra=dict(b.get("extra") or {}),
+            roles=dict(b.get("roles") or {}),
         )
         brain.group = brain.name
         if key:
@@ -111,7 +113,7 @@ def build_brains(cfg: dict) -> list[Brain]:
             brains.append(dataclasses.replace(
                 brain, name=f"{brain.name}~{model}", configured_model=model, prefer=[], fixed=True,
                 vision=opts.get("vision", brain.vision) is True, vision_auto=False,
-                extra=dict(opts.get("extra", brain.extra) or {})))
+                extra=dict(opts.get("extra", brain.extra) or {}), roles=dict(opts.get("roles") or {})))
     return brains
 
 
@@ -221,7 +223,9 @@ class AllBrainsBusy(RuntimeError):
     pass
 
 
-REST_FILE = Path(__file__).resolve().parent.parent / "data" / "brain_rests.json"
+from .config import DATA  # noqa: E402
+
+REST_FILE = DATA / "brain_rests.json"
 _REST_LOCK = threading.Lock()
 LONG_REST = 600.0      # rests longer than this (used-up daily quotas...) are remembered across restarts
 
@@ -277,21 +281,28 @@ class BrainRouter:
         return [b for b in self.brains if b.disabled is None and b.model]
 
     def _next(self, need_vision: bool, skip: set[str], avoid_groups: set[str] = frozenset(),
-              stick: bool = False) -> Brain | None:
+              stick: bool = False, role: str | None = None, prefer_not: frozenset = frozenset()) -> Brain | None:
+        """The best ready brain: by capability for the role (core.models), else in config order.
+        `prefer_not` (model ids) are only used when nothing else is free, e.g. so the verifier isn't the
+        model that did the work."""
+        from .core import models
         now = time.time()
         if stick and self.active_name and now - self.active_at < self.stick_for and not avoid_groups:
             # keep a task on the brain that just answered (fast, and it knows the conversation's details)
             b = next((x for x in self.brains if x.name == self.active_name), None)
-            if b and b.name not in skip and b.ready(now) and (b.vision or not need_vision):
+            if (b and b.name not in skip and b.ready(now) and (b.vision or not need_vision)
+                    and b.model not in prefer_not):
                 return b
         fallback = None
-        for b in self.brains:
+        for b in models.rank(self.brains, role):
             if b.name in skip or not b.ready(now):
                 continue
             if need_vision and not b.vision:
                 continue
-            if b.group in avoid_groups:
-                fallback = fallback or b   # same provider: only if no other provider is free
+            if role and models.score(b, role) <= 0:
+                continue
+            if b.group in avoid_groups or b.model in prefer_not:
+                fallback = fallback or b   # same provider / same model: only if no other is free
                 continue
             return b
         return fallback
@@ -315,7 +326,7 @@ class BrainRouter:
 
     def complete(self, build_messages: Callable[[Brain], list], tools: list | None = None,
                  need_vision: bool = False, max_tokens: int | None = None, cancel: threading.Event | None = None,
-                 stick: bool = False):
+                 stick: bool = False, role: str | None = None, prefer_not: frozenset = frozenset()):
         """Send a chat request to the best available brain. Returns (brain, response).
 
         Speed: the best brain gets the first `hedge_after` seconds. If it hasn't answered by then, the next
@@ -340,7 +351,7 @@ class BrainRouter:
             if cancel is not None and cancel.is_set():
                 raise AllBrainsBusy("Okay, I stopped.")
             if not pending:
-                brain = self._next(need_vision, skip, stick=stick)
+                brain = self._next(need_vision, skip, stick=stick, role=role, prefer_not=prefer_not)
                 if brain is None:
                     # Every brain is resting. Free tiers often recover in seconds: wait if it's short.
                     soon = [b.cooldown_until - time.time() for b in self.brains
@@ -366,7 +377,7 @@ class BrainRouter:
             if not done:
                 # the current brain is slow: ask another provider at the same time
                 busy = {b.name for b in pending.values()} | {b.group for b in pending.values()}
-                other = self._next(need_vision, skip | busy, avoid_groups=busy)
+                other = self._next(need_vision, skip | busy, avoid_groups=busy, role=role, prefer_not=prefer_not)
                 hedges += 1
                 hedge_at = time.time() + self.hedge_after if hedges < 2 else float("inf")
                 if other is not None:
@@ -392,7 +403,8 @@ class BrainRouter:
                 for loser in pending.values():  # still thinking after a faster brain answered: only that
                     self._rest(loser, self.slow_rest, "slow right now")   # model rests, briefly
                     log.info("%s answered first; %s rests %ds", brain.name, loser.name, self.slow_rest)
-                self._after_success(brain, resp, problems)
+                # planner / verifier / vision calls don't take the task over: the working model keeps it
+                self._after_success(brain, resp, problems, track=role in (None, "executor", "coder"))
                 return brain, resp
         for loser in pending.values():
             self._rest(loser, self.slow_rest, "slow right now")
@@ -405,7 +417,7 @@ class BrainRouter:
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
         ]}]
-        brain, resp = self.complete(lambda _b: msgs, need_vision=True, max_tokens=4096)
+        brain, resp = self.complete(lambda _b: msgs, need_vision=True, max_tokens=4096, role="vision")
         return (resp.choices[0].message.content or "").strip(), brain
 
     # ── internals ──
@@ -447,14 +459,15 @@ class BrainRouter:
             brain.strikes += 1
             self._rest(brain, min(wait * 2 ** (brain.strikes - 1), 1800.0), reason)
 
-    def _after_success(self, brain: Brain, resp, problems: list[str]):
+    def _after_success(self, brain: Brain, resp, problems: list[str], track: bool = True):
         brain.strikes = 0
-        self.active_at = time.time()
-        if self.active_name != brain.name:
-            # Switching is invisible to the user (Junior is one mind); it's only logged.
-            log.info("now thinking with %s (%s)%s", brain.name, brain.model,
-                     f" because {'; '.join(problems)}" if problems else "")
-            self.active_name = brain.name
+        if track:
+            self.active_at = time.time()
+            if self.active_name != brain.name:
+                # Switching is invisible to the user (Junior is one mind); it's only logged.
+                log.info("now thinking with %s (%s)%s", brain.name, brain.model,
+                         f" because {'; '.join(problems)}" if problems else "")
+                self.active_name = brain.name
         served = getattr(resp, "model", None)
         if served and self.watcher and not _same_model(brain.model, served):
             self.watcher.note_redirect(brain, served)

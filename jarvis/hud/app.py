@@ -126,6 +126,10 @@ class Bridge:
         self._hud.answer_permission(str(pid), bool(ok))
         return True
 
+    def dismiss_task(self, tid):
+        self._hud.dismiss_task(int(tid))
+        return True
+
     def save_keys(self, keys):
         return self._hud.save_keys(keys if isinstance(keys, dict) else {})
 
@@ -207,6 +211,7 @@ class Hud:
         self._last_level = -1.0
         self.permissions: dict[str, dict] = {}
         self.voice_perm: str | None = None
+        self.question: dict | None = None                  # a clarifying question waiting for your answer
         self.jobs: queue.Queue = queue.Queue()
         self.agent = None
         self.memory = Memory(DATA / "memory.db")
@@ -614,9 +619,9 @@ class Hud:
             self.set_state("thinking", "Understanding")
 
     def start_listening(self):
-        if self.busy and not self.voice_perm:
+        if self.busy and not (self.voice_perm or self.question):
             return
-        self.listener.begin()
+        self.listener.begin(follow_up=bool(self.question))
 
     def cancel_listening(self):
         self.listener.cancel()
@@ -643,7 +648,21 @@ class Hud:
         self.emit(type="you", text=text, voice=True)
         self.submit(text, voice=True)
 
+    def _answers_question(self, text: str) -> bool:
+        """While a clarifying question is open, what you type or say is its answer ("stop" still stops)."""
+        if not self.question:
+            return False
+        if STOP_NOW.match(text):
+            self.stop()
+        else:
+            self.answer_question(text)
+        self.listener.resume()
+        return True
+
     def on_heard_nothing(self, follow_up: bool):
+        if self.question:
+            self.set_state("asking", "Type or say your answer")
+            return
         if self.voice_perm or self.permissions:
             self.set_state("asking")
             return
@@ -704,6 +723,8 @@ class Hud:
                 "and that one was already transcribed. If it's a real password, change it. For sign-ins I open the "
                 "page and you type the password yourself (my browser stays signed in after that). Say \"show your "
                 "browser\" if it's hidden.", voice)
+            return
+        if self._answers_question(text):
             return
         if EARS_OFF.search(text):
             self.memory.add_message("user", text)
@@ -1173,6 +1194,9 @@ class Hud:
         load_skills(SKILLS, self.notice)
         laptop.get_profile()
         self.agent = Agent(self.cfg, self.router, self.memory, self.ctx, self.watcher)
+        self.ctx.extra["ask_user"] = self.ask_user
+        self.ctx.extra["on_plan"] = self.show_plan
+        interrupted = self.agent.db.mark_interrupted()   # tasks cut off by the last shutdown / crash
         threading.Thread(target=self._worker, name="worker", daemon=True).start()
         try:
             self.hotkey_ok = winutil.start_hotkey(self.hotkey_text, self.on_hotkey)
@@ -1204,6 +1228,73 @@ class Hud:
             self.open_setup()
         elif self.hcfg.get("greet_on_start", True) and not self.locked:
             self.greet("start")
+        if interrupted:
+            self.offer_resume(interrupted[0])
+
+    # ── orchestration in the panel: the plan, questions, resuming ──
+    def show_plan(self):
+        db, tid = self.agent.db, self.ctx.extra.get("task_id")
+        steps = db.steps(tid) if tid else []
+        if not steps:
+            return
+        t = db.task(tid) or {}
+        self.emit(type="plan", id=tid, status=t.get("status", ""), verified=t.get("verified", ""),
+                  steps=[{"idx": s["idx"], "text": s["text"], "status": s["status"], "note": s["note"]}
+                         for s in steps])
+
+    def offer_resume(self, task: dict):
+        steps = self.agent.db.steps(task["id"])
+        done = sum(1 for s in steps if s["status"] == "done")
+        progress = f" ({done} of {len(steps)} steps done)" if steps else ""
+        self.emit(type="resume", id=task["id"], request=task["request"][:300], progress=progress)
+        log.info("offered to resume task %s", task["id"])
+
+    def dismiss_task(self, tid: int):
+        t = self.agent.db.task(int(tid))
+        if t and t["status"] in ("interrupted", "paused", "cancelled", "incomplete", "failed"):
+            self.agent.db.set_task(int(tid), status="dismissed")
+
+    def ask_user(self, question: str, choices: list[str]) -> str | None:
+        """Show a question (and say it, for a spoken request) and wait for the answer: typed, clicked or spoken.
+        Returns the answer, "" if none came in time, or None if you stopped the task."""
+        qid = uuid.uuid4().hex[:10]
+        entry = {"id": qid, "ev": threading.Event(), "answer": "", "question": question}
+        self.question = entry
+        restealth = self.stealth
+        if self.stealth:
+            self.stealth = False
+            self.update_dot()
+        self.show_panel(focus=True)
+        self.set_state("asking", "Question for you")
+        self.emit(type="question", id=qid, question=question, choices=choices)
+        self.memory.add_message("assistant", f"[asked] {question}")
+        by_voice = bool(self.agent and self.agent.voice)
+        if by_voice:
+            from .speak import clean_for_speech
+            self.speaker.say(clean_for_speech(question, limit=240))
+            if not entry["ev"].is_set():
+                self.listener.begin(follow_up=True)
+        end = time.time() + float(self.hcfg.get("question_timeout", 600))
+        stopped = False
+        while time.time() < end:
+            if entry["ev"].wait(0.25):
+                break
+            if self.agent and self.agent.cancel.is_set():
+                stopped = True
+                break
+        self.question = None
+        self.emit(type="question_done", id=qid)
+        if restealth:
+            self.enter_stealth()
+        self.set_state("thinking")
+        return None if stopped else entry["answer"]
+
+    def answer_question(self, text: str):
+        q = self.question
+        if q:
+            q["answer"] = text
+            q["ev"].set()
+            self.memory.add_message("user", text)
 
 
 # ── process plumbing ──
@@ -1292,6 +1383,9 @@ def serve_instance_requests(server: socket.socket, hud: Hud):
                         "queued_jobs": hud.jobs.qsize(), "speaking": getattr(hud.speaker, "speaking", None),
                         "brains": [(b.name, b.model, b.state()) for b in hud.router.brains],
                     }).encode())
+                elif cmd == b"question":   # the clarifying question waiting for an answer, if any (testing)
+                    q = hud.question
+                    conn.sendall(json.dumps({"id": q["id"], "question": q["question"]} if q else None).encode())
                 elif cmd == b"pending":   # the approval questions waiting for an answer (testing)
                     conn.sendall(json.dumps([{"id": k, "question": v.get("question", "")}
                                              for k, v in list(hud.permissions.items())]).encode())

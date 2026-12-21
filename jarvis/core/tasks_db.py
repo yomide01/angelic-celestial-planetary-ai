@@ -34,7 +34,27 @@ class TaskDB:
             CREATE INDEX IF NOT EXISTS actions_task ON actions(task_id);
             CREATE INDEX IF NOT EXISTS steps_task ON steps(task_id);
         """)
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(tasks)")}
+        if "verified" not in cols:   # added in Phase 1: the verifier's verdict ("" = not checked)
+            self.db.execute("ALTER TABLE tasks ADD COLUMN verified TEXT DEFAULT ''")
         self.db.commit()
+
+    def mark_interrupted(self) -> list[dict]:
+        """At start-up: tasks that were running when Junior stopped become 'interrupted' (resumable)."""
+        found = [t for t in self.unfinished(24) if t["status"] in ("running", "waiting_user", "planned")]
+        for t in found:
+            self.set_task(t["id"], status="interrupted")
+            t["status"] = "interrupted"
+        return found
+
+    def resumable(self, max_age_hours: float = 24) -> dict | None:
+        """The most recent task, if it was left unfinished (interrupted, paused, stopped or incomplete)."""
+        last = self.recent_tasks(1)
+        t = last[0] if last else None
+        if (t and t["status"] in ("interrupted", "paused", "cancelled", "incomplete", "failed")
+                and time.time() - t["updated"] < max_age_hours * 3600):
+            return t
+        return None
 
     # ── tasks ──
     def new_task(self, request: str, kind: str = "task", voice: bool = False) -> int:
@@ -60,11 +80,11 @@ class TaskDB:
 
     def task(self, task_id: int) -> dict | None:
         with self.lock:
-            row = self.db.execute("SELECT id, created, updated, request, kind, status, goal, result, voice "
+            row = self.db.execute("SELECT id, created, updated, request, kind, status, goal, result, voice, verified "
                                   "FROM tasks WHERE id=?", (task_id,)).fetchone()
         if not row:
             return None
-        keys = ("id", "created", "updated", "request", "kind", "status", "goal", "result", "voice")
+        keys = ("id", "created", "updated", "request", "kind", "status", "goal", "result", "voice", "verified")
         return dict(zip(keys, row))
 
     def unfinished(self, max_age_hours: float = 12) -> list[dict]:

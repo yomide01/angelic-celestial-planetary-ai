@@ -105,6 +105,16 @@ helpers:
 helper_max_steps: 10     # most actions a helper may take for one job
 
 # --- Safety -----------------------------------------------------------------
+# --- Orchestrator ---------------------------------------------------------------
+# Multi-step requests get a plan (shown in the panel), are worked step by step, then checked by a second model.
+# Each job goes to the model best at it (planner / executor / coder / verifier / vision / fast): see
+# scripts/bench_models.py, which measures the models and writes data/model_bench.json.
+# To add a paid model for the hard roles, add it as a brain with e.g.  roles: {planner: 10, verifier: 10, coder: 10}
+orchestrator:
+  plan: true           # plan multi-step requests first
+  verify: true         # check the work against the request before answering
+  fix_rounds: 1        # if the check finds a problem: one more round to fix it, then report honestly
+
 # --- Safety policy -------------------------------------------------------------
 # Every action has a risk tier: read < change < destructive < external < financial.
 # Ordinary changes just happen. These tiers ask you first (remove one to stop being asked for it):

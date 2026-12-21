@@ -98,5 +98,7 @@ def for_prompt() -> str:
     items = list(reversed(_load()))[:SHOWN]
     if not items:
         return ""
-    return ("Lessons from the user's past corrections (follow them; newest first):\n" +
+    return ("Lessons from the user's past corrections (newest first). Follow each one only in the situation it "
+            "describes (a rule about coding applies to coding work only), and never state something untrue to "
+            "satisfy one - e.g. don't report test results when no tests ran:\n" +
             "\n".join(f"- {it['text']}" for it in items))

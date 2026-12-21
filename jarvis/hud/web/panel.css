@@ -68,6 +68,23 @@ header { display: flex; align-items: center; gap: 8px; padding: 10px 10px 8px 14
 .btn.primary { background: rgba(var(--c), .25); border-color: rgba(var(--c), .6); color: #fff; }
 .btn.small { padding: 4px 9px; font-size: 12px; }
 
+/* ── a task's plan, live: one row per step ── */
+.plan { align-self: stretch; border-radius: 12px; background: rgba(var(--c), .06); border: 1px solid rgba(var(--c), .22); padding: 8px 10px; }
+.plan h4 { margin: 0 0 5px; font-size: 11px; letter-spacing: 1px; text-transform: uppercase; color: rgb(var(--c)); display: flex; gap: 8px; }
+.plan h4 span { flex: 1; }
+.plan h4 em { font-style: normal; text-transform: none; letter-spacing: 0; color: #9fb4d6; }
+.plan ol { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 3px; }
+.plan li { display: flex; gap: 7px; font-size: 12px; color: #c9d8f0; }
+.plan li i { font-style: normal; width: 14px; flex: none; text-align: center; color: #5f7397; }
+.plan li.done i { color: #6fe3b4; } .plan li.done { color: #9fb4d6; }
+.plan li.running i { color: rgb(var(--c)); } .plan li.running { color: #fff; }
+.plan li.failed i, .plan li.failed { color: #ff8a80; }
+.plan li small { display: block; color: #7f95b8; font-size: 11px; }
+.plan .bad { color: #ffb08a; font-size: 11px; margin-top: 5px; }
+.plan .actions { margin-top: 6px; }
+#card .choices { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+#card .hint { font-size: 11px; color: #8ba3c7; margin: 0; }
+
 #toast { margin: 0 10px 8px; padding: 7px 11px; border-radius: 10px; background: rgba(255,184,77,.10); border: 1px solid rgba(255,184,77,.35); color: #ffe2b8; font-size: 12px; }
 
 #bar { display: flex; align-items: center; gap: 6px; margin: 0 10px 4px; padding: 5px; border-radius: 14px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.09); }

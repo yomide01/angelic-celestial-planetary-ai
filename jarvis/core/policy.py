@@ -28,7 +28,7 @@ READ_TOOLS = {
     "self_status", "voice_status", "web_search", "read_webpage", "use_tools", "delegate", "look_through_camera",
     "ui_tree", "screen_marks", "list_windows", "reminders_list", "processes_list", "calendar_list",
     "analyse_market", "find_platforms", "ide_status", "ide_problems", "git_status", "git_diff", "ask_user",
-    "terminal_read", "task",
+    "terminal_read", "task", "step",
 }
 SHELL_DESTRUCTIVE = re.compile(
     r"\b(remove-item|rm|rmdir|del|erase|rd|format(-volume)?|clear-disk|diskpart|stop-process|taskkill|kill|"

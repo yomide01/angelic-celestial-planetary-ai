@@ -113,7 +113,8 @@ def use_tools(ctx, set: str):
 # How long a tool may run before the agent gives up on it (seconds). Long-running tools get more.
 TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "delegate": 180, "web_agent": 180, "browser": 150,
             "find_files": 150, "market": 120, "analyse_market": 180, "google": 90, "calendar": 90,
-            "look_at_screen": 90, "screen_marks": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120}
+            "look_at_screen": 90, "screen_marks": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120,
+            "ask_user": 660}
 
 
 def _timeout(name: str, args: dict) -> float:
@@ -182,7 +183,7 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
 
 def load_builtin_tools():
     # Importing the modules registers their tools.
-    from . import apps, browser, files, memory_tools, power, screen, selftools, shell, system, web  # noqa: F401
+    from . import apps, browser, files, memory_tools, orchestration, power, screen, selftools, shell, system, web  # noqa: F401,E501
     import importlib
     import logging
     from .. import tasks  # noqa: F401  (the long-job notebook)

@@ -17,6 +17,7 @@ from . import laptop
 from . import tasks
 from . import tools as toolreg
 from .brains import AllBrainsBusy, Brain
+from .core import orchestrator as orch
 from .util import est_tokens, truncate
 
 RECHECK_MODELS_EVERY = 12 * 3600
@@ -83,6 +84,7 @@ class Agent:
         if self.task_id:
             self.db.set_task(self.task_id, status=status, result=text)
             summary = self.db.summary(self.task_id)
+            self._emit_plan()
         stored = text
         if summary:
             label = {"cancelled": "stopped by the user", "failed": "failed"}.get(status, status)
@@ -120,7 +122,9 @@ class Agent:
         parts.append(
             "How you work:\n"
             "- The user has authorised you to act on their requests: do it straight away with your tools, without "
-            "asking for permission or confirmation. Only ask a question when the request is genuinely unclear.\n"
+            "asking for permission or confirmation (risky actions are confirmed for you automatically). Only ask a "
+            "question when a required detail is genuinely missing: then use `ask_user`, which waits for the answer, "
+            "and carry on with it.\n"
             "- Report outcomes, not methods: \"Done, Spotify is open.\" Never show or read out commands, code, tool "
             "names, file paths or technical steps unless the user asks for them.\n"
             "- Check facts with tools; never claim something worked unless a tool confirmed it. If something "
@@ -272,8 +276,29 @@ class Agent:
             pass
         self.memory.add_message("user", user_text)
         self.ctx.cancel = self.cancel
-        self.task_id = self.db.new_task(user_text, voice=voice)
+        self.ctx.extra["step_idx"] = 0
+        oc = self.cfg.get("orchestrator") or {}
+        # "continue" after an interruption / restart / stop resumes that task from the database
+        resumed = self.db.resumable() if orch.CONTINUE.match(user_text) else None
+        if resumed:
+            self.task_id = resumed["id"]
+            self.db.set_task(self.task_id, status="running")
+            self.groups |= toolreg.groups_for(resumed["request"])
+            base = user_text + "\n\n" + orch.resume_brief(self.db, resumed)
+            log_.info("resuming task %s: %s", self.task_id, resumed["request"][:80])
+        else:
+            self.task_id = self.db.new_task(user_text, voice=voice)
+            base = user_text
         self.ctx.extra["task_id"] = self.task_id
+        # planning needs the panel (to show the plan and ask questions); tests switch it on with plan_without_ui
+        can_plan = oc.get("plan", True) and (self.ctx.extra.get("ask_user") is not None
+                                             or oc.get("plan_without_ui", False))
+        if not resumed and can_plan and orch.needs_plan(user_text, self.groups):
+            base = self._plan(base, voice)
+            if base is None:
+                return self._finish("Okay, I stopped.", "cancelled")
+        self._emit_plan()
+        role = "coder" if "coding" in self.groups else "executor"
         steps: list[dict] = []
         a = self.cfg["assistant"]
         max_steps = int(a.get("max_tool_steps", 30))
@@ -281,17 +306,30 @@ class Agent:
         # record (plus the task notebook on disk) and a fresh round continues - for hours if needed.
         deadline = time.time() + float(a.get("max_task_minutes", 240)) * 60
         rounds, round_steps = 0, 0
-        original = user_text
+        original = base
+        notes: list[str] = []      # one-off instructions added during the task (nudges, the checker's findings)
         nudged = False
+        fixes = 0
+
+        def current_text() -> str:
+            plan = self.db.steps(self.task_id)
+            parts = [original]
+            if plan:
+                parts.append(orch.executor_brief(plan))
+            parts.extend(notes)
+            return "\n\n".join(parts)
+
         while True:
             if round_steps >= max_steps:
                 rounds += 1
                 job = tasks.active()
-                if time.time() > deadline or rounds > int(a.get("max_rounds", 40)) or (not job and rounds > 2):
+                planned = bool(self.db.steps(self.task_id))
+                if (time.time() > deadline or rounds > int(a.get("max_rounds", 40))
+                        or (not job and not planned and rounds > 2)):
                     break
                 log_.info("round %d done; continuing (%s)", rounds, "task notebook" if job else "no notebook")
-                user_text = (original + "\n\n" + self._handover(steps, short=True)
-                             + "\n[Keep going with the job from where you are. Don't repeat finished work.]")
+                notes = [self._handover(steps, short=True),
+                         "[Keep going with the job from where you are. Don't repeat finished work.]"]
                 steps, round_steps = [], 0
             round_steps += 1
             if self.cancel.is_set():
@@ -299,10 +337,11 @@ class Agent:
             self.groups |= set(self.ctx.extra.get("unlock") or [])
             schemas = toolreg.schemas(self.groups)
             tool_tokens = est_tokens(schemas)
+            user_text = current_text()
             try:
                 brain, resp = self.router.complete(
                     lambda b: self.build_messages(b, history, user_text, steps, tool_tokens), tools=schemas,
-                    cancel=self.cancel, stick=bool(steps))   # later steps of a task stay on the same brain
+                    cancel=self.cancel, stick=bool(steps), role=role)   # later steps stay on the same brain
             except AllBrainsBusy as e:
                 return self._finish(str(e), "cancelled" if self.cancel.is_set() else "failed")
             self.last_brain = brain
@@ -339,13 +378,91 @@ class Agent:
             if not steps and rounds == 0 and not nudged and BROWSER_ASK.search(original):
                 # asked to do something in the browser but answered from memory: send it back to really do it
                 nudged = True
-                user_text = (original + "\n\n[You answered without opening your browser. The user asked you to do "
-                             "this in your browser: do it now with the browser tool, step by step, and answer from "
-                             "what the page actually shows.]")
+                notes.append("[You answered without opening your browser. The user asked you to do this in your "
+                             "browser: do it now with the browser tool, step by step, and answer from what the page "
+                             "actually shows.]")
                 continue
             if not text:
                 text = ("(My reply got cut off. Ask me to continue.)" if choice.finish_reason == "length"
                         else "(I came back with an empty reply. Please try again.)")
+            # ── verification: did the actions really achieve the request? ──
+            plan = self.db.steps(self.task_id)
+            acts = self.db.actions(self.task_id)
+            if oc.get("verify", True) and orch.should_verify(plan, acts) and not self.cancel.is_set():
+                self._status("Checking my work")
+                verdict = orch.verify(self.router, original, plan, acts, text,
+                                      exclude_model=brain.model or "", cancel=self.cancel)
+                self._apply_verdict(verdict)
+                if verdict.checked and not verdict.ok and fixes < int(oc.get("fix_rounds", 1)):
+                    fixes += 1
+                    notes.append(f"[You were about to answer: \"{truncate(text, 600)}\". But a check of your work "
+                                 f"found a problem: {verdict.problems} Fix it now with your tools, then answer "
+                                 "again. Only claim what the tools confirm.]")
+                    self._status("Fixing it")
+                    continue
+                if verdict.checked and not verdict.ok:
+                    text += ("\n\nNot everything is done: " if not self.voice else " But it isn't all done: ") + \
+                        verdict.problems
+                    return self._finish(text, "incomplete")
             return self._finish(text, "done")
         return self._finish("I've been at this a long time and paused here. My progress is saved: say \"continue\" "
                             "and I'll pick it up where I stopped.", "paused")
+
+    # ── orchestration helpers ──
+    def _status(self, label: str):
+        hud = self.ctx.extra.get("hud")
+        if hud is not None:
+            try:
+                hud.emit(type="tool", label=label)
+            except Exception:
+                pass
+
+    def _emit_plan(self):
+        cb = self.ctx.extra.get("on_plan")
+        if cb:
+            try:
+                cb()
+            except Exception:
+                log_.exception("plan display failed")
+
+    def _plan(self, request: str, voice: bool) -> str | None:
+        """Plan a multi-step request (asking one clarifying question if the planner needs it).
+        Returns the request text to work on (with the answer added), or None if the user stopped it."""
+        self._status("Planning")
+        schemas = toolreg.schemas(self.groups)
+        screen = self.ctx.extra.get("screen")
+        context = screen.describe().split("\n", 1)[0] if screen is not None else ""
+        if self.ctx.extra.get("last_project"):
+            context += f"\nCurrent coding project: {self.ctx.extra['last_project']}"
+        name = self.cfg["assistant"].get("short_name") or "Junior"
+        plan = orch.make_plan(self.router, request, schemas, context, name, cancel=self.cancel)
+        if plan.clarify and not plan.steps:
+            asker = self.ctx.extra.get("ask_user")
+            self.db.set_task(self.task_id, status="waiting_user")
+            answer = asker(plan.clarify, []) if asker else ""
+            self.db.set_task(self.task_id, status="running")
+            if answer is None or self.cancel.is_set():
+                return None
+            if answer.strip():
+                request = f"{request}\n\n[You asked: {plan.clarify} The user answered: {answer.strip()}]"
+                plan = orch.make_plan(self.router, request + "\n(Don't ask anything else: plan it now.)", schemas,
+                                      context, name, cancel=self.cancel)
+        if plan.steps:
+            self.db.set_plan(self.task_id, plan.steps)
+            self.db.set_task(self.task_id, goal=f"planned by {plan.brain}")
+        return request
+
+    def _apply_verdict(self, verdict):
+        if not verdict.checked:
+            return
+        self.db.set_task(self.task_id, verified=("ok" if verdict.ok else "problems: " + verdict.problems)[:500])
+        known = {s["idx"]: s for s in self.db.steps(self.task_id)}
+        for s in verdict.steps:
+            try:
+                idx = int(s.get("idx"))
+            except (TypeError, ValueError):
+                continue
+            st = str(s.get("status", ""))
+            if idx in known and st in ("done", "failed", "skipped") and known[idx]["status"] != st:
+                self.db.set_step(self.task_id, idx, st, known[idx]["note"] or "checked")
+        self._emit_plan()

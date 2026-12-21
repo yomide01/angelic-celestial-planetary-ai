@@ -82,6 +82,76 @@ function showPermission(id, question) {
 }
 function answer(id, ok) { closeCard(); const a = api(); if (a) a.answer_permission(id, ok); }
 
+// ── a clarifying question: answer with a button, by typing in the box below, or by voice ──
+function showQuestion(id, question, choices) {
+  cardKind = 'question';
+  const card = $('card'); card.replaceChildren();
+  card.append(el('h3', {}, 'Question'));
+  card.append(el('p', {}, question));
+  if (choices && choices.length) {
+    const row = el('div', { class: 'choices' });
+    for (const c of choices) {
+      const b = el('button', { class: 'btn small', type: 'button' }, c);
+      b.onclick = () => { addMsg('you', c); api() && api().ask(c); };
+      row.append(b);
+    }
+    card.append(row);
+  }
+  card.append(el('p', { class: 'hint' }, 'Type your answer below, or say it. Esc stops the task.'));
+  card.dataset.id = id;
+  card.classList.remove('hidden');
+  setTimeout(() => $('input').focus(), 50);
+}
+
+// ── the plan of the task being worked on, updated live ──
+const STEP_MARK = { done: '\u2713', running: '\u25B8', failed: '\u2715', skipped: '\u2013', pending: '\u25CB' };
+const TASK_LABEL = { running: 'working', waiting_user: 'waiting for you', done: 'done', incomplete: 'not all done',
+                     cancelled: 'stopped', failed: 'failed', interrupted: 'interrupted', paused: 'paused' };
+function planEvent(e) {
+  let box = document.querySelector(`.plan[data-id="${e.id}"]`);
+  if (!box) {
+    const empty = $('empty'); if (empty) empty.remove();
+    box = el('div', { class: 'plan' }); box.dataset.id = e.id;
+    $('log').append(box);
+  }
+  box.replaceChildren();
+  const done = e.steps.filter((s) => s.status === 'done').length;
+  const h = el('h4'); h.append(el('span', {}, 'Plan'), el('em', {}, `${done}/${e.steps.length} \u00B7 ${TASK_LABEL[e.status] || e.status}`));
+  box.append(h);
+  const ol = el('ol');
+  for (const s of e.steps) {
+    const li = el('li', { class: s.status });
+    li.append(el('i', {}, STEP_MARK[s.status] || STEP_MARK.pending));
+    const t = el('div', {}, `${s.idx}. ${s.text}`);
+    if (s.note) t.append(el('small', {}, s.note));
+    li.append(t); ol.append(li);
+  }
+  box.append(ol);
+  if (e.verified && e.verified.startsWith('problems')) box.append(el('div', { class: 'bad' }, 'Check: ' + e.verified.slice(10)));
+  if (['running', 'waiting_user'].includes(e.status)) {
+    const a = el('div', { class: 'actions' });
+    const stop = el('button', { class: 'btn small', type: 'button' }, 'Stop');
+    stop.onclick = () => api() && api().stop();
+    a.append(stop); box.append(a);
+  }
+  scrollDown();
+}
+
+// ── after a restart: offer to pick up the task that was cut off ──
+function resumeEvent(e) {
+  const empty = $('empty'); if (empty) empty.remove();
+  const box = el('div', { class: 'plan' });
+  box.append(el('h4', {}, 'Unfinished task'));
+  box.append(el('div', {}, `I was interrupted while working on: \u201C${e.request}\u201D${e.progress}.`));
+  const a = el('div', { class: 'actions' });
+  const no = el('button', { class: 'btn small', type: 'button' }, 'Dismiss');
+  const go = el('button', { class: 'btn small primary', type: 'button' }, 'Resume');
+  no.onclick = () => { box.remove(); api() && api().dismiss_task(e.id); };
+  go.onclick = () => { box.remove(); addMsg('you', 'continue'); api() && api().ask('continue'); };
+  a.append(no, go); box.append(a);
+  $('log').append(box); scrollDown();
+}
+
 function showSetup(brains) {
   cardKind = 'setup';
   const card = $('card'); card.replaceChildren();
@@ -136,6 +206,10 @@ window.junior = {
       case 'notice': toast(e.text); break;
       case 'permission': showPermission(e.id, e.question); break;
       case 'permission_done': if (cardKind === 'permission') closeCard(); break;
+      case 'question': showQuestion(e.id, e.question, e.choices); break;
+      case 'question_done': if (cardKind === 'question') closeCard(); break;
+      case 'plan': planEvent(e); break;
+      case 'resume': resumeEvent(e); break;
       case 'setup': showSetup(e.brains); break;
       case 'dock':
         document.body.classList.toggle('docked', !!e.open);
@@ -248,6 +322,7 @@ document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') {
     ev.preventDefault();
     if (cardKind === 'permission') { answer($('card').dataset.id, false); return; }
+    if (cardKind === 'question') { api() && api().stop(); return; }
     if (cardKind) { closeCard(); return; }
     if (state === 'speaking' || state === 'thinking' || state === 'listening') api() && api().stop();
     else api() && api().hide_panel();
