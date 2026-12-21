@@ -1,0 +1,102 @@
+"""Junior's "training": lessons learned from the user's corrections.
+
+The AI models behind Junior can't be retrained (they're hosted by Google, Groq and OpenRouter, and their free tiers
+offer no fine-tuning). What does make an assistant better over time is what the best agents do: keep a short,
+pruned list of rules learned from mistakes (OpenAI's Codex AGENTS.md idea, Claude's CLAUDE.md memory) and read
+it before every request. That's this file: data/lessons.json.
+
+- A lesson is saved automatically when the user corrects Junior ("no, I meant my MT5 chart, not TradingView").
+- "Junior, remember this rule: ..." saves one directly (the `lesson` tool), and lessons can be listed or removed.
+- The newest lessons go into Junior's instructions for every request; duplicates are merged, old ones fade out.
+"""
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+
+from .config import DATA
+
+FILE = DATA / "lessons.json"
+MAX = 40          # kept on disk
+SHOWN = 12        # put in the instructions (newest first)
+_lock = threading.Lock()
+
+CORRECTION = re.compile(
+    r"^\s*(no\b|nope|wrong|that'?s (wrong|not (it|what|right))|not that|i (said|meant|mean|asked)|actually\b|"
+    r"instead\b|you (should|shouldn'?t|didn'?t|forgot|did it wrong)|don'?t\b|do not\b|never\b|always\b|"
+    r"stop (doing|using)|why did you|that'?s not)", re.I)
+SECRET = re.compile(r"pass(word|code)|\bpin\b|otp|cvv|card number|one-time code", re.I)
+
+
+def _load() -> list[dict]:
+    try:
+        return json.loads(FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def _save(items: list[dict]):
+    FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items[-MAX:], ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(FILE)
+
+
+def _words(s: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]{3,}", s.lower()))
+
+
+def add(text: str, source: str = "correction") -> str:
+    text = re.sub(r"\s+", " ", text).strip()[:400]
+    if not text or SECRET.search(text):
+        return "Not saved (empty, or it looked like a secret)."
+    with _lock:
+        items = _load()
+        w = _words(text)
+        for it in items:   # same lesson again: refresh it instead of adding a copy
+            ow = _words(it["text"])
+            if w and ow and len(w & ow) / len(w | ow) > 0.6:
+                it.update(text=text, at=time.time(), times=it.get("times", 1) + 1)
+                items.remove(it)
+                items.append(it)
+                _save(items)
+                return "Updated a lesson I already had."
+        items.append({"text": text, "at": time.time(), "source": source, "times": 1})
+        _save(items)
+    return "Lesson saved."
+
+
+def from_correction(previous_request: str, correction: str):
+    """Called when the user's message corrects the previous request."""
+    correction = correction.split("\n\n[I said this while", 1)[0].strip()
+    if not previous_request or not CORRECTION.search(correction) or len(correction.split()) < 4:
+        return   # a bare "no" is usually an answer to a question, not a lesson
+    add(f'When asked "{previous_request[:160]}", the user corrected me: "{correction[:220]}". '
+        f"Do it their way next time.")
+
+
+def remove(index: int) -> str:
+    with _lock:
+        items = _load()
+        if not 1 <= index <= len(items):
+            return f"There's no lesson #{index}."
+        gone = items.pop(len(items) - index)
+        _save(items)
+    return f"Forgot: {gone['text'][:120]}"
+
+
+def listing() -> str:
+    items = list(reversed(_load()))
+    if not items:
+        return "No lessons yet: I learn them when you correct me, or when you tell me a rule to remember."
+    return "\n".join(f"{i}. {it['text']}" for i, it in enumerate(items, 1))
+
+
+def for_prompt() -> str:
+    items = list(reversed(_load()))[:SHOWN]
+    if not items:
+        return ""
+    return ("Lessons from the user's past corrections (follow them; newest first):\n" +
+            "\n".join(f"- {it['text']}" for it in items))

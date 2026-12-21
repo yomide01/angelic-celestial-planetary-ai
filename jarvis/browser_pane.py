@@ -1,0 +1,1138 @@
+"""Junior's own browser: a real Microsoft Edge (WebView2) window with its own profile, driven directly.
+
+Not Playwright and not your browser: a dedicated window titled "Junior's Browser" with back / forward /
+reload / address bar, its own sign-ins and cookies (data/junior_browser), and downloads saved to
+Downloads\\Junior. Junior controls it through the Chrome DevTools Protocol built into WebView2, so its clicks
+and typing are real mouse and keyboard events inside the page - the same way the big AI browsers work.
+
+The window runs on its own UI thread; every call from Junior is marshalled onto that thread.
+"""
+from __future__ import annotations
+
+import base64
+import ctypes
+import json
+import logging
+import os
+import re
+import threading
+import time
+from pathlib import Path
+
+from .config import DATA
+
+log = logging.getLogger("junior.browser")
+PROFILE = DATA / "junior_browser"
+DOWNLOADS = Path(os.path.expanduser("~")) / "Downloads" / "Junior"
+HOME = "https://www.google.com/"
+
+MARK_JS = r"""
+((prefix, limit) => {
+  prefix = prefix || ''; limit = limit || 160;
+  document.querySelectorAll('[data-junior-id]').forEach(e => e.removeAttribute('data-junior-id'));
+  const els = document.querySelectorAll('a,button,input,textarea,select,summary,[role=button],[role=link],' +
+    '[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=combobox],[role=searchbox],[onclick],' +
+    '[contenteditable=true],[tabindex]:not([tabindex="-1"])');
+  const out = []; let n = 0;
+  for (const el of els) {
+    const r = el.getBoundingClientRect();
+    if (r.width < 3 || r.height < 3 || r.bottom < -innerHeight || r.top > innerHeight * 2.5) continue;
+    const st = getComputedStyle(el);
+    if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
+    n += 1; el.setAttribute('data-junior-id', prefix + n);
+    let label = (el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('placeholder') ||
+                 el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || '')
+                 .trim().replace(/\s+/g, ' ').slice(0, 70);
+    if (!label && el.tagName === 'A') label = (el.getAttribute('href') || '').slice(0, 70);
+    const type = el.getAttribute('type');
+    const where = r.top > innerHeight ? ' (below)' : r.bottom < 0 ? ' (above)' : '';
+    out.push(`[${prefix}${n}] ${el.tagName.toLowerCase()}${type ? '(' + type + ')' : ''} ${label}${where}`);
+    if (n >= limit) break;
+  }
+  // how "visual" the page is: big canvases/videos/images and little text mean Junior should look, not read
+  let visual = 0;
+  for (const m of document.querySelectorAll('canvas,video,img,svg,iframe')) {
+    const r = m.getBoundingClientRect();
+    const w = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
+    const h = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
+    if (m.tagName !== 'IMG' || w * h > 40000) visual += w * h;
+  }
+  return {title: document.title, url: location.href, items: out,
+          visual: Math.min(1, visual / (innerWidth * innerHeight || 1)),
+          text: (document.body ? document.body.innerText : '').replace(/\n{3,}/g, '\n\n')};
+})
+"""
+
+FIND_JS = r"""
+((target, noscroll) => {
+  let el = null;
+  if (/^(f\d+-)?\d+$/.test(target)) el = document.querySelector(`[data-junior-id="${target}"]`);
+  if (!el) {
+    const want = target.toLowerCase();
+    const all = [...document.querySelectorAll('a,button,input,textarea,select,summary,label,[role],[onclick],' +
+                                               '[contenteditable=true],h1,h2,h3,span,div,li,td')];
+    const one = (t) => {
+      t = (t || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (!t) return 0;
+      if (t === want) return 3;
+      if (t.startsWith(want)) return 2;
+      return t.includes(want) && t.length < want.length * 4 ? 1 : 0;
+    };
+    const score = (e) => {
+      // a box keeps its name (label / placeholder) even after text is typed into it
+      const lab = e.labels && e.labels[0] ? e.labels[0].innerText : '';
+      return Math.max(one(e.getAttribute('aria-label')), one(e.getAttribute('placeholder')),
+                      one(e.getAttribute('title')), one(lab), one(e.innerText), one(e.value),
+                      one(e.getAttribute('alt')));
+    };
+    let best = 0;
+    for (const e of all) {
+      const r = e.getBoundingClientRect(); if (r.width < 2 || r.height < 2) continue;
+      const s = score(e); if (s > best) { best = s; el = e; }
+    }
+  }
+  if (!el) return null;
+  if (!noscroll) el.scrollIntoView({block: 'center', inline: 'center'});
+  const r = el.getBoundingClientRect();
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || el.isContentEditable) { el.focus(); if (el.select) el.select(); }
+  window.__juniorLast = el;
+  return {x: r.left + r.width / 2, y: r.top + r.height / 2, tag, href: location.href,
+          vw: innerWidth, vh: innerHeight,
+          editable: tag === 'input' || tag === 'textarea' || el.isContentEditable,
+          select: tag === 'select'};
+})
+"""
+
+# Where each embedded frame sits in the page (to turn a position inside a frame into a page position).
+IFRAMES_JS = r"""
+(() => [...document.querySelectorAll('iframe,frame')].map(f => {
+  const r = f.getBoundingClientRect();
+  return {src: f.src || '', name: f.name || '', x: r.left + f.clientLeft, y: r.top + f.clientTop,
+          w: f.clientWidth, h: f.clientHeight};
+}))()
+"""
+
+
+# Runs inside every page and frame Junior's browser opens: deals with the small interruptions a person would
+# click away without thinking - cookie banners (privacy-friendly choice first), YouTube's "Skip ad" button
+# (as soon as it's offered; unskippable ads play, muted, then the sound comes back), "still watching?" prompts.
+AUTOPILOT_JS = r"""
+(() => {
+  if (window.__juniorPilot) return; window.__juniorPilot = true;
+  const MODE = '%COOKIES%';  // reject | accept
+  const REJECT = /^(reject all|reject|reject cookies|reject all cookies|decline|decline all|decline cookies|refuse|refuse all|deny|deny all|only necessary|necessary only|only necessary cookies|use necessary cookies only|allow necessary cookies only|only essential|essential only|essential cookies only|use essential cookies only|continue without accepting|no thanks|i do not accept)$/i;
+  const ACCEPT = /^(accept all|accept|accept all cookies|accept cookies|allow all|allow all cookies|allow cookies|i agree|agree|agree and continue|i accept|got it|ok|okay|consent|yes, i agree|accept & continue|accept and continue)$/i;
+  const BANNER = /cookie|consent|gdpr|privacy|cmp|onetrust|didomi|qc-cmp|truste|sp_message|cookiebot|usercentrics|osano|fc-consent|cc-window|eu-cookie/i;
+  const label = el => (el.innerText || el.value || el.getAttribute('aria-label') || '').trim().replace(/\s+/g, ' ');
+  const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const inBanner = el => {
+    if (/^consent\./.test(location.host) || /consent|privacy-?manager|cmp/i.test(location.pathname)) return true;
+    for (let n = el, i = 0; n && i < 10; n = n.parentElement, i++) {
+      const s = (n.id || '') + ' ' + (typeof n.className === 'string' ? n.className : '') + ' ' +
+                ((n.getAttribute && (n.getAttribute('aria-label') || n.getAttribute('role'))) || '');
+      if (BANNER.test(s)) return true;
+      if (n.getAttribute && n.getAttribute('role') === 'dialog' && /cookie|consent/i.test(n.innerText || '')) return true;
+    }
+    return false;
+  };
+  let cookieDone = 0;
+  function cookies() {
+    if (cookieDone > 2) return;
+    const btns = [...document.querySelectorAll('button,[role=button],input[type=button],input[type=submit],a')]
+      .filter(b => shown(b) && label(b).length < 50 && inBanner(b));
+    if (!btns.length) return;
+    const pick = re => btns.find(b => re.test(label(b)));
+    const b = MODE === 'accept' ? (pick(ACCEPT) || pick(REJECT)) : (pick(REJECT) || pick(ACCEPT));
+    if (b) { b.click(); cookieDone++; console.log('[junior] cookie banner: ' + label(b)); }
+  }
+  let mutedForAd = false;
+  function youtube() {
+    if (!/youtube\.com$/.test(location.host.replace(/^www\.|^m\./, ''))) return;
+    const skip = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, ' +
+                                        '.ytp-ad-skip-button-container button, button[id^="skip-button"]');
+    if (skip && shown(skip)) skip.click();
+    const v = document.querySelector('video');
+    const ad = document.querySelector('.html5-video-player.ad-showing, .ad-showing');
+    if (v && ad && !v.muted) { v.muted = true; mutedForAd = true; }
+    if (v && !ad && mutedForAd) { v.muted = false; mutedForAd = false; }
+    const still = [...document.querySelectorAll('yt-confirm-dialog-renderer button, tp-yt-paper-dialog button')]
+      .find(b => shown(b) && /^(yes|continue watching)$/i.test(label(b)));
+    if (still) still.click();
+    const close = document.querySelector('.ytp-ad-overlay-close-button');
+    if (close && shown(close)) close.click();
+  }
+  setInterval(() => { try { cookies(); youtube(); } catch (e) {} }, 700);
+})();
+"""
+
+
+# Junior's own mouse pointer: a glowing arrow drawn over the page that follows Junior's (real) mouse moves,
+# pulses on clicks and stays pressed while dragging, so you can watch exactly what Junior is doing.
+CURSOR_JS = r"""
+(() => {
+  if (window.top !== window || window.__juniorCursor) return; window.__juniorCursor = true;
+  const make = () => {
+    if (document.getElementById('__junior_cursor')) return;
+    const host = document.createElement('div'); host.id = '__junior_cursor';
+    host.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;pointer-events:none';
+    const root = host.attachShadow({mode: 'closed'});
+    root.innerHTML = `<style>
+      .c{position:fixed;left:0;top:0;transform:translate(-3px,-2px);transition:opacity .4s;opacity:0;
+         filter:drop-shadow(0 0 4px rgba(76,201,255,.95)) drop-shadow(0 1px 2px rgba(0,0,0,.6))}
+      .c.on{opacity:1} .c.down svg{transform:scale(.86)} svg{transition:transform .08s;transform-origin:3px 2px}
+      .tag{position:absolute;left:18px;top:18px;font:600 10px/14px Segoe UI,Arial;color:#001018;background:#4cc9ff;
+           padding:0 5px;border-radius:7px;white-space:nowrap}
+      .ring{position:fixed;width:34px;height:34px;margin:-17px 0 0 -17px;border:2px solid #4cc9ff;border-radius:50%;
+            animation:r .45s ease-out forwards}
+      @keyframes r{from{transform:scale(.3);opacity:1}to{transform:scale(1.4);opacity:0}}</style>
+      <div class="c"><svg width="22" height="26" viewBox="0 0 22 26"><path d="M3 2 L3 21 L8 16.5 L11.5 24 L15 22.4 L11.6 15.2 L18 15.2 Z"
+        fill="#4cc9ff" stroke="#00121c" stroke-width="1.4" stroke-linejoin="round"/></svg><span class="tag">Junior</span></div>`;
+    (document.body || document.documentElement).appendChild(host);
+    window.__jc = {root, c: root.querySelector('.c')};
+  };
+  // Only Junior moves this arrow (Python calls __juniorPointer for each of its own moves); your mouse is ignored.
+  let idle = null;
+  window.__juniorPointer = (x, y, ms, state) => {
+    make(); const j = window.__jc; if (!j) return;
+    const first = !j.c.classList.contains('on');
+    j.c.style.transition = first ? 'opacity .4s' : `opacity .4s, left ${ms || 0}ms ease-in-out, top ${ms || 0}ms ease-in-out`;
+    j.c.style.left = x + 'px'; j.c.style.top = y + 'px'; j.c.classList.add('on');
+    if (state === 'down') {
+      j.c.classList.add('down');
+      const r = document.createElement('div'); r.className = 'ring'; r.style.left = x + 'px'; r.style.top = y + 'px';
+      j.root.appendChild(r); setTimeout(() => r.remove(), 500);
+    } else if (state === 'up') j.c.classList.remove('down');
+    clearTimeout(idle); idle = setTimeout(() => j.c.classList.remove('on'), 4000 + (ms || 0));
+  };
+})();
+"""
+
+# YouTube ignores script clicks on "Skip" (it checks the click is real), so Junior finds the button with this and
+# clicks it with a real mouse click inside its browser.
+SKIP_PROBE_JS = r"""
+(() => {
+  if (!/(^|\.)youtube\.com$/.test(location.host)) return null;
+  const s = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, ' +
+                                   '.ytp-ad-skip-button-container button, button[id^="skip-button"]');
+  if (!s) return null;
+  const r = s.getBoundingClientRect(), st = getComputedStyle(s);
+  if (r.width < 2 || r.height < 2 || st.visibility === 'hidden' || st.display === 'none' || +st.opacity === 0) return null;
+  if (r.bottom < 0 || r.top > innerHeight) return null;
+  return {x: r.left + r.width / 2, y: r.top + r.height / 2};
+})()
+"""
+
+
+class BrowserError(RuntimeError):
+    pass
+
+
+def _taskbar_button(hwnd: int, on: bool):
+    """Give the window a taskbar button (its own window) or not (part of Junior's panel). Windows only
+    re-reads this while the window is hidden, so a visible window blinks off and on."""
+    u = ctypes.windll.user32
+    ex = u.GetWindowLongPtrW(ctypes.c_void_p(hwnd), -20)
+    want = (ex | 0x40000) & ~0x80 if on else (ex & ~0x40000) | 0x80   # WS_EX_APPWINDOW / WS_EX_TOOLWINDOW
+    if want == ex:
+        return
+    shown = u.IsWindowVisible(hwnd)
+    if shown:
+        u.ShowWindow(hwnd, 0)
+    u.SetWindowLongPtrW(ctypes.c_void_p(hwnd), -20, ctypes.c_void_p(want))
+    if shown:
+        u.ShowWindow(hwnd, 4)
+
+
+def _stop_flashing(hwnd: int):
+    class FLASHWINFO(ctypes.Structure):
+        _fields_ = [("cbSize", ctypes.c_uint), ("hwnd", ctypes.c_void_p), ("dwFlags", ctypes.c_uint),
+                    ("uCount", ctypes.c_uint), ("dwTimeout", ctypes.c_uint)]
+    fi = FLASHWINFO(ctypes.sizeof(FLASHWINFO), hwnd, 0, 0, 0)   # FLASHW_STOP
+    ctypes.windll.user32.FlashWindowEx(ctypes.byref(fi))
+
+
+class _Alive:
+    """Stands in for the browser's own thread when it lives on the chat panel's UI thread."""
+
+    def __init__(self, browser):
+        self._b = browser
+
+    def is_alive(self) -> bool:
+        f = self._b.form
+        try:
+            return f is None or not f.IsDisposed
+        except Exception:
+            return False
+
+
+class JuniorBrowser:
+    """Thread-safe handle to Junior's browser window. Created on first use."""
+
+    def __init__(self):
+        self._ready = threading.Event()
+        self._error: str | None = None
+        self.form = self.view = self.core = None
+        self.downloads: list[dict] = []
+        self.docked = False               # inside Junior's chat panel (see dock_to)
+        self._cur: tuple[float, float] | None = None   # where Junior's mouse is on the page
+        self.frames: list = []            # live embedded frames (CoreWebView2Frame)
+        self._frame_ids: dict[int, object] = {}
+        self.last_visual, self.last_text_len = 0.0, 0
+        try:
+            from .config import load_config
+            bcfg = load_config().get("browser", {}) or {}
+        except Exception:
+            bcfg = {}
+        self.cookie_choice = str(bcfg.get("cookies", "reject")).lower()
+        self.keystroke_limit = int(bcfg.get("type_keys_up_to", 400))  # longer text is pasted (faster)
+        host = HOST if HOST is not None and getattr(HOST, "ui_invoke", None) else None
+        if host is not None:
+            # Inside Junior: the browser shares the chat panel's UI thread. Two windows glued together must
+            # live on one thread - on separate threads they can wait on each other forever (a freeze).
+            self._thread = _Alive(self)
+            host.ui_invoke(lambda: self._ui_thread(hosted=True))
+        else:
+            self._thread = threading.Thread(target=self._ui_thread, name="junior-browser", daemon=True)
+            self._thread.start()
+        if not self._ready.wait(40):
+            raise BrowserError("the browser window didn't start in time")
+        if self._error:
+            raise BrowserError(self._error)
+        threading.Thread(target=self._pilot, name="browser-pilot", daemon=True).start()
+
+    def _pilot(self):
+        """Background helper: skips YouTube ads the moment 'Skip' is offered (with a real click)."""
+        last = 0.0
+        while True:
+            time.sleep(1.0)
+            try:
+                if not self._ui(lambda: self.form.Visible):
+                    continue
+                hit = self.js(SKIP_PROBE_JS, 5)
+                if hit and time.time() - last > 1.5:
+                    self._mouse(hit["x"], hit["y"])
+                    last = time.time()
+                    log.info("skipped a YouTube ad")
+            except Exception as e:
+                log.debug("pilot: %s", e)
+
+    # ── the window (runs on its own UI thread) ──
+    def _ui_thread(self, hosted: bool = False):
+        if not hosted:
+            ctypes.windll.ole32.OleInitialize(None)  # WebView2 and WinForms need a single-threaded apartment
+        try:
+            import clr  # pythonnet: the same .NET runtime pywebview uses
+            import webview
+            lib = Path(webview.__file__).parent / "lib"
+            clr.AddReference("System.Windows.Forms")
+            clr.AddReference("System.Drawing")
+            clr.AddReference(str(lib / "Microsoft.Web.WebView2.Core.dll"))
+            clr.AddReference(str(lib / "Microsoft.Web.WebView2.WinForms.dll"))
+            os.environ["PATH"] = str(lib / "runtimes" / "win-x64" / "native") + os.pathsep + os.environ["PATH"]
+            from System import Uri
+            from System.Drawing import Color, Font, FontStyle, Size
+            from System.Threading import ApartmentState, Thread  # noqa: F401
+            from System.Windows.Forms import (Application, BorderStyle, Button, DockStyle, FlatStyle, Form,
+                                              FormStartPosition, FormWindowState, Keys, Label, Panel, TextBox)
+            self._FWS = FormWindowState
+            from System.Windows.Forms import FormBorderStyle
+            self._FBS = FormBorderStyle
+            from Microsoft.Web.WebView2.WinForms import CoreWebView2CreationProperties, WebView2
+
+            PROFILE.mkdir(parents=True, exist_ok=True)
+            DOWNLOADS.mkdir(parents=True, exist_ok=True)
+            f = Form()
+            f.Text = "Junior's Browser"
+            f.Size = Size(1180, 760)
+            f.StartPosition = FormStartPosition.CenterScreen
+            f.BackColor = Color.FromArgb(10, 14, 28)
+            ico = Path(__file__).parent / "hud" / "web" / "junior.ico"
+            if ico.exists():
+                from System.Drawing import Icon
+                f.Icon = Icon(str(ico))
+
+            bar = Panel()
+            bar.Dock = DockStyle.Top
+            bar.Height = 38
+            bar.BackColor = Color.FromArgb(14, 20, 40)
+
+            def button(text, x, handler, w=34):
+                b = Button()
+                b.Text = text
+                b.FlatStyle = FlatStyle.Flat
+                b.FlatAppearance.BorderSize = 0
+                b.ForeColor = Color.FromArgb(150, 220, 255)
+                b.BackColor = Color.FromArgb(22, 32, 60)
+                b.Font = Font("Segoe UI Symbol", 11.0)
+                b.SetBounds(x, 5, w, 28)
+                b.Click += lambda s, e: handler()
+                bar.Controls.Add(b)
+                return b
+
+            view = WebView2()
+            view.Dock = DockStyle.Fill
+            props = CoreWebView2CreationProperties()
+            props.UserDataFolder = str(PROFILE)
+            view.CreationProperties = props
+            view.DefaultBackgroundColor = Color.FromArgb(10, 14, 28)
+
+            addr = TextBox()
+            addr.Font = Font("Segoe UI", 10.5)
+            addr.BackColor = Color.FromArgb(22, 32, 60)
+            addr.ForeColor = Color.FromArgb(225, 238, 255)
+            addr.BorderStyle = getattr(BorderStyle, "None")
+            badge = Label()
+            badge.Text = "\u25cf Junior"
+            badge.ForeColor = Color.FromArgb(76, 201, 255)
+            badge.Font = Font("Segoe UI", 9.5, FontStyle.Bold)
+            badge.AutoSize = True
+
+            def nav(text):
+                try:
+                    self._navigate_now(text)
+                except Exception as e:
+                    log.warning("navigate failed: %s", e)
+
+            button("\u2190", 6, lambda: view.CoreWebView2 and view.CoreWebView2.CanGoBack and view.CoreWebView2.GoBack())
+            button("\u2192", 42, lambda: view.CoreWebView2 and view.CoreWebView2.CanGoForward and view.CoreWebView2.GoForward())
+            button("\u21bb", 78, lambda: view.CoreWebView2 and view.CoreWebView2.Reload())
+            button("\u2302", 114, lambda: nav(HOME))
+            addr.SetBounds(156, 10, 900, 22)
+
+            def on_key(s, e):
+                if e.KeyCode == Keys.Enter:
+                    e.SuppressKeyPress = True
+                    nav(addr.Text)
+            addr.KeyDown += on_key
+            bar.Controls.Add(addr)
+            bar.Controls.Add(badge)
+
+            def dock_toggle():  # put it back inside the chat panel / pop it out into its own window
+                def later():
+                    try:
+                        if HOST is None:
+                            return
+                        if self.docked:
+                            HOST.undock("float")
+                        else:
+                            HOST.redock()
+                    except Exception:
+                        log.exception("dock toggle failed")
+                threading.Thread(target=later, daemon=True).start()
+            dock_btn = button("\u29c9", 0, dock_toggle)
+
+            def layout(*_):
+                w = bar.ClientSize.Width
+                badge.Location = __import__("System.Drawing", fromlist=["Point"]).Point(w - 74, 11)
+                dock_btn.Location = __import__("System.Drawing", fromlist=["Point"]).Point(w - 114, 4)
+                addr.Width = max(120, w - 156 - 126)
+            bar.Resize += layout
+            f.Controls.Add(view)
+            f.Controls.Add(bar)
+
+            def closing(s, e):  # closing just hides it; Junior keeps its tabs and sign-ins
+                e.Cancel = True
+                f.Hide()
+            f.FormClosing += closing
+
+            def on_init(s, e):
+                if not e.IsSuccess:
+                    self._error = f"WebView2 failed to start: {e.InitializationException}"
+                    self._ready.set()
+                    return
+                core = view.CoreWebView2
+                self.core = core
+                try:
+                    core.Profile.DefaultDownloadFolderPath = str(DOWNLOADS)
+                except Exception:
+                    pass
+                core.Settings.IsStatusBarEnabled = True
+                try:  # the autopilot runs in every page and frame from now on
+                    core.AddScriptToExecuteOnDocumentCreatedAsync(
+                        AUTOPILOT_JS.replace("%COOKIES%", self.cookie_choice))
+                    core.AddScriptToExecuteOnDocumentCreatedAsync(CURSOR_JS)
+                except Exception:
+                    log.exception("browser autopilot unavailable")
+                try:  # embedded frames (payment forms, players, chat widgets...): tracked so Junior can see inside
+                    def frame_created(s2, e2):
+                        fr = e2.Frame
+                        self.frames.append(fr)
+
+                        def destroyed(s3, e3):
+                            if fr in self.frames:
+                                self.frames.remove(fr)
+                        fr.Destroyed += destroyed
+                        try:
+                            fr.FrameCreated += frame_created   # frames inside frames
+                        except Exception:
+                            pass
+                    core.FrameCreated += frame_created
+                except Exception:
+                    log.exception("frame tracking unavailable")
+                core.SourceChanged += lambda s2, e2: setattr(addr, "Text", core.Source)
+                core.DocumentTitleChanged += lambda s2, e2: setattr(f, "Text", f"{core.DocumentTitle} - Junior's Browser")
+
+                def new_window(s2, e2):  # open pop-ups / target=_blank in this same window
+                    e2.Handled = True
+                    core.Navigate(e2.Uri)
+                core.NewWindowRequested += new_window
+
+                def download(s2, e2):
+                    op = e2.DownloadOperation
+                    e2.Handled = True  # no download pop-up
+                    item = {"url": str(op.Uri), "path": str(e2.ResultFilePath), "state": "downloading",
+                            "started": time.time()}
+                    self.downloads.append(item)
+
+                    def changed(s3, e3):
+                        item["state"] = str(op.State).lower()
+                        item["path"] = str(op.ResultFilePath)
+                    op.StateChanged += changed
+                core.DownloadStarting += download
+                self._ready.set()
+
+            view.CoreWebView2InitializationCompleted += on_init
+            self.form, self.view, self.addr = f, view, addr
+            self._Uri = Uri
+            if hosted:
+                # living on the chat panel's own UI thread: create the window now, hidden until it's placed
+                _ = f.Handle, view.Handle
+                view.EnsureCoreWebView2Async(None)
+                return
+            f.Load += lambda s, e: view.EnsureCoreWebView2Async(None)
+            Application.Run(f)
+        except Exception as e:  # pragma: no cover - reported to the caller
+            log.exception("browser thread failed")
+            self._error = f"{type(e).__name__}: {e}"
+            self._ready.set()
+
+    # ── marshalling helpers ──
+    def _ui(self, fn):
+        """Run fn on the browser's UI thread and return its result."""
+        from System import Action
+        box: dict = {}
+
+        def run():
+            try:
+                box["v"] = fn()
+            except Exception as e:
+                box["e"] = e
+        if self.form.InvokeRequired:
+            self.form.Invoke(Action(run))
+        else:
+            run()
+        if "e" in box:
+            raise box["e"]
+        return box.get("v")
+
+    @staticmethod
+    def _wait(task, timeout: float = 30.0):
+        end = time.time() + timeout
+        while not task.IsCompleted:
+            if time.time() > end:
+                raise BrowserError("the page took too long to respond")
+            time.sleep(0.004)
+        if task.IsFaulted:
+            raise BrowserError(str(task.Exception.InnerException.Message if task.Exception else "failed"))
+        return task.Result if hasattr(task, "Result") else None
+
+    def js(self, script: str, timeout: float = 30.0):
+        task = self._ui(lambda: self.core.ExecuteScriptAsync(script))
+        raw = self._wait(task, timeout)
+        return json.loads(str(raw)) if raw is not None else None
+
+    def cdp(self, method: str, params: dict | None = None, timeout: float = 30.0):
+        task = self._ui(lambda: self.core.CallDevToolsProtocolMethodAsync(method, json.dumps(params or {})))
+        raw = self._wait(task, timeout)
+        return json.loads(str(raw)) if raw else {}
+
+    # ── window ──
+    @property
+    def hwnd(self) -> int:
+        return int(self._ui(lambda: self.form.Handle.ToInt64()))
+
+    def visible(self) -> bool:
+        return bool(ctypes.windll.user32.IsWindowVisible(self.hwnd))
+
+    def show(self, activate: bool = False):
+        # Normally the browser lives inside Junior's chat panel (docked); the HUD places it there.
+        if HOST is not None and HOST.dock_wanted():
+            HOST.dock_browser(focus=activate)
+            return
+        if self.docked:
+            self.float_window(show=False)
+
+        def go():
+            if not self.form.Visible:
+                self.form.Show()
+            if self.form.WindowState == self._FWS.Minimized:
+                self.form.WindowState = self._FWS.Normal
+            # Windows won't let a background program pull its window to the front, so it would open hidden
+            # behind whatever you're using. Briefly making it "always on top" lifts it above everything.
+            self.form.TopMost = True
+            self.form.TopMost = False
+            self.form.BringToFront()
+            # (no form.Activate(): when Windows refuses, it just flashes the taskbar button orange)
+        self._ui(go)
+        if activate:
+            self._force_foreground()
+
+    def _force_foreground(self):
+        """Give the browser the keyboard focus too (the usual Windows trick: join the foreground thread)."""
+        try:
+            u = ctypes.windll.user32
+            hwnd = int(self._ui(lambda: self.form.Handle.ToInt64()))
+            fg = u.GetForegroundWindow()
+            cur = u.GetWindowThreadProcessId(fg, None)
+            mine = ctypes.windll.kernel32.GetCurrentThreadId()
+            u.AttachThreadInput(mine, cur, True)
+            u.SetForegroundWindow(hwnd)
+            u.AttachThreadInput(mine, cur, False)
+            _stop_flashing(hwnd)
+        except Exception as e:
+            log.debug("couldn't focus the browser: %s", e)
+
+    def hide(self):
+        if self.docked and HOST is not None:
+            HOST.undock("close")   # the chat panel shrinks back; the browser keeps its pages
+            return
+        self._ui(lambda: self.form.Hide())
+
+    def dock_to(self, owner: int, x: int, y: int, w: int, h: int):
+        """Sit inside Junior's chat panel: no frame, no taskbar button, glued over the panel's browser area."""
+        u = ctypes.windll.user32
+
+        def go():
+            hwnd = int(self.form.Handle.ToInt64())
+            if not self.docked:
+                self.form.FormBorderStyle = getattr(self._FBS, "None")
+                # owned by the panel: stays above it and never hides behind it
+                u.SetWindowLongPtrW(ctypes.c_void_p(hwnd), -8, ctypes.c_void_p(owner))
+                _taskbar_button(hwnd, False)   # part of the panel now: no taskbar button of its own
+                self.docked = True
+            if self.form.WindowState != self._FWS.Normal:
+                self.form.WindowState = self._FWS.Normal
+            self.form.TopMost = True
+            self.form.SetBounds(x, y, max(200, w), max(150, h))
+            if not u.IsWindowVisible(hwnd):
+                u.ShowWindow(hwnd, 4)   # show without taking the keyboard from the chat box
+        self._ui(go)
+
+    def hide_docked(self):
+        if self.docked:
+            ctypes.windll.user32.ShowWindow(self.hwnd, 0)
+
+    def float_window(self, show: bool = True):
+        """Pop out into its own normal window (resizable, own taskbar button)."""
+        def go():
+            hwnd = int(self.form.Handle.ToInt64())
+            if self.docked:
+                ctypes.windll.user32.SetWindowLongPtrW(ctypes.c_void_p(hwnd), -8, ctypes.c_void_p(0))
+                _taskbar_button(hwnd, True)    # its own window again: its own taskbar button
+                self.form.FormBorderStyle = self._FBS.Sizable
+                self.form.TopMost = False
+                self.docked = False
+                from System.Windows.Forms import Screen
+                wa = Screen.PrimaryScreen.WorkingArea
+                w, h = min(1180, wa.Width - 40), min(760, wa.Height - 20)
+                self.form.SetBounds(wa.X + (wa.Width - w) // 2, wa.Y + (wa.Height - h) // 2, w, h)
+            if show:
+                self.form.Show()
+                self.form.TopMost = True
+                self.form.TopMost = False
+            else:
+                ctypes.windll.user32.ShowWindow(hwnd, 0)
+        self._ui(go)
+        if show:
+            self._force_foreground()
+
+    # ── navigation ──
+    @staticmethod
+    def to_url(text: str) -> str:
+        from urllib.parse import quote_plus
+        t = (text or "").strip()
+        if t.startswith(("http://", "https://", "file:", "about:", "edge:")):
+            return t
+        if "." in t and " " not in t:
+            return "https://" + t
+        return "https://www.google.com/search?q=" + quote_plus(t)
+
+    def _navigate_now(self, text: str):
+        self.core.Navigate(self.to_url(text))
+
+    def wait_loaded(self, timeout: float = 25.0):
+        end = time.time() + timeout
+        time.sleep(0.4)
+        while time.time() < end:
+            try:
+                if self.js("document.readyState", 5) == "complete":
+                    break
+            except BrowserError:
+                pass
+            time.sleep(0.3)
+        time.sleep(0.6)  # let scripts draw the page
+
+    def open(self, text: str):
+        self.show()
+        self._ui(lambda: self._navigate_now(text))
+        self.wait_loaded()
+
+    def back(self):
+        self._ui(lambda: self.core.CanGoBack and self.core.GoBack())
+        self.wait_loaded()
+
+    def forward(self):
+        self._ui(lambda: self.core.CanGoForward and self.core.GoForward())
+        self.wait_loaded()
+
+    def reload(self):
+        self._ui(lambda: self.core.Reload())
+        self.wait_loaded()
+
+    # ── reading ──
+    def _frame_js(self, fr, script: str, timeout: float = 8.0):
+        """Run a script inside one embedded frame (its own document)."""
+        task = self._ui(lambda: fr.ExecuteScriptAsync(script))
+        raw = self._wait(task, timeout)
+        return json.loads(str(raw)) if raw is not None else None
+
+    def _ctx_js(self, fr, script: str, timeout: float = 10.0):
+        return self.js(script, timeout) if fr is None else self._frame_js(fr, script, timeout)
+
+    def _live_frames(self) -> list:
+        out = []
+        for fr in list(self.frames):
+            try:
+                if not self._ui(lambda: bool(fr.IsDestroyed())):
+                    out.append(fr)
+            except Exception:
+                pass
+        return out
+
+    def read(self, max_chars: int = 6000) -> str:
+        info = self.js(f"({MARK_JS})('', 120)") or {}
+        text = (info.get("text") or "").strip()
+        if len(text) > max_chars:
+            text = text[:max_chars] + f"\n... [{len(text) - max_chars} more characters: use read with more=true]"
+        self.last_visual = float(info.get("visual") or 0)
+        self.last_text_len = len(text)
+        out = (f"Page: {info.get('title')}\nURL: {info.get('url')}\n\nText:\n{text}\n\n"
+               f"Clickable / typeable elements (use the number as target):\n" + "\n".join(info.get("items") or []))
+        # what's inside embedded frames (payment boxes, players, comment/chat widgets, consent pop-ups...)
+        self._frame_ids = {}
+        extra, budget = [], max(1500, max_chars // 3)
+        for i, fr in enumerate(self._live_frames()[:8], 1):
+            try:
+                fi = self._frame_js(fr, f"({MARK_JS})('f{i}-', 60)", 5) or {}
+            except Exception:
+                continue
+            ftext = (fi.get("text") or "").strip()
+            items = fi.get("items") or []
+            if not ftext and not items:
+                continue
+            self._frame_ids[i] = fr
+            if len(ftext) > budget:
+                ftext = ftext[:budget] + " ..."
+            extra.append(f"\n--- Inside embedded frame f{i} ({(fi.get('url') or '')[:90]}) ---\n{ftext}\n"
+                         + "\n".join(items))
+        return out + ("\n" + "\n".join(extra) if extra else "")
+
+    def screenshot(self, scale: float = 1.0, quality: int = 80, marks: bool = False) -> bytes:
+        """A picture of what's visible, in page pixels (so x/y read off it can be clicked directly).
+        marks=True puts each clickable element's number on it in a small yellow tag (like the numbers in read)."""
+        vw, vh = self.js("[innerWidth, innerHeight]") or [1200, 800]
+        if marks:
+            self.js(f"({MARK_JS})('', 120)")
+            self.js(r"""(() => {
+              const box = document.createElement('div'); box.id = '__junior_marks';
+              box.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647';
+              for (const el of document.querySelectorAll('[data-junior-id]')) {
+                const r = el.getBoundingClientRect();
+                if (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) continue;
+                const t = document.createElement('div'); t.textContent = el.getAttribute('data-junior-id');
+                t.style.cssText = `position:fixed;left:${Math.max(0, r.left - 2)}px;top:${Math.max(0, r.top - 2)}px;` +
+                  'background:#ffd400;color:#000;font:bold 11px/13px Arial;padding:0 2px;border:1px solid #000;' +
+                  'border-radius:3px;opacity:.92';
+                box.appendChild(t);
+              }
+              document.documentElement.appendChild(box);
+            })()""")
+        try:
+            r = self.cdp("Page.captureScreenshot", {"format": "jpeg", "quality": quality,
+                                                    "clip": {"x": 0, "y": 0, "width": vw, "height": vh,
+                                                             "scale": scale}})
+        finally:
+            if marks:
+                self.js("(() => { const b = document.getElementById('__junior_marks'); if (b) b.remove(); })()")
+        return base64.b64decode(r["data"])
+
+    # ── acting like a person: real mouse and keyboard events inside the page ──
+    def _find(self, target: str, scroll: bool = True) -> dict:
+        t = str(target).strip().strip("[]()")
+        xy = re.match(r"^x?\s*=?\s*(\d+(?:\.\d+)?)\s*[,;]\s*y?\s*=?\s*(\d+(?:\.\d+)?)$", t)
+        if xy:  # a spot on the page, e.g. "422,28" read off a look
+            return {"x": float(xy.group(1)), "y": float(xy.group(2)), "frame": None, "xy": True}
+        arg = f"({json.dumps(t)}, {'false' if scroll else 'true'})"
+        m = re.match(r"^f(\d+)-\d+$", t)
+        if m:  # an element numbered inside a frame
+            fr = self._frame_ids.get(int(m.group(1)))
+            if fr is None:
+                raise BrowserError(f"frame of {t!r} is gone - read the page again")
+            hit = self._frame_js(fr, f"({FIND_JS}){arg}")
+            if hit:
+                return self._place_in_page(hit, fr)
+        else:
+            hit = self.js(f"({FIND_JS}){arg}")
+            if hit:
+                hit["frame"] = None
+                time.sleep(0.2)
+                return hit
+            if not t.isdigit():  # not on the page itself: look inside embedded frames
+                for fr in self._live_frames()[:8]:
+                    try:
+                        hit = self._frame_js(fr, f"({FIND_JS}){arg}", 5)
+                    except Exception:
+                        continue
+                    if hit:
+                        return self._place_in_page(hit, fr)
+        raise BrowserError(f"couldn't find {target!r} on the page (read the page again for fresh numbers)")
+
+    def _place_in_page(self, hit: dict, fr) -> dict:
+        """Turn a position inside a frame into a position on the page (the mouse lives on the page)."""
+        frames = self.js(IFRAMES_JS) or []
+        href = (hit.get("href") or "").split("#")[0]
+        pick = [k for k, f in enumerate(frames)
+                if f["src"] and (f["src"].split("#")[0] == href or href.startswith(f["src"].split("#")[0]))]
+        if not pick:
+            pick = [k for k, f in enumerate(frames)
+                    if abs(f["w"] - hit.get("vw", -9)) <= 2 and abs(f["h"] - hit.get("vh", -9)) <= 2]
+        if not pick:
+            raise BrowserError("found it inside an embedded frame but couldn't work out where that frame sits")
+        k = pick[0]
+        box = self.js(f"""(() => {{ const f = document.querySelectorAll('iframe,frame')[{k}];
+            f.scrollIntoView({{block: 'nearest', inline: 'nearest'}}); const r = f.getBoundingClientRect();
+            return {{x: r.left + f.clientLeft, y: r.top + f.clientTop}}; }})()""")
+        hit["x"] += box["x"]
+        hit["y"] += box["y"]
+        hit["frame"] = fr
+        time.sleep(0.2)
+        return hit
+
+    def _glide(self, x: float, y: float, buttons: int = 0):
+        """Move Junior's mouse to (x, y) along a smooth path, like a hand would: every step is a real mouse
+        move (hover effects along the way fire), and Junior's glowing pointer follows it on screen."""
+        x0, y0 = self._cur if self._cur else (x, y)
+        dist = ((x - x0) ** 2 + (y - y0) ** 2) ** 0.5
+        steps = int(min(18, max(1, dist / 40)))
+        self._pointer(x, y, steps * 22, "move")   # the on-screen arrow glides along with the real moves
+        ev = {"type": "mouseMoved"}
+        if buttons:
+            ev.update(button="left", buttons=buttons)
+        for i in range(1, steps + 1):
+            t = i / steps
+            e = t * t * (3 - 2 * t)          # ease in and out
+            self.cdp("Input.dispatchMouseEvent", {**ev, "x": x0 + (x - x0) * e, "y": y0 + (y - y0) * e})
+            if steps > 1:
+                time.sleep(0.008)
+        self._cur = (x, y)
+
+    def _pointer(self, x: float, y: float, ms: int = 0, state: str = "move"):
+        """Move Junior's on-screen arrow. Only Junior's own actions call this, so your mouse never moves it."""
+        try:
+            self.js(f"window.__juniorPointer && window.__juniorPointer({x:.1f}, {y:.1f}, {int(ms)}, '{state}')", 3)
+        except Exception:
+            pass
+
+    def move(self, target: str = "", x: float | None = None, y: float | None = None):
+        """Just move the mouse there (no click)."""
+        if x is None or y is None:
+            hit = self._find(target)
+            x, y = hit["x"], hit["y"]
+        self._glide(x, y)
+
+    def _mouse(self, x: float, y: float, clicks: int = 1, button: str = "left"):
+        mask = {"left": 1, "right": 2, "middle": 4}[button]
+        self._glide(x, y)
+        self._pointer(x, y, 0, "down")       # the arrow shows the click (pulse) before the page reacts
+        for i in range(1, clicks + 1):
+            self.cdp("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": button,
+                                                  "buttons": mask, "clickCount": i})
+            self.cdp("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": button,
+                                                  "buttons": 0, "clickCount": i})
+        self._pointer(x, y, 0, "up")
+
+    def click(self, target: str = "", double: bool = False, x: float | None = None, y: float | None = None,
+              button: str = "left"):
+        if x is None or y is None:
+            hit = self._find(target)
+            x, y = self._settle(hit)
+        self._mouse(x, y, 2 if double else 1, button)
+        time.sleep(0.8)
+        self.wait_loaded(10)
+
+    def _settle(self, hit: dict) -> tuple[float, float]:
+        """Move the pointer over the target, let the page react (menus close, things shift), then aim again."""
+        x, y = hit["x"], hit["y"]
+        self._glide(x, y)
+        time.sleep(0.15)
+        if hit.get("frame") is None and not hit.get("xy"):
+            r = self.js("(() => { const e = window.__juniorLast; if (!e || !e.isConnected) return null; "
+                        "const r = e.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2}; })()")
+            if r and (abs(r["x"] - x) > 2 or abs(r["y"] - y) > 2):
+                x, y = r["x"], r["y"]
+                self._glide(x, y)
+                time.sleep(0.1)
+        return x, y
+
+    def hover(self, target: str = "", x: float | None = None, y: float | None = None):
+        if x is None or y is None:
+            hit = self._find(target)
+            x, y = hit["x"], hit["y"]
+        self._glide(x - 6, y)           # arrive like a real pointer, so hover menus open
+        self._glide(x, y)
+        time.sleep(0.9)
+
+    def drag(self, source: str = "", dest: str = "", dx: float = 0, dy: float = 0,
+             x: float | None = None, y: float | None = None):
+        """Press on source, move the mouse there in small steps, release on dest (or dx/dy pixels away)."""
+        if x is None or y is None:
+            a = self._find(source)
+            x, y = a["x"], a["y"]
+        if dest:
+            b = self._find(dest, scroll=False)
+            x2, y2 = b["x"], b["y"]
+        else:
+            x2, y2 = x + dx, y + dy
+        self._glide(x, y)
+        self._pointer(x, y, 0, "down")
+        self.cdp("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left",
+                                              "buttons": 1, "clickCount": 1})
+        time.sleep(0.05)
+        self._pointer(x2, y2, 16 * 45, "move")   # the pressed arrow travels with the drag
+        steps = 16
+        for i in range(1, steps + 1):
+            self.cdp("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x + (x2 - x) * i / steps,
+                                                  "y": y + (y2 - y) * i / steps, "button": "left", "buttons": 1})
+            time.sleep(0.025)
+        self.cdp("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x2, "y": y2, "button": "left",
+                                              "buttons": 0, "clickCount": 1})
+        self._pointer(x2, y2, 0, "up")
+        self._cur = (x2, y2)
+        time.sleep(0.6)
+
+    KEYS = {"enter": ("Enter", "Enter", 13, "\r"), "return": ("Enter", "Enter", 13, "\r"),
+            "tab": ("Tab", "Tab", 9, ""), "escape": ("Escape", "Escape", 27, ""), "esc": ("Escape", "Escape", 27, ""),
+            "backspace": ("Backspace", "Backspace", 8, ""), "delete": ("Delete", "Delete", 46, ""),
+            "del": ("Delete", "Delete", 46, ""), "insert": ("Insert", "Insert", 45, ""),
+            "pagedown": ("PageDown", "PageDown", 34, ""), "pageup": ("PageUp", "PageUp", 33, ""),
+            "arrowdown": ("ArrowDown", "ArrowDown", 40, ""), "down": ("ArrowDown", "ArrowDown", 40, ""),
+            "arrowup": ("ArrowUp", "ArrowUp", 38, ""), "up": ("ArrowUp", "ArrowUp", 38, ""),
+            "arrowleft": ("ArrowLeft", "ArrowLeft", 37, ""), "left": ("ArrowLeft", "ArrowLeft", 37, ""),
+            "arrowright": ("ArrowRight", "ArrowRight", 39, ""), "right": ("ArrowRight", "ArrowRight", 39, ""),
+            "space": (" ", "Space", 32, " "), "home": ("Home", "Home", 36, ""), "end": ("End", "End", 35, ""),
+            **{f"f{n}": (f"F{n}", f"F{n}", 111 + n, "") for n in range(1, 13)}}
+    MODS = {"alt": 1, "ctrl": 2, "control": 2, "meta": 4, "win": 4, "cmd": 4, "shift": 8}
+    EDIT_COMMANDS = {"a": "selectAll", "c": "copy", "v": "paste", "x": "cut", "z": "undo", "y": "redo"}
+
+    @staticmethod
+    def _key_info(ch: str) -> tuple[str, int]:
+        if ch.isascii() and ch.isalpha():
+            return "Key" + ch.upper(), ord(ch.upper())
+        if ch.isascii() and ch.isdigit():
+            return "Digit" + ch, ord(ch)
+        return {" ": ("Space", 32), ".": ("Period", 190), ",": ("Comma", 188), "-": ("Minus", 189),
+                "/": ("Slash", 191), ";": ("Semicolon", 186), "'": ("Quote", 222),
+                "=": ("Equal", 187)}.get(ch, ("", 0))
+
+    def key(self, name: str):
+        """A real key press; combos like ctrl+a, shift+Tab, ctrl+shift+t work too."""
+        parts = [p for p in name.strip().split("+") if p] or ["+"]
+        mods = sum(self.MODS.get(p.lower(), 0) for p in parts[:-1])
+        last = parts[-1]
+        spec = self.KEYS.get(last.lower().replace(" ", ""))
+        if spec:
+            k, code, vk, text = spec
+        elif len(last) == 1:
+            code, vk = self._key_info(last)
+            k = last.upper() if mods & 8 and last.isalpha() else last
+            text = "" if mods & 7 else k
+        else:
+            k, code, vk, text = last, last, 0, ""
+        if mods & 7:
+            text = ""
+        down = {"type": "keyDown" if text else "rawKeyDown", "key": k, "code": code, "modifiers": mods,
+                "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+        if text:
+            down["text"] = down["unmodifiedText"] = text
+        if mods & 2 and last.lower() in self.EDIT_COMMANDS:
+            down["commands"] = [self.EDIT_COMMANDS[last.lower()]]
+        self.cdp("Input.dispatchKeyEvent", down)
+        self.cdp("Input.dispatchKeyEvent", {"type": "keyUp", "key": k, "code": code, "modifiers": mods,
+                                            "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk})
+
+    def _type_char(self, ch: str):
+        if ch == "\n":
+            self.key("shift+Enter")   # a new line inside the box, without sending a chat message
+            return
+        if ch == "\t":
+            ch = " "
+        if ord(ch) > 0xFFFF or not ch.isprintable():
+            self.cdp("Input.insertText", {"text": ch})
+            return
+        code, vk = self._key_info(ch)
+        ev = {"key": ch, "code": code, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
+        self.cdp("Input.dispatchKeyEvent", {"type": "keyDown", "text": ch, "unmodifiedText": ch, **ev})
+        self.cdp("Input.dispatchKeyEvent", {"type": "keyUp", **ev})
+
+    def type(self, target: str, text: str, submit: bool = False, clear: bool = True, paste: bool | None = None):
+        """Click into the box and type: key by key like a person (long text is pasted unless paste=False)."""
+        fr = None
+        if target:
+            hit = self._find(target)
+            fr = hit.get("frame")
+            if hit.get("select"):
+                ok = self._ctx_js(fr, f"""(() => {{ const want = {json.dumps(text.lower())};
+                    const el = window.__juniorLast; if (!el || el.tagName !== 'SELECT') return false;
+                    const o = [...el.options].find(o => o.text.toLowerCase().includes(want) || o.value.toLowerCase() === want);
+                    if (!o) return false; el.value = o.value;
+                    el.dispatchEvent(new Event('input', {{bubbles: true}}));
+                    el.dispatchEvent(new Event('change', {{bubbles: true}}));
+                    return true; }})()""")
+                if not ok:
+                    raise BrowserError(f"that drop-down has no option like {text!r}")
+                return
+            self._mouse(*self._settle(hit))
+            time.sleep(0.15)
+            if clear:
+                self.key("ctrl+a")
+                self.key("Backspace")
+        secret = self._ctx_js(fr, """(() => { const el = document.activeElement || window.__juniorLast;
+            if (!el) return false; const t = (el.type || '').toLowerCase(), a = ((el.autocomplete || '') + ' ' +
+            (el.name || '') + ' ' + (el.id || '')).toLowerCase();
+            return t === 'password' || /cc-number|cc-csc|one-time-code|cvv|cvc|otp/.test(a); })()""")
+        if secret:
+            raise BrowserError("that's a password / card / code box: I never type those. I've clicked into it - "
+                               "ask the user to type it themselves (the browser stays signed in afterwards).")
+        if paste is None:
+            paste = len(text) > self.keystroke_limit
+        if paste:
+            self.cdp("Input.insertText", {"text": text})
+        else:
+            for ch in text:
+                self._type_char(ch)
+        if submit:
+            time.sleep(0.25)
+            self.key("Enter")
+            time.sleep(1.0)
+            self.wait_loaded(15)
+
+    def scroll(self, direction: str = "down", amount: int = 700, target: str = "",
+               x: float | None = None, y: float | None = None) -> str:
+        """Scroll with the mouse wheel where it matters: over `target` (a panel, list or chat), else mid-page."""
+        d = (direction or "down").lower()
+        if d in ("top", "bottom"):
+            self.js("window.scrollTo(0, %s)" % ("0" if d == "top" else "document.body.scrollHeight"))
+            time.sleep(0.5)
+            return d
+        if target:
+            hit = self._find(target, scroll=False)
+            x, y = hit["x"], hit["y"]
+        elif x is None or y is None:
+            vw, vh = self.js("[innerWidth, innerHeight]") or [1200, 800]
+            x, y = vw / 2, vh / 2
+        dx = {"left": -amount, "right": amount}.get(d, 0)
+        dy = 0 if dx else (-amount if d == "up" else amount)
+        before = self.js("[scrollX, scrollY]")
+        self._glide(x, y)
+        self.cdp("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy})
+        time.sleep(0.6)
+        return "moved" if target or before != self.js("[scrollX, scrollY]") else "no movement (maybe the end)"
+
+    # ── following the page over time ──
+    def _snapshot(self) -> dict:
+        s = self.js("""(() => ({u: location.href, t: document.body ? document.body.innerText : '',
+            playing: [...document.querySelectorAll('video')].some(v => !v.paused)}))()""") or {}
+        for fr in self._live_frames()[:4]:
+            try:
+                s["t"] = s.get("t", "") + "\n" + (self._frame_js(fr, "document.body ? document.body.innerText : ''",
+                                                                 3) or "")
+            except Exception:
+                pass
+        return s
+
+    def _picture_sig(self) -> list[int] | None:
+        try:
+            from io import BytesIO
+            from PIL import Image
+            im = Image.open(BytesIO(self.screenshot(scale=0.15, quality=50))).convert("L").resize((40, 24))
+            return list(im.getdata())
+        except Exception:
+            return None
+
+    def watch(self, seconds: float = 60, until: str = "", gone: str = "", cancel=None) -> str:
+        """Keep an eye on the page until something changes (or `until` appears / `gone` disappears)."""
+        noise = re.compile(r"^[\d\s:.,%/+\-–]*$")
+        base = self._snapshot()
+        base_lines = {ln.strip() for ln in base.get("t", "").splitlines()}
+        visual = getattr(self, "last_visual", 0) >= 0.35
+        pic = self._picture_sig() if visual else None
+        start = time.time()
+        end = start + max(3.0, min(float(seconds or 60), 1800))
+        while time.time() < end:
+            if cancel is not None and cancel.is_set():
+                return "Stopped watching."
+            time.sleep(1.5)
+            cur = self._snapshot()
+            text = cur.get("t", "")
+            took = int(time.time() - start)
+            if until and until.lower() in text.lower():
+                return f"'{until}' appeared after {took}s."
+            if gone and gone.lower() not in text.lower():
+                return f"'{gone}' went away after {took}s."
+            if until or gone:
+                continue
+            if cur.get("u") != base.get("u"):
+                return f"After {took}s the page moved to {cur.get('u')}."
+            new = [ln.strip() for ln in text.splitlines()
+                   if ln.strip() not in base_lines and len(ln.strip()) >= 3 and not noise.match(ln.strip())]
+            if sum(len(n) for n in new) >= 15:
+                return f"Something changed after {took}s. New on the page:\n" + "\n".join(new[:40])[:3000]
+            if pic is not None and not cur.get("playing"):
+                now = self._picture_sig()
+                if now and sum(abs(a - b) for a, b in zip(pic, now)) / len(now) > 10:
+                    return f"The picture on the page changed after {took}s (use look to see it)."
+        what = f"'{until}' didn't appear" if until else f"'{gone}' is still there" if gone else "no change"
+        return f"Watched for {int(time.time() - start)}s: {what}."
+
+    def download_status(self) -> str:
+        if not self.downloads:
+            return f"No downloads yet. Files go to {DOWNLOADS}."
+        lines = []
+        for d in self.downloads[-8:]:
+            lines.append(f"- {Path(d['path']).name or d['url']}: {d['state']} ({d['path']})")
+        return "Downloads:\n" + "\n".join(lines)
+
+
+_browser: JuniorBrowser | None = None
+_lock = threading.Lock()
+HOST = None   # the HUD (chat panel) the browser docks into; None = a normal window
+
+
+def set_host(host):
+    global HOST
+    HOST = host
+
+
+def current_browser() -> JuniorBrowser | None:
+    """The browser if it's already running (never starts one)."""
+    b = _browser
+    return b if b is not None and b._thread.is_alive() and b.form is not None else None
+
+
+def get_browser() -> JuniorBrowser:
+    global _browser
+    with _lock:
+        if _browser is None or not _browser._thread.is_alive():
+            _browser = JuniorBrowser()
+        return _browser

@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>AAT Junior Panel</title>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<div id="panel" class="hidden">
+  <section id="dock">
+    <div id="dockbar">
+      <span class="dpip"></span>
+      <span class="dtitle">Junior's Browser</span>
+      <span id="dockhint"></span>
+      <button id="dsize" type="button" title="Bigger / smaller">&#x2922;</button>
+      <button id="dpop" type="button" title="Pop out into its own window">&#x29C9;</button>
+      <button id="dclose" type="button" title="Put the browser away (it keeps its pages)">&times;</button>
+    </div>
+    <div id="slot"><span>Opening the page...</span></div>
+    <div id="grip" title="Drag to resize"></div>
+  </section>
+  <div id="chat">
+    <header>
+      <span class="pip"></span>
+      <span class="name">Junior</span>
+      <span id="status">Ready</span>
+      <button id="codebtn" type="button" title="Junior's coding workspace">&lt;/&gt;<i id="codedot"></i></button>
+      <button id="close" type="button" title="Hide (Esc)">&times;</button>
+    </header>
+    <div id="log"><div class="hint" id="empty">Type anything. Or just say "Junior" followed by your request; you don't need to open this.</div></div>
+    <div id="code">
+      <div id="codehead"><span id="codeproj">No project yet</span><button id="codeback" type="button">Back to chat</button></div>
+      <div id="codebody">
+        <ul id="codefiles"></ul>
+        <div id="codemain">
+          <div id="codeview" class="hidden"><div id="codevname"></div><pre id="codevtext"></pre></div>
+          <div id="codelog"><div class="hint">Ask Junior to build something: every file it writes and every command it runs shows up here, live.</div></div>
+        </div>
+      </div>
+    </div>
+    <div id="card" class="hidden"></div>
+    <div id="toast" class="hidden"></div>
+    <form id="bar" autocomplete="off">
+      <button id="mic" type="button" title="Speak instead">
+        <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
+      </button>
+      <input id="input" placeholder="Message Junior..." spellcheck="true">
+      <button id="send" type="submit" title="Send (Enter)">
+        <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M3 20.5 21 12 3 3.5 3 10l12 2-12 2z"/></svg>
+      </button>
+    </form>
+  </div>
+</div>
+<script src="panel.js"></script>
+</body>
+</html>

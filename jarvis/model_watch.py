@@ -1,0 +1,265 @@
+"""Keeps Jarvis's brains on current models.
+
+Every day (or on /refresh) it lists each provider's models, notices when the model
+a brain uses disappears, gets marked deprecated, or is silently redirected by the
+provider, and picks the best current replacement. It also moves a brain up to a
+newer model when one that ranks higher appears.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+
+import httpx
+import openai
+
+from .brains import Brain, classify
+
+CHECK_EVERY = 24 * 3600
+BAD_FOR = 24 * 3600
+DEPRECATION_WORDS = ("deprecat", "discontinu", "shut down", "shutdown", "sunset", "retir", "legacy")
+
+
+def _load(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return default
+
+
+def _version(model_id: str) -> float:
+    m = re.search(r"(\d+(?:\.\d+)?)", model_id)
+    return float(m.group(1)) if m else 0.0
+
+
+class ModelWatcher:
+    def __init__(self, data_dir: Path, notify=print):
+        self.cache_file = data_dir / "models_cache.json"
+        self.notice_file = data_dir / "notices.json"
+        self.cache: dict = _load(self.cache_file, {})
+        self.notices: list = _load(self.notice_file, [])
+        self.notify = notify
+        self._redirects_seen: set[tuple[str, str]] = set()
+
+    # ── notices (Jarvis's self-awareness log) ──
+    def add_notice(self, text: str, level: str = "info"):
+        if not any(n["text"] == text for n in self.notices[-30:]):
+            self.notices.append({"ts": time.time(), "level": level, "text": text})
+            self.notices = self.notices[-200:]
+            self._save()
+        self.notify(text)
+
+    def recent_warnings(self, n: int = 5, days: int = 7) -> list[str]:
+        cutoff = time.time() - days * 86400
+        return [x["text"] for x in self.notices if x["level"] == "warn" and x["ts"] >= cutoff][-n:]
+
+    def _save(self):
+        self.cache_file.write_text(json.dumps(self.cache, indent=2), encoding="utf-8")
+        self.notice_file.write_text(json.dumps(self.notices, indent=2), encoding="utf-8")
+
+    # ── model listing per provider ──
+    def list_models(self, brain: Brain) -> list[dict]:
+        if brain.provider == "gemini":
+            return self._list_gemini(brain)
+        if brain.provider == "openrouter":
+            return self._list_openrouter(brain)
+        return self._list_generic(brain)
+
+    def _list_gemini(self, brain: Brain) -> list[dict]:
+        out, token = [], None
+        while True:
+            params = {"pageSize": 1000}
+            if token:
+                params["pageToken"] = token
+            r = httpx.get("https://generativelanguage.googleapis.com/v1beta/models", params=params,
+                          headers={"x-goog-api-key": brain.api_key or ""}, timeout=30)
+            r.raise_for_status()
+            data = r.json()
+            for m in data.get("models", []):
+                if "generateContent" not in m.get("supportedGenerationMethods", []):
+                    continue
+                text = f"{m.get('description', '')} {m.get('displayName', '')}".lower()
+                out.append({
+                    "id": m["name"].removeprefix("models/"),
+                    "context": m.get("inputTokenLimit"),
+                    "deprecated": any(w in text for w in DEPRECATION_WORDS),
+                    "vision": True,
+                })
+            token = data.get("nextPageToken")
+            if not token:
+                return out
+
+    def _list_openrouter(self, brain: Brain) -> list[dict]:
+        r = httpx.get("https://openrouter.ai/api/v1/models", timeout=30)
+        r.raise_for_status()
+        out = []
+        for m in r.json().get("data", []):
+            p = m.get("pricing") or {}
+            free = m["id"].endswith(":free") or (
+                str(p.get("prompt")) in ("0", "0.0") and str(p.get("completion")) in ("0", "0.0"))
+            if not free or m["id"].startswith("openrouter/"):
+                continue
+            params = m.get("supported_parameters")
+            if params is not None and "tools" not in params:
+                continue  # Jarvis needs tool calling
+            mods = (m.get("architecture") or {}).get("input_modalities") or []
+            out.append({
+                "id": m["id"],
+                "context": m.get("context_length"),
+                "deprecated": bool(m.get("expiration_date") or m.get("deprecated")),
+                "vision": "image" in mods,
+            })
+        return out
+
+    def _list_generic(self, brain: Brain) -> list[dict]:
+        out = []
+        for m in brain.client.models.list().data:
+            d = m.model_dump()
+            out.append({
+                "id": m.id,
+                "context": d.get("context_window") or d.get("context_length"),
+                "deprecated": d.get("active") is False or bool(
+                    d.get("deprecated") or d.get("deprecation_date") or d.get("sunset")),
+                "vision": False,
+            })
+        return out
+
+    # ── ranking & picking ──
+    def rank(self, brain: Brain, models: list[dict]) -> list[dict]:
+        avoid = [re.compile(a, re.I) for a in brain.avoid]
+        prefer = [re.compile(p, re.I) for p in brain.prefer]
+        usable = [m for m in models if not any(a.search(m["id"]) for a in avoid)]
+
+        def score(m):
+            mid = m["id"].lower()
+            pref = next((i for i, p in enumerate(prefer) if p.search(mid)), len(prefer))
+            unstable = any(w in mid for w in ("preview", "exp", "beta"))
+            return (m["deprecated"], pref, unstable, -_version(mid), -(m.get("context") or 0))
+
+        return sorted(usable, key=score)
+
+    def probe(self, brain: Brain, model_id: str) -> tuple[bool, str]:
+        """One tiny request to check the model really answers on this key."""
+        try:
+            brain.client.chat.completions.create(
+                model=model_id, messages=[{"role": "user", "content": "Reply with: OK"}], max_tokens=32)
+            return True, "ok"
+        except openai.APIError as e:
+            kind, _, _ = classify(e)
+            if kind in ("rate_limit", "daily_quota", "network", "server", "slow"):
+                return True, kind  # it exists; it's just busy right now
+            return False, kind
+
+    def refresh_all(self, brains: list[Brain], force: bool = False):
+        for b in brains:
+            if b.client is None:
+                continue
+            if b.disabled and not force:
+                continue
+            if force and b.disabled and not b.disabled.startswith("no API key"):
+                b.disabled = None
+            try:
+                self.resolve(b, force=force)
+            except Exception as e:
+                self.add_notice(f"Couldn't check the models for brain '{b.name}': {e}", "warn")
+
+    def resolve(self, brain: Brain, force: bool = False) -> str | None:
+        entry = self.cache.setdefault(brain.name, {})
+        now = time.time()
+        bad = {m: t for m, t in entry.get("bad", {}).items() if t > now}
+        entry["bad"] = bad
+        same_cfg = entry.get("config") == [brain.provider, brain.configured_model]
+        fresh = now - entry.get("checked_at", 0) < CHECK_EVERY
+        if not force and fresh and same_cfg and entry.get("model") and entry["model"] not in bad:
+            self._apply(brain, entry)
+            return brain.model
+
+        try:
+            models = self.list_models(brain)
+        except Exception as e:
+            if entry.get("model") and entry["model"] not in bad:
+                self._apply(brain, entry)
+                return brain.model
+            if brain.configured_model != "auto":
+                brain.model = brain.configured_model
+                return brain.model
+            brain.disabled = f"couldn't list models ({str(e)[:120]})"
+            return None
+
+        by_id = {m["id"]: m for m in models}
+        current = entry.get("model") if same_cfg else None
+        if current and current not in bad:
+            if current not in by_id:
+                self.add_notice(f"Brain '{brain.name}': {brain.provider} no longer offers {current}. "
+                                f"Picking a replacement.", "warn")
+            elif by_id[current]["deprecated"]:
+                self.add_notice(f"Brain '{brain.name}': {brain.provider} marks {current} as deprecated "
+                                f"or ending soon. Moving to a newer model.", "warn")
+
+        if brain.configured_model != "auto":
+            m = by_id.get(brain.configured_model)
+            if m and not m["deprecated"] and brain.configured_model not in bad:
+                return self._pick(brain, entry, m)
+            if brain.fixed:
+                brain.model = None
+                brain.disabled = f"{brain.configured_model} isn't available any more"
+                return None
+            self.add_notice(f"Brain '{brain.name}': the model pinned in config.yaml ({brain.configured_model}) "
+                            f"is missing or deprecated, so I'm choosing one automatically.", "warn")
+
+        ranked = [m for m in self.rank(brain, models) if m["id"] not in bad]
+        if current and ranked and ranked[0]["id"] == current:
+            return self._pick(brain, entry, ranked[0])
+        for m in ranked[:6]:
+            ok, why = self.probe(brain, m["id"])
+            if ok:
+                return self._pick(brain, entry, m)
+            if why == "auth":
+                brain.disabled = "API key rejected: check it in .env"
+                return None
+            bad[m["id"]] = now + BAD_FOR
+        if current and current in by_id and current not in bad:
+            return self._pick(brain, entry, by_id[current])
+        brain.model = None
+        entry["checked_at"] = now - CHECK_EVERY + 1800  # try again in 30 min
+        self._save()
+        self.add_notice(f"Brain '{brain.name}': no model answered (the free quota may be used up). "
+                        f"I'll try again later.", "warn")
+        return None
+
+    def _pick(self, brain: Brain, entry: dict, m: dict) -> str:
+        old = entry.get("model")
+        entry.update(model=m["id"], context=m.get("context"), vision=m.get("vision"),
+                     checked_at=time.time(), config=[brain.provider, brain.configured_model])
+        self._save()
+        self._apply(brain, entry)
+        if old and old != m["id"]:
+            self.add_notice(f"Brain '{brain.name}' moved from {old} to {m['id']}.", "warn")
+        return m["id"]
+
+    def _apply(self, brain: Brain, entry: dict):
+        brain.model = entry["model"]
+        brain.context_window = entry.get("context")
+        if brain.vision_auto:
+            brain.vision = bool(entry.get("vision"))
+
+    def mark_bad(self, brain: Brain, model: str | None, reason: str):
+        if not model:
+            return
+        entry = self.cache.setdefault(brain.name, {})
+        entry.setdefault("bad", {})[model] = time.time() + BAD_FOR
+        entry["checked_at"] = 0
+        self._save()
+
+    def note_redirect(self, brain: Brain, served: str):
+        pair = (brain.model or "", served)
+        if pair in self._redirects_seen:
+            return
+        self._redirects_seen.add(pair)
+        self.add_notice(f"Brain '{brain.name}': I asked for {brain.model} but {brain.provider} answered with "
+                        f"{served}. The old model is probably deprecated; I'll re-check at the next model check.",
+                        "warn")
+        self.cache.setdefault(brain.name, {})["checked_at"] = 0
+        self._save()

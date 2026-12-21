@@ -1,0 +1,1347 @@
+"""AAT Junior on screen: a small see-through glowing dot that listens for "Junior ...".
+
+- Say "Junior, <request>" any time: no clicking needed. Junior answers out loud; the dot glows while it works.
+- Click the dot (or press Ctrl+Alt+J) to open a small panel and type instead.
+- While Junior works on the screen, apps or the browser, it hides itself so it isn't in the way.
+Run with:  .venv\\Scripts\\pythonw.exe -m jarvis.hud
+"""
+from __future__ import annotations
+
+import ctypes
+import datetime
+import json
+import logging
+import os
+import queue
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+import webbrowser
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
+
+from ..config import DATA, ROOT, SKILLS, load_config
+
+WEB = Path(__file__).parent / "web"
+DOT_TITLE, PANEL_TITLE = "AAT Junior", "AAT Junior Panel"
+DOT = 56                       # the face when idle: a small, faint orb (px)
+FACE_BIG = 210                 # the full face while Junior listens, thinks or speaks (px)
+ACTIVE = ("listening", "thinking", "speaking", "asking")
+PANEL_W, PANEL_H = 372, 480
+DOCK_DEFAULT, DOCK_MIN = (1000, 600), (700, 420)   # the panel while Junior's browser is inside it
+PORT = 47391
+STATE_FILE = DATA / "hud_state.json"
+GREY = (240, 240, 240)
+log = logging.getLogger("junior.hud")
+
+KEY_PAGES = {
+    "gemini": "https://aistudio.google.com/apikey",
+    "groq": "https://console.groq.com/keys",
+    "openrouter": "https://openrouter.ai/keys",
+}
+TOOL_LABELS = {
+    "laptop_info": "Checking the laptop", "list_folder": "Looking through files", "read_file": "Reading a file",
+    "find_files": "Searching files", "write_file": "Writing a file", "move_path": "Moving files",
+    "delete_path": "Deleting", "list_open_apps": "Checking open apps", "run_powershell": "Running a command",
+    "web_search": "Searching the web", "read_webpage": "Reading a web page", "browser": "Browsing",
+    "look_at_screen": "Looking at the screen", "mouse_keyboard": "Using mouse & keyboard",
+    "look_through_camera": "Looking through the camera", "remember": "Remembering", "recall": "Checking memory",
+    "forget": "Forgetting", "self_status": "Checking myself", "create_skill": "Building a new skill",
+    "note_improvement": "Noting an idea", "open_target": "Opening", "power": "Power", "updates": "Updates",
+}
+# While using these, Junior hides its dot and panel so they aren't on screen or in the way.
+# Junior steps out of the way only when it needs a clean look at (or the mouse on) your screen. Its browser
+# lives inside the chat panel, and opening/closing apps leaves the orb where it is.
+HIDE_TOOLS = {"look_at_screen", "mouse_keyboard"}
+YES = re.compile(r"\b(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|allow|confirm|proceed|affirmative|correct|"
+                 r"please do)\b", re.I)
+NO = re.compile(r"\b(no|nope|nah|don'?t|do not|stop|cancel|deny|never|wait)\b", re.I)
+# Handled at once, without asking a brain (so they work even when every AI service is busy):
+EARS_OFF = re.compile(r"^\W*(?:(?:please|junior|ok(?:ay)?|now)\W+)*(?:stop|quit|don'?t (?:keep )?|no more|cease)"
+                      r"\s*listening\b|\b(?:stop|don'?t) (?:listen(?:ing)?|hear(?:ing)?) (?:to )?(?:me|my voice)\b|"
+                      r"\b(?:mute|turn off|switch off|disable) (?:your )?(?:ears|mic(?:rophone)?|listening)\b|"
+                      r"^\W*go deaf\b", re.I)
+EARS_ON = re.compile(r"^\W*(?:(?:please|junior|ok(?:ay)?|now)\W+)*(?:start|resume|begin) listening(?! to (?!me\b|my voice))\b|"
+                     r"\b(?:listen to (?:me|my voice) again|turn on (?:your )?(?:ears|listening)|"
+                     r"(?:unmute|enable) (?:your )?(?:ears|mic(?:rophone)?|listening))\b", re.I)
+# Secrets are never passed on: not to the AI services, not to memory, not to the log.
+SECRET = re.compile(r"\b(?:pass ?word|passcode|pass code|pin code|pin number|my pin|pwd|cvv|cvc|otp|one[- ]time (?:code|password)|"
+                    r"card number|security code|verification code)\b", re.I)
+CLOSE_MY_BROWSER = re.compile(  # Junior's OWN browser ("your browser" from where you stand)
+    r"^\W*(?:(?:please|junior|ok(?:ay)?|now|can you|could you|go ahead and)\W+)*"
+    r"(?:close|hide|shut(?: down)?|put away|exit|dismiss|minimi[sz]e)\s+"
+    r"(?:(?:your|ur|junior'?s|the junior|the)\s+(?:own\s+)?browser\s+(?:pane|window|panel)|"
+    r"(?:your|ur|junior'?s|your own)\s+browser)(?:\s+(?:pane|window|panel|please|now|junior))*\W*$", re.I)
+STOP_NOW = re.compile(r"^\W*(?:(?:junior|no|ok(?:ay)?|hey)\W+)*(?:stop|cancel|abort|halt|never ?mind|forget (?:it|that)|"
+                      r"leave it|that'?s enough|enough)\W*(?:(?:it|that|now|please|junior|everything)\W*)*$", re.I)
+
+
+class Bridge:
+    """Functions the dot and panel (JavaScript) can call."""
+
+    def __init__(self, hud: "Hud"):
+        self._hud = hud
+
+    def ready(self):
+        return self._hud.info()
+
+    def ask(self, text):
+        self._hud.submit(str(text)[:4000], voice=False)
+        return True
+
+    def listen(self):
+        self._hud.start_listening()
+        return True
+
+    def cancel_listen(self):
+        self._hud.cancel_listening()
+        return True
+
+    def stop(self):
+        self._hud.stop()
+        return True
+
+    def toggle_panel(self):
+        self._hud.toggle_panel()
+        return True
+
+    def hide_panel(self):
+        self._hud.hide_panel()
+        return True
+
+    def code_file(self, rel):
+        return self._hud.code_file(str(rel))
+
+    def code_state(self):
+        proj = self._hud.ctx.extra.get("last_project") or ""
+        return {"project": proj, "files": self._hud.project_files(proj)}
+
+    hide = hide_panel
+
+    def answer_permission(self, pid, ok):
+        self._hud.answer_permission(str(pid), bool(ok))
+        return True
+
+    def save_keys(self, keys):
+        return self._hud.save_keys(keys if isinstance(keys, dict) else {})
+
+    def open_url(self, url):
+        if url in KEY_PAGES.values():
+            webbrowser.open(url)
+        return True
+
+    # Junior's browser inside the panel
+    def dock_slot(self, x, y, w, h, inner_w):
+        threading.Thread(target=self._hud.set_dock_slot, args=(float(x), float(y), float(w), float(h),
+                                                                float(inner_w)), daemon=True).start()
+        return True
+
+    def dock_resize(self, grow_w, grow_h):
+        threading.Thread(target=self._hud.resize_dock, args=(float(grow_w), float(grow_h)), daemon=True).start()
+        return True
+
+    def dock_cycle(self):
+        threading.Thread(target=self._hud.cycle_dock_size, daemon=True).start()
+        return True
+
+    def dock_pop(self):
+        threading.Thread(target=self._hud.undock, args=("float",), daemon=True).start()
+        return True
+
+    def dock_close(self):
+        threading.Thread(target=self._hud.undock, args=("close",), daemon=True).start()
+        return True
+
+
+class Hud:
+    def __init__(self):
+        from ..brains import BrainRouter, build_brains
+        from ..memory import Memory
+        from ..model_watch import ModelWatcher
+        from ..tools import ToolContext
+        from .listen import Listener
+        from .speak import Speaker
+
+        self.cfg = load_config()
+        self.hcfg = self.cfg.setdefault("hud", {})
+        a = self.cfg["assistant"]
+        self.name = a.get("name") or "AAT Junior"
+        self.short = a.get("short_name") or "Junior"
+        self.user = a.get("user_name") or ""
+        self.dot = self.panel = None
+        self.hwnd_dot = self.hwnd_panel = 0
+        self.dot_shown = False
+        self.face_big = False
+        self.centered = False                             # desktop clear / you're away: face in the middle
+        self._face_mode = None
+        self.face_anchor: tuple[int, int] | None = None   # bottom-right corner of the small face
+        self._face_rect = None                            # where WE last put the face (to tell drags apart)
+        self.user_busy = False                            # you're typing/clicking in another app
+        self._face_lock = threading.RLock()
+        self.panel_open = False
+        self._panel_gen = 0
+        self.docked = False                               # Junior's browser is showing inside the panel
+        self.browser_floating = False                     # you popped it out into its own window
+        self.dock_size = tuple(self._state_get("dock_size") or DOCK_DEFAULT)
+        self._dock_lock = threading.RLock()
+        self._slot = None                                 # where the browser area is inside the panel
+        self.stealth = False
+        self._panel_before_stealth = False
+        self.fullscreen = False
+        self.user_hid_dot = False
+        self.state = "idle"
+        self.busy = False
+        self.locked = False
+        self.locked_since = 0.0
+        self.transparent = True
+        self.hotkey_text = str(self.hcfg.get("hotkey", "ctrl+alt+j"))
+        self.hotkey_ok = False
+        self.tray = None
+        self._jsq: queue.Queue = queue.Queue(maxsize=300)
+        self._js_since = 0.0
+        threading.Thread(target=self._js_pump, name="js", daemon=True).start()
+        self._last_level = -1.0
+        self.permissions: dict[str, dict] = {}
+        self.voice_perm: str | None = None
+        self.jobs: queue.Queue = queue.Queue()
+        self.agent = None
+        self.memory = Memory(DATA / "memory.db")
+        self.watcher = ModelWatcher(DATA, notify=self.notice)
+        self.router = BrainRouter(build_brains(self.cfg), self.watcher, notify=self.notice)
+        self.ctx = ToolContext(cfg=self.cfg, memory=self.memory, router=self.router, watcher=self.watcher,
+                               confirm=self.request_permission, notify=self.notice, on_tool=self.on_tool)
+        self.speaker = Speaker(self.cfg, on_level=self.level)
+        self.listener = Listener(self, self.cfg)
+        if self._state_get("ears_off"):
+            self.listener.wake_enabled = False            # you told Junior to stop listening: stays off
+        self._current: str | None = None                  # the request being worked on right now
+        self._superseded = False                          # it was replaced by your correction
+        self.ctx.extra["hud"] = self
+        from ..screen_context import ScreenContext
+        self.ctx.extra["screen"] = ScreenContext()          # which app/window you're using (no screenshots)
+        self.ctx.extra["on_tool_done"] = self.on_tool_done   # feeds the Code tab
+        from ..brains import build_helpers
+        self.ctx.extra["helpers"] = BrainRouter(build_helpers(self.cfg), None, notify=lambda m: None)
+
+    # ── talking to the pages ──
+    def _js(self, window, event: dict):
+        """Send an event to the face/panel. Never blocks Junior's work: a separate thread delivers it (if the
+        display engine stops answering, the watchdog restarts Junior instead of everything freezing)."""
+        if not window:
+            return
+        js = f"window.junior && window.junior.onEvent({json.dumps(event)})"
+        try:
+            self._jsq.put_nowait((window, js))
+        except queue.Full:
+            pass  # display is behind; drop (e.g. voice-level updates)
+
+    def _js_pump(self):
+        while True:
+            window, js = self._jsq.get()
+            self._js_since = time.time()
+            try:
+                if hasattr(window, "run_js"):
+                    window.run_js(js)
+                else:
+                    window.evaluate_js(js)
+            except Exception as e:
+                log.debug("js failed: %s", e)
+            finally:
+                self._js_since = 0.0
+
+    def _display_alive(self) -> bool:
+        """False if the face's display engine (WebView2) has died or stopped answering."""
+        if self._js_since and time.time() - self._js_since > 20:
+            return False
+        try:
+            import psutil
+            kids = psutil.Process().children(recursive=True)
+            return any((k.name() or "").lower() == "msedgewebview2.exe" for k in kids)
+        except Exception:
+            return True
+
+    def restart(self, why: str):
+        """Start a fresh Junior and quit this one (used when the display engine dies)."""
+        log.warning("restarting Junior: %s", why)
+        exe = ROOT / ".venv" / "Scripts" / "pythonw.exe"
+        for flags in (0x00000008 | 0x00000200 | 0x01000000, 0x00000008 | 0x00000200):
+            try:  # detached, own process group, and (if allowed) outside any job that would kill it with us
+                subprocess.Popen([str(exe if exe.exists() else sys.executable), "-m", "jarvis.hud", "--restarted"],
+                                 cwd=str(ROOT), creationflags=flags, close_fds=True)
+                break
+            except OSError:
+                continue
+        else:
+            log.error("couldn't start a fresh Junior")
+        try:
+            if self.tray:
+                self.tray.stop()
+        except Exception:
+            pass
+        os._exit(3)
+
+    def emit(self, **event):
+        self._js(self.panel, event)
+        if event["type"] in ("state", "config", "panel"):
+            self._js(self.dot, event)
+
+    def set_state(self, state: str, text: str | None = None):
+        self.state = state
+        ev = {"type": "state", "state": state}
+        if text:
+            ev["text"] = text
+        self.emit(**ev)
+        self.update_dot()
+
+    def level(self, v: float):
+        if v > 0 and abs(v - self._last_level) < 0.03:
+            return
+        self._last_level = v
+        self._js(self.dot, {"type": "level", "v": round(float(v), 3)})
+
+    def notice(self, text: str):
+        log.info("notice: %s", text)  # behind-the-scenes housekeeping: logged, not shown in the chat
+
+    def info(self) -> dict:
+        from . import winutil
+        return {"name": self.name, "short": self.short, "wake": self.listener.wake_ready,
+                "transparent": self.transparent,
+                "hotkey": winutil.pretty_hotkey(self.hotkey_text) if self.hotkey_ok else ""}
+
+    def config_changed(self):
+        self.emit(type="config", **self.info())
+
+    # ── window plumbing ──
+    def _edges(self, hwnd):
+        from . import winutil
+        try:
+            return winutil.sample_edges(hwnd)
+        except Exception:
+            return None
+
+    def _raw_show(self, hwnd: int, activate: bool):
+        """Show a window; check it really is see-through (a known-fragile WebView2 trick) and repair if not."""
+        from . import winutil
+        before = self._edges(hwnd) if self.transparent else None
+        winutil.show_window(hwnd, activate=activate)
+        if before:
+            threading.Thread(target=self._verify_transparency, args=(hwnd, before), daemon=True).start()
+
+    def _verify_transparency(self, hwnd, before):
+        from . import winutil
+        for attempt in range(3):
+            time.sleep(0.8)
+            if not ctypes.windll.user32.IsWindowVisible(hwnd):
+                return
+            after = self._edges(hwnd)
+            if not after or not any(a == GREY and b != GREY for a, b in zip(after, before)):
+                return
+            if attempt == 2:
+                break
+            log.warning("window not see-through; re-showing (attempt %d)", attempt + 1)
+            winutil.hide_window(hwnd)
+            time.sleep(0.4)
+            winutil.show_window(hwnd, activate=False)
+        log.warning("transparent windows unavailable; switching to solid backgrounds")
+        self.transparent = False
+        self.config_changed()
+
+    def _face_rect_for(self, big: bool):
+        from . import winutil
+        ax, ay = self.face_anchor
+        s = FACE_BIG if big else DOT
+        wl, wt, wr, wb = winutil.work_area()
+        if big and self.centered:  # nothing open / you're away: the face rests in the middle of the screen
+            return (wl + wr) // 2 - s // 2, (wt + wb) // 2 - s // 2, s, s
+        if not big:
+            return ax - DOT, ay - DOT, DOT, DOT
+        cx, cy = ax - DOT // 2, ay - DOT // 2             # grow around the small orb's centre...
+        x = min(max(wl, cx - s // 2), wr - s)              # ...but stay on screen
+        y = min(max(wt, cy - s // 2), wb - s)
+        return x, y, s, s
+
+    def update_dot(self):
+        """The face shows unless the laptop is locked, Junior is working on the screen, or you hid it.
+        When idle it's a faint little orb that also steps aside while you're busy in another app or a
+        full-screen app; when Junior listens, thinks or speaks it grows into the full face."""
+        from . import winutil
+        if not self.hwnd_dot or not self.face_anchor:
+            return
+        with self._face_lock:
+            active = self.state in ACTIVE
+            centered = self.centered and not self.panel_open
+            out_of_your_way = ((self.fullscreen or self.user_busy) and not active and not self.panel_open
+                               and not centered)
+            want = not (self.locked or self.stealth or self.user_hid_dot or out_of_your_way)
+            big = want and (active or centered) and not self.panel_open
+            mode = (big, centered)
+            if want and (mode != self._face_mode or not self.dot_shown):
+                self._face_mode = mode
+                rect = self._face_rect_for(big)
+                if self.dot_shown:
+                    # WebView2 loses its see-through background if resized while visible:
+                    # hide, resize, show again (a blink too short to notice)
+                    winutil.hide_window(self.hwnd_dot)
+                    self.dot_shown = False
+                winutil.set_rect(self.hwnd_dot, *rect)
+                self._face_rect = winutil.get_rect(self.hwnd_dot)
+                self.face_big = big
+            if want and not self.dot_shown:
+                self._raw_show(self.hwnd_dot, activate=False)
+                self.dot_shown = True
+                self._js(self.dot, {"type": "appear"})
+            elif not want and self.dot_shown:
+                winutil.hide_window(self.hwnd_dot)
+                self.dot_shown = False
+
+    def _panel_size(self) -> tuple[int, int]:
+        """The chat panel's size: small for chatting, wider and taller while Junior's browser sits inside it."""
+        from . import winutil
+        if not self.docked:
+            return PANEL_W, PANEL_H
+        wl, wt, wr, wb = winutil.work_area()
+        w, h = self.dock_size
+        return max(DOCK_MIN[0], min(int(w), wr - wl - 12)), max(DOCK_MIN[1], min(int(h), wb - wt - 12))
+
+    def _place_panel(self):
+        from . import winutil
+        pw, ph = self._panel_size()
+        l, t, r, b = winutil.get_rect(self.hwnd_dot)
+        wl, wt, wr, wb = winutil.work_area()
+        x = min(max(wl + 6, r - pw + 6), wr - pw - 6)
+        y = t - ph + 10 if t - ph + 10 >= wt else b - 10
+        y = min(max(wt + 6, y), wb - ph - 6)
+        winutil.set_rect(self.hwnd_panel, x, y, pw, ph)
+
+    # ── Junior's browser, docked inside the chat panel ──
+    def ui_invoke(self, fn):
+        """Run fn on the chat panel's UI thread (Junior's browser window is built and lives there)."""
+        from System import Action
+        native = self.panel.native
+        box: dict = {}
+
+        def run():
+            try:
+                box["v"] = fn()
+            except Exception as e:
+                box["e"] = e
+        if native.InvokeRequired:
+            native.Invoke(Action(run))
+        else:
+            run()
+        if "e" in box:
+            raise box["e"]
+        return box.get("v")
+
+    def dock_wanted(self) -> bool:
+        return bool(self.hcfg.get("browser_in_panel", True)) and not self.browser_floating and bool(self.hwnd_panel)
+
+    def _relayout_panel(self):
+        """Resize/move the open panel (hidden for a blink: WebView2 loses see-through if resized while shown)."""
+        from . import winutil
+        winutil.hide_window(self.hwnd_panel)
+        self._place_panel()
+        self._raw_show(self.hwnd_panel, activate=False)
+
+    def dock_browser(self, focus: bool = False):
+        """Show Junior's browser inside the chat panel (whenever Junior uses its browser)."""
+        with self._dock_lock:
+            self.browser_floating = False
+            was = self.docked
+            self.docked = True
+            if self.stealth:
+                return                      # it appears with the panel when Junior steps back in
+            if not self.panel_open:
+                self.show_panel(focus=focus)
+            elif not was:
+                self._relayout_panel()
+            self.emit(type="dock", open=True)   # the page reports where the browser area is -> _place_browser
+        if was and self._slot:
+            self._place_browser()
+
+    def set_dock_slot(self, x, y, w, h, inner_w):
+        from . import winutil
+        l, t, r, b = winutil.get_rect(self.hwnd_panel)
+        scale = (r - l) / float(inner_w) if inner_w else 1.0
+        self._slot = (x * scale, y * scale, w * scale, h * scale)
+        self._place_browser()
+
+    def _place_browser(self):
+        from . import winutil
+        from ..browser_pane import current_browser
+        if not (self.docked and self.panel_open and not self.stealth and self._slot):
+            return
+        b = current_browser()
+        if b is None:
+            return
+        l, t, _, _ = winutil.get_rect(self.hwnd_panel)
+        x, y, w, h = self._slot
+        try:
+            b.dock_to(self.hwnd_panel, int(l + x), int(t + y), int(w), int(h))
+        except Exception:
+            log.exception("couldn't place the browser in the panel")
+
+    def undock(self, mode: str = "close"):
+        """close: put the browser away (keeps its pages). float: pop it out into its own window."""
+        from ..browser_pane import current_browser
+        with self._dock_lock:
+            b = current_browser()
+            self.browser_floating = mode == "float"
+            if self.docked:
+                self.docked = False
+                self.emit(type="dock", open=False)
+                if b is not None:
+                    b.float_window(show=mode == "float")
+                if self.panel_open:
+                    self._relayout_panel()
+            elif b is not None:
+                b.float_window(show=mode == "float")
+
+    def redock(self):
+        self.browser_floating = False
+        self.dock_browser(focus=False)
+
+    def resize_dock(self, grow_w: float, grow_h: float):
+        """You dragged the panel's corner: grow (or shrink) the panel and the browser inside it."""
+        from . import winutil
+        if not self.docked:
+            return
+        wl, wt, wr, wb = winutil.work_area()
+        w = max(DOCK_MIN[0], min(int(self._panel_size()[0] + grow_w), wr - wl - 12))
+        h = max(DOCK_MIN[1], min(int(self._panel_size()[1] + grow_h), wb - wt - 12))
+        self.dock_size = (w, h)
+        self._state_set("dock_size", [w, h])
+        self._relayout_panel()
+
+    def cycle_dock_size(self):
+        from . import winutil
+        wl, wt, wr, wb = winutil.work_area()
+        sizes = [(860, 520), (1040, 640), (wr - wl - 24, wb - wt - 24)]
+        cur = self._panel_size()
+        nxt = next((s for s in sizes if s[0] > cur[0] + 10), sizes[0])
+        self.dock_size = nxt
+        self._state_set("dock_size", list(nxt))
+        if self.docked:
+            self._relayout_panel()
+
+    def show_panel(self, focus: bool = True):
+        from . import winutil
+        if not self.hwnd_panel:
+            return
+        self._panel_gen += 1
+        if not self.panel_open:
+            self.panel_open = True
+            self.update_dot()            # the face shrinks back to the small orb under the panel
+            self._place_panel()
+            self._raw_show(self.hwnd_panel, activate=focus)
+        if focus:
+            winutil.bring_to_front(self.hwnd_panel)
+        self.emit(type="show", focus=focus)
+        self.emit(type="panel", open=True)
+        if self.docked:
+            self.emit(type="dock", open=True)   # the browser comes back inside the panel
+
+    def hide_panel(self, instant: bool = False):
+        from . import winutil
+        if not self.panel_open:
+            return
+        self._panel_gen += 1
+        gen = self._panel_gen
+        self.emit(type="hide")
+        self.emit(type="panel", open=False)
+        if self.docked:
+            from ..browser_pane import current_browser
+            b = current_browser()
+            if b is not None:
+                try:
+                    b.hide_docked()
+                except Exception:
+                    pass
+        if self.listener.mode == "record" and not self.voice_perm:
+            self.listener.cancel()
+            self.set_state("idle")
+
+        def later():
+            if not instant:
+                time.sleep(0.25)
+            if gen == self._panel_gen:
+                winutil.hide_window(self.hwnd_panel)
+                self.panel_open = False
+                self.update_dot()
+        if instant:
+            later()
+        else:
+            threading.Thread(target=later, daemon=True).start()
+
+    def toggle_panel(self):
+        if self.panel_open:
+            self.hide_panel()
+        else:
+            self.show_panel(focus=True)
+
+    def enter_stealth(self):
+        """Get out of the way before working on the screen, apps or browser."""
+        from . import winutil
+        if self.stealth:
+            return
+        self.stealth = True
+        self._panel_before_stealth = self.panel_open
+        if self.panel_open:
+            self.hide_panel(instant=True)
+        self.update_dot()
+        if self.hwnd_dot:
+            winutil.hide_window(self.hwnd_dot)
+        time.sleep(0.3)  # let the screen repaint before a screenshot
+
+    def leave_stealth(self):
+        if not self.stealth:
+            return
+        self.stealth = False
+        self.update_dot()
+        if self._panel_before_stealth:
+            self.show_panel(focus=False)
+
+    # ── summoning ──
+    def on_hotkey(self):
+        self.toggle_panel()
+
+    def on_trigger(self, with_request: bool):
+        if with_request:
+            self.set_state("thinking", "Understanding")
+
+    def start_listening(self):
+        if self.busy and not self.voice_perm:
+            return
+        self.listener.begin()
+
+    def cancel_listening(self):
+        self.listener.cancel()
+        self.set_state("asking" if self.permissions else "idle")
+
+    def wake_allowed(self) -> bool:
+        # While working Junior keeps listening (so you can correct or stop it), but not while it talks.
+        if self.voice_perm or self.state in ("asking", "listening", "speaking") or self.speaker_busy():
+            return False
+        return not self.locked or bool(self.hcfg.get("listen_when_locked", False))
+
+    # ── what the ears report ──
+    def on_heard(self, text: str):
+        log.info("heard: %s", "[contains a password or code: not logged]" if SECRET.search(text) else text)
+        if self.voice_perm:
+            pid = self.voice_perm
+            if NO.search(text):
+                self.answer_permission(pid, False)
+            elif YES.search(text):
+                self.answer_permission(pid, True)
+            else:
+                self.set_state("asking", "Say yes or no, or use the buttons")
+            return
+        self.emit(type="you", text=text, voice=True)
+        self.submit(text, voice=True)
+
+    def on_heard_nothing(self, follow_up: bool):
+        if self.voice_perm or self.permissions:
+            self.set_state("asking")
+            return
+        self.listener.resume()
+        self.set_state("idle")
+
+    def on_heard_error(self, msg: str):
+        if not self.busy:
+            self.listener.resume()
+        self.set_state("error", "Couldn't hear you")
+        self.emit(type="reply", text=f"I couldn't turn your voice into text: {msg}")
+        threading.Timer(4, lambda: self.state == "error" and self.set_state("idle")).start()
+
+    def speaker_busy(self) -> bool:
+        return bool(getattr(self.speaker, "speaking", False))
+
+    # ── turning the ears off / on ──
+    def set_ears(self, on: bool) -> str:
+        self.listener.set_wake(on)
+        self._state_set("ears_off", not on)
+        if on:
+            self.listener.resume()
+            return f"I'm listening again. Just say \"{self.short}\" or talk to me."
+        return ("Okay, I've stopped listening to your voice. To turn my ears back on, type \"start listening\", "
+                f"or use \"Listen for {self.short}\" in my tray menu. The mic button still works for one request.")
+
+    def close_own_browser(self) -> str:
+        from ..browser_pane import current_browser
+        b = current_browser()
+        if b is None or not (self.docked or b.visible()):
+            return "My browser isn't open."
+        try:
+            b.hide()
+        except Exception:
+            log.exception("couldn't close my browser")
+            return "I couldn't close my browser."
+        return "Closed my browser (its pages are kept for next time)."
+
+    def _quick_reply(self, text: str, voice: bool):
+        """Answer straight away (no AI needed), even in the middle of a task."""
+        self.emit(type="reply", text=text)
+        self.memory.add_message("assistant", text)
+        self.listener.resume()
+        if voice and not self.busy:
+            self.say(text.split(". ")[0] + ".")
+        elif not self.busy:
+            self.set_state("idle")
+
+    # ── doing the work ──
+    def submit(self, text: str, voice: bool = False):
+        if SECRET.search(text) and re.search(r"\b(?:is|was|=|:)\s*\S|\bmy\b", text, re.I):
+            # A password / code was said or typed: it goes no further than this line.
+            if self.busy:
+                self.agent.cancel.set()
+            self.memory.add_message("user", "[a message with a password or code: not kept]")
+            self._quick_reply(
+                "Please don't tell me passwords or codes: anything you say goes to online speech and AI services, "
+                "and that one was already transcribed. If it's a real password, change it. For sign-ins I open the "
+                "page and you type the password yourself (my browser stays signed in after that). Say \"show your "
+                "browser\" if it's hidden.", voice)
+            return
+        if EARS_OFF.search(text):
+            self.memory.add_message("user", text)
+            self._quick_reply(self.set_ears(False), voice)
+            return
+        if EARS_ON.search(text):
+            self.memory.add_message("user", text)
+            self._quick_reply(self.set_ears(True), voice)
+            return
+        if CLOSE_MY_BROWSER.search(text) and not self.busy:
+            self.memory.add_message("user", text)
+            self._quick_reply(self.close_own_browser(), voice)
+            return
+        if self.busy and self._current is not None:
+            # You spoke while Junior was still working: stop, or switch to your correction straight away.
+            if STOP_NOW.match(text):
+                log.info("stopped by you mid-task")
+                self.stop()
+                self.listener.resume()
+                return
+            log.info("correction while working on %r: %r", self._current[:60], text[:80])
+            self._superseded = True
+            self.agent.cancel.set()
+            self.speaker.stop()
+            text = (f"{text}\n\n[I said this while you were still working on my previous request "
+                    f"(\"{self._current[:300]}\"), so you stopped that. If this corrects or changes it, redo the "
+                    f"request the corrected way (don't repeat steps that are still right). If it's something new, "
+                    f"just do this.]")
+            self.listener.resume()
+        self.jobs.put({"kind": "ask", "text": text, "voice": voice})
+
+    def say(self, text: str):
+        self.jobs.put({"kind": "say", "text": text})
+
+    def _worker(self):
+        try:
+            import comtypes
+            comtypes.CoInitialize()
+        except Exception:
+            pass
+        while True:
+            job = self.jobs.get()
+            self.busy = True
+            follow = False
+            try:
+                if job["kind"] == "say":
+                    self.listener.pause()
+                    self.set_state("speaking")
+                    self.speaker.say(job["text"])
+                else:
+                    # the ears stay on while Junior works, so you can stop or correct it mid-task (a spoken
+                    # request leaves them in "busy" after recording: switch them back on here)
+                    self._current, self._superseded = job["text"], False
+                    self.listener.resume()
+                    follow = self._answer(job["text"], job["voice"])
+            except Exception:
+                log.exception("job failed")
+            finally:
+                self._current = None
+                self.leave_stealth()
+                self.busy = False
+            if self._superseded or not self.jobs.empty():
+                self._superseded = False
+                self.listener.resume()
+                continue          # your correction is next: go straight to it
+            if follow and float(self.hcfg.get("follow_up_seconds", 5)) > 0 and self.listener.after_reply():
+                pass  # short follow-up recording (no voiceprint yet)
+            else:
+                if follow:
+                    log.info("conversation open: keep talking, no name needed")
+                self.listener.resume()
+                if self.state != "error":
+                    self.set_state("idle")
+
+    def _answer(self, text: str, voice: bool) -> bool:
+        self.set_state("thinking")
+        failed = False
+        try:
+            reply = self.agent.handle(text, voice=voice)
+        except Exception as e:
+            log.exception("agent failed")
+            reply, failed = f"Sorry, something went wrong: {e}", True
+        stopped = self.agent.cancel.is_set()
+        self.leave_stealth()
+        b = self.agent.last_brain
+        if b:
+            log.info("answered with %s (%s)", b.name, b.model)  # kept out of the chat: Junior is one mind
+        if stopped and self._superseded:
+            return False          # replaced by your correction: say nothing, the next job takes over
+        self.emit(type="reply", text=reply)
+        if failed:
+            self.set_state("error")
+        if stopped:
+            return False
+        if voice or self.hcfg.get("speak_typed_replies", False):
+            self.listener.pause()           # don't hear my own voice
+            self.set_state("speaking")
+            self.speaker.say(reply)
+        return voice and not self.agent.cancel.is_set() and not failed
+
+    def stop(self):
+        self.speaker.stop()
+        if self.agent:
+            self.agent.cancel.set()
+        self.listener.cancel()
+        if not self.busy:
+            self.set_state("idle")
+
+    def on_tool(self, name: str, args: dict):
+        shown = {k: (v[:80] if isinstance(v, str) else v) for k, v in (args or {}).items()
+                 if k not in ("text", "content", "code", "password")}
+        log.info("tool: %s %s", name, json.dumps(shown, ensure_ascii=False)[:200])
+        if name == "open_app" and args.get("name") and self.ctx.extra.get("screen"):
+            self.ctx.extra["screen"].note_opened(str(args["name"]))
+        label = TOOL_LABELS.get(name, "Working")
+        if name in ("open_app", "close_app") and args.get("name"):
+            label = f"{'Opening' if name == 'open_app' else 'Closing'} {args['name']}"
+        if name in ("power", "updates") and args.get("action"):
+            label = f"{label}: {str(args['action']).replace('_', ' ')}"
+        self.emit(type="tool", label=label)
+        if self.hcfg.get("hide_while_working", True) and name in HIDE_TOOLS:
+            self.enter_stealth()
+
+    # ── the Code tab: Junior's coding work, live (project files + every command and its output) ──
+    CODE_TOOLS = {"code_project", "code_run", "install", "write_file", "edit_file", "read_file"}
+
+    def on_tool_done(self, name: str, args: dict, out: str):
+        if name not in self.CODE_TOOLS:
+            return
+        proj = self.ctx.extra.get("last_project") or ""
+        if name in ("write_file", "edit_file", "read_file"):
+            title = f"{name.replace('_', ' ')}: {Path(str(args.get('path', ''))).name}"
+        elif name == "code_run":
+            title = f"$ {args.get('command', '')}"
+        elif name == "install":
+            title = f"install {args.get('package', '')} ({args.get('manager', '')})"
+        else:
+            title = f"project {args.get('action', '')} {args.get('name', '')}".strip()
+        self.emit(type="code", title=title[:200], out=str(out)[-4000:], project=proj,
+                  files=self.project_files(proj), ok=not str(out).lower().startswith(("error", "refused")))
+
+    @staticmethod
+    def project_files(proj: str) -> list[str]:
+        root = Path(proj) if proj else None
+        if not root or not root.is_dir():
+            return []
+        skip = {".venv", ".git", "__pycache__", "node_modules", ".pytest_cache", "dist", "build", ".next"}
+        found = []
+        for p in sorted(root.rglob("*")):
+            rel = p.relative_to(root)
+            if any(part in skip for part in rel.parts) or not p.is_file():
+                continue
+            found.append(str(rel).replace("\\", "/"))
+            if len(found) >= 80:
+                break
+        return found
+
+    def code_file(self, rel: str) -> str:
+        root = Path(self.ctx.extra.get("last_project") or "")
+        p = (root / rel).resolve()
+        if not root.is_dir() or root.resolve() not in p.parents or not p.is_file():
+            return "(can't open that file)"
+        try:
+            return p.read_text(encoding="utf-8", errors="replace")[:60000]
+        except OSError as e:
+            return f"(can't read it: {e})"
+
+    # ── permissions (buttons in the panel, or say yes/no) ──
+    def request_permission(self, question: str) -> bool:
+        from .speak import clean_for_speech
+        pid = uuid.uuid4().hex[:10]
+        entry = {"ev": threading.Event(), "ok": False}
+        self.permissions[pid] = entry
+        was_open = self.panel_open
+        if self.stealth:
+            self.stealth = False
+            self.update_dot()
+            restealth = True
+        else:
+            restealth = False
+        self.show_panel(focus=True)
+        self.set_state("asking")
+        self.emit(type="permission", id=pid, question=question)
+        by_voice = bool(self.agent and self.agent.voice)
+        if by_voice:
+            spoken = clean_for_speech(question.split("--- code ---")[0], limit=200)
+            self.speaker.say(f"{spoken} Say yes or no.")
+            if not entry["ev"].is_set():
+                self.voice_perm = pid
+                self.listener.begin(follow_up=True)
+        answered = entry["ev"].wait(180)
+        self.voice_perm = None
+        self.listener.cancel()
+        self.permissions.pop(pid, None)
+        self.emit(type="permission_done")
+        if by_voice and not was_open:
+            self.hide_panel()
+        if restealth:
+            self.enter_stealth()
+        self.set_state("thinking")
+        return answered and entry["ok"]
+
+    def answer_permission(self, pid: str, ok: bool):
+        entry = self.permissions.get(pid)
+        if entry:
+            entry["ok"] = ok
+            entry["ev"].set()
+
+    # ── API keys ──
+    def key_rows(self) -> list[dict]:
+        rows = []
+        for b in self.cfg["brains"]:
+            env = b.get("api_key_env", "")
+            rows.append({"env": env, "label": f"{b['name']} ({b.get('provider')})",
+                         "url": KEY_PAGES.get(b.get("provider"), ""), "has_key": bool(os.getenv(env))})
+        return rows
+
+    def open_setup(self):
+        self.show_panel(focus=True)
+        self.emit(type="setup", brains=self.key_rows())
+
+    def save_keys(self, keys: dict) -> str:
+        from ..brains import build_brains
+        allowed = {b.get("api_key_env") for b in self.cfg["brains"]}
+        env_path = ROOT / ".env"
+        lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+        changed = 0
+        for k, v in keys.items():
+            if k not in allowed or not isinstance(v, str):
+                continue
+            v = v.strip().strip('"').strip("'")
+            if not v or len(v) > 300 or any(c.isspace() for c in v):
+                continue
+            os.environ[k] = v
+            for i, line in enumerate(lines):
+                if line.split("=", 1)[0].strip() == k:
+                    lines[i] = f"{k}={v}"
+                    break
+            else:
+                lines.append(f"{k}={v}")
+            changed += 1
+        if not changed:
+            return "Those didn't look like keys. Nothing saved."
+        env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        log.info("saved %d API key(s)", changed)
+        self.router.brains = build_brains(self.cfg)
+        self.watcher.refresh_all(self.router.brains)
+        ready = [f"{b.name} ({b.model})" for b in self.router.brains if b.ready()]
+        trouble = [f"{b.name}: {b.state()}" for b in self.router.brains if b.api_key and not b.ready()]
+        msg = ("Connected: " + ", ".join(ready)) if ready else "No brain could connect yet."
+        return msg + (" | " + "; ".join(trouble) if trouble else "")
+
+    # ── greetings (spoken only; the dot just glows) ──
+    def greet(self, kind: str):
+        hour = datetime.datetime.now().hour
+        part = "morning" if hour < 12 else "afternoon" if hour < 18 else "evening"
+        who = f", {self.user}" if self.user else ""
+
+        def run():
+            seen = None
+            if self.hcfg.get("face_check_on_greet", True):
+                try:  # only if Junior has learned your face: a 1-second offline look (camera light flashes)
+                    from ..tools.eyes import check_owner
+                    seen = check_owner(self.ctx)
+                except Exception as e:
+                    log.info("face check skipped: %s", e)
+            extra = " Good to see you." if seen else ""
+            if kind == "start":
+                from ..tasks import active
+                job = active()
+                if job:
+                    extra += f" I still have an unfinished job: {job['goal'][:80]}. Say continue to pick it up."
+            text = (f"Good {part}{who}. {self.short} is online.{extra}" if kind == "start"
+                    else f"Welcome back{who}.{extra}")
+            self.say(text)
+        threading.Thread(target=run, daemon=True).start()
+
+    def on_eyes_event(self, kind: str, away: float = 0):
+        if kind == "owner_back" and self.hcfg.get("greet_on_return", True) and not self.busy and not self.locked:
+            log.info("owner back after %.0f min", away / 60)
+            who = f", {self.user}" if self.user else ""
+            self.say(f"Welcome back{who}.")
+
+    # ── background watchers ──
+    def _save_dot_position(self, rect):
+        self._state_set("dot", list(rect[:2]))
+
+    @staticmethod
+    def _state_get(key, default=None):
+        try:
+            return json.loads(STATE_FILE.read_text(encoding="utf-8")).get(key, default)
+        except (OSError, ValueError, AttributeError):
+            return default
+
+    @staticmethod
+    def _state_set(key, value):
+        try:
+            try:
+                state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                state = {}
+            state[key] = value
+            STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _watch(self):
+        from . import winutil
+        last_rect = None
+        dead, seen_alive = 0, False
+        while True:
+            time.sleep(1.5)
+            # watchdog: if the display engine died (e.g. something closed all "Edge" processes), restart
+            alive = self._display_alive()
+            seen_alive |= alive
+            dead = 0 if alive else dead + 1
+            if seen_alive and dead >= 3:
+                self.restart("the display engine (WebView2) stopped")
+            try:
+                locked = winutil.is_locked()
+            except Exception:
+                locked = self.locked
+            if locked and not self.locked:
+                self.locked, self.locked_since = True, time.time()
+                log.info("screen locked")
+                self.hide_panel(instant=True)
+                self.update_dot()
+            elif not locked and self.locked:
+                self.locked = False
+                away = time.time() - self.locked_since
+                log.info("screen unlocked after %.0fs", away)
+                self.update_dot()
+                if self.hcfg.get("greet_on_unlock", True) and away >= float(self.hcfg.get("greet_after_minutes", 2)) * 60:
+                    self.greet("unlock")
+            if self.hcfg.get("hide_in_fullscreen", True) and not self.locked:
+                try:
+                    fs = winutil.fullscreen_app_in_front(ignore=(self.hwnd_dot, self.hwnd_panel))
+                except Exception:
+                    fs = False
+                if fs != self.fullscreen:
+                    self.fullscreen = fs
+                    self.update_dot()
+            # step aside while you're typing/clicking in another app (comes back when you pause,
+            # or when the mouse comes near it so you can click it)
+            if self.hcfg.get("hide_while_you_work", True) and self.face_anchor and not self.locked:
+                try:
+                    idle = winutil.idle_seconds()
+                    mx, my = winutil.cursor_pos()
+                    ax, ay = self.face_anchor
+                    near = abs(mx - (ax - DOT // 2)) < 240 and abs(my - (ay - DOT // 2)) < 240
+                    mine = winutil.foreground() in (self.hwnd_dot, self.hwnd_panel)
+                    busy = (idle < float(self.hcfg.get("you_idle_seconds", 10)) and not near and not mine
+                            and not self.centered)
+                except Exception:
+                    busy = False
+                if busy != self.user_busy:
+                    self.user_busy = busy
+                    self.update_dot()
+            # nothing open on screen, or you've been away a while: the face moves to the centre
+            if self.hcfg.get("center_when_free", True) and self.face_anchor:
+                try:
+                    clear = not winutil.open_app_windows(ignore=(self.hwnd_dot, self.hwnd_panel))
+                    away = winutil.idle_seconds() >= float(self.hcfg.get("center_after_idle_minutes", 3)) * 60
+                    centered = (clear or away) and not self.locked and not self.fullscreen
+                except Exception:
+                    centered = False
+                if centered != self.centered:
+                    self.centered = centered
+                    if centered:
+                        self.user_busy = False
+                    self.update_dot()
+            # you dragged the small face somewhere else: remember the spot
+            if self.dot_shown and not self.face_big:
+                rect = winutil.get_rect(self.hwnd_dot)
+                if self._face_rect and rect != self._face_rect and rect[2] - rect[0] == DOT:
+                    self.face_anchor = (rect[2], rect[3])
+                    self._face_rect = rect
+                    self._save_dot_position(rect)
+
+    def _start_tray(self):
+        import pystray
+        from pystray import Menu, MenuItem as Item
+
+        from . import winutil
+
+        def toggle_dot():
+            self.user_hid_dot = not self.user_hid_dot
+            self.update_dot()
+
+        menu = Menu(
+            Item(f"Open {self.short} (type)", lambda: self.show_panel(focus=True), default=True),
+            Item("Talk now", self.start_listening),
+            Menu.SEPARATOR,
+            Item(f'Listen for "{self.short}"', lambda: self.set_ears(not self.listener.wake_enabled),
+                 checked=lambda item: self.listener.wake_enabled),
+            Item("Show the dot", toggle_dot, checked=lambda item: not self.user_hid_dot),
+            Item("Connect / change API keys", self.open_setup),
+            Item("Open settings file", lambda: os.startfile(ROOT / "config.yaml")),
+            Item(f"Open {self.short}'s folder", lambda: os.startfile(ROOT)),
+            Menu.SEPARATOR,
+            Item(f"Quit {self.short}", self.quit),
+        )
+        self.tray = pystray.Icon("aat-junior", winutil.make_icon(64), self.name, menu)
+        self.tray.run_detached()
+
+    def quit(self):
+        log.info("quitting")
+        self.speaker.stop()
+        try:
+            if self.tray:
+                self.tray.stop()
+        except Exception:
+            pass
+        for w in (self.panel, self.dot):
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        threading.Timer(1.0, lambda: os._exit(0)).start()
+
+    # ── start-up (runs once the windows exist) ──
+    def _dot_home(self) -> tuple[int, int]:
+        from . import winutil
+        wl, wt, wr, wb = winutil.work_area()
+        try:
+            x, y = json.loads(STATE_FILE.read_text(encoding="utf-8"))["dot"]
+            if wl <= x <= wr - DOT and wt <= y <= wb - DOT:
+                return int(x), int(y)
+        except Exception:
+            pass
+        return wr - DOT - 10, wb - DOT - 10
+
+    def on_start(self):
+        from .. import laptop
+        from ..agent import Agent
+        from ..skills import load_skills
+        from ..tools import load_builtin_tools
+        from .. import browser_pane
+        from . import winutil
+
+        browser_pane.set_host(self)   # Junior's browser opens inside this chat panel
+        for w in (self.dot, self.panel):
+            loaded = getattr(w.events, "loaded", None)
+            if loaded is not None and hasattr(loaded, "wait"):
+                loaded.wait(20)
+        self.hwnd_dot = winutil.find_window(DOT_TITLE)
+        self.hwnd_panel = winutil.find_window(PANEL_TITLE)
+        log.info("window handles: dot %s, panel %s", self.hwnd_dot, self.hwnd_panel)
+        for h in (self.hwnd_dot, self.hwnd_panel):
+            if h:
+                winutil.hide_window(h)  # pywebview shows transparent windows on load; we decide when
+                winutil.make_tool_window(h)
+        time.sleep(0.3)
+        if self.hwnd_dot:
+            x, y = self._dot_home()
+            self.face_anchor = (x + DOT, y + DOT)
+            winutil.set_rect(self.hwnd_dot, x, y, DOT, DOT)
+            self._face_rect = winutil.get_rect(self.hwnd_dot)
+        load_builtin_tools()
+        load_skills(SKILLS, self.notice)
+        laptop.get_profile()
+        self.agent = Agent(self.cfg, self.router, self.memory, self.ctx, self.watcher)
+        threading.Thread(target=self._worker, name="worker", daemon=True).start()
+        try:
+            self.hotkey_ok = winutil.start_hotkey(self.hotkey_text, self.on_hotkey)
+        except ValueError as e:
+            log.error("%s", e)
+        if not self.hotkey_ok:
+            log.warning("hotkey %s unavailable", self.hotkey_text)
+        try:
+            self._start_tray()
+        except Exception:
+            log.exception("tray icon failed")
+        self.locked = winutil.is_locked()
+        self.update_dot()
+        threading.Thread(target=self._watch, name="watch", daemon=True).start()
+        self.listener.start()
+        if self.hcfg.get("eyes_live", True):
+            try:  # live camera: Junior always sees who's at the laptop (offline), and can watch on request
+                from ..tools import eyes
+                eyes.live = eyes.LiveEyes(fps=float(self.hcfg.get("eyes_fps", 5)),
+                                          should_run=lambda: not self.locked, on_event=self.on_eyes_event)
+                eyes.live.start()
+                self.ctx.extra["eyes_live"] = eyes.live
+            except Exception:
+                log.exception("live eyes unavailable")
+        self.watcher.refresh_all(self.router.brains)
+        self.config_changed()
+        log.info("ready; brains: %s", [(b.name, b.model, b.state()) for b in self.router.brains])
+        if not self.router.usable():
+            self.open_setup()
+        elif self.hcfg.get("greet_on_start", True) and not self.locked:
+            self.greet("start")
+
+
+# ── process plumbing ──
+def setup_logging():
+    DATA.mkdir(parents=True, exist_ok=True)
+    handler = RotatingFileHandler(DATA / "hud.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+    logging.basicConfig(level=logging.INFO, handlers=[handler],
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(DATA / "hud_errors.log", "a", encoding="utf-8")
+
+
+def claim_single_instance():
+    """Return a listening socket if we're the only Junior; otherwise open the running one and return None.
+    A Junior that is restarting itself waits for the old one to finish exiting."""
+    deadline = time.time() + (20 if "--restarted" in sys.argv else 0)
+    while True:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            s.setsockopt(socket.SOL_SOCKET, getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR), 1)
+            s.bind(("127.0.0.1", PORT))
+            s.listen(4)
+            return s
+        except OSError:
+            s.close()
+            if time.time() < deadline:
+                time.sleep(0.5)
+                continue
+            break
+    try:
+        with socket.create_connection(("127.0.0.1", PORT), timeout=2) as c:
+            c.sendall(b"show")
+    except OSError:
+        pass
+    return None
+
+
+def _feed_wav(hud: Hud, path: str):
+    import wave
+
+    import numpy as np
+    from .listen import FRAME
+    with wave.open(path, "rb") as w:
+        audio = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
+    silence = np.zeros(FRAME * 12, dtype=np.int16)
+    audio = np.concatenate([audio, silence])
+    hud.listener.test_feed = True
+    try:
+        for i in range(0, len(audio) - FRAME + 1, FRAME):
+            hud.listener.q.put(audio[i:i + FRAME].copy())
+            time.sleep(FRAME / 16000)
+    finally:
+        hud.listener.test_feed = False
+
+
+def serve_instance_requests(server: socket.socket, hud: Hud):
+    while True:
+        try:
+            conn, _ = server.accept()
+            with conn:
+                cmd = conn.recv(4096).strip()
+                if not hud.hwnd_panel:
+                    continue
+                if cmd.startswith(b"ask "):  # local automation: same as typing in the panel
+                    text = cmd[4:].decode("utf-8", "replace").strip()
+                    if text:
+                        hud.show_panel(focus=False)
+                        hud.emit(type="you", text=text)
+                        hud.submit(text, voice=False)
+                elif cmd.startswith(b"hear ") and hud.hcfg.get("debug_listen"):
+                    # debug only: play a 16 kHz mono WAV into the ears as if it came from the microphone
+                    threading.Thread(target=_feed_wav, args=(hud, cmd[5:].decode()), daemon=True).start()
+                elif cmd == b"status":
+                    li = hud.listener
+                    conn.sendall(json.dumps({
+                        "state": hud.state, "busy": hud.busy, "locked": hud.locked, "stealth": hud.stealth,
+                        "dot_shown": hud.dot_shown, "panel_open": hud.panel_open, "listen_mode": li.mode, "wake_ready": li.wake_ready,
+                        "mic_ok": li.mic_ok, "trigger_loaded": li._trigger is not None,
+                        "wake_allowed": hud.wake_allowed(), "noise": round(li.noise, 5),
+                        "ears": {k: round(v, 4) if isinstance(v, float) else v for k, v in li.stats.items()},
+                        "listen_log_level": logging.getLogger("junior.listen").level,
+                        "queued_jobs": hud.jobs.qsize(), "speaking": getattr(hud.speaker, "speaking", None),
+                        "brains": [(b.name, b.model, b.state()) for b in hud.router.brains],
+                    }).encode())
+                elif cmd == b"show":
+                    hud.show_panel(focus=True)
+                elif cmd == b"hide":
+                    hud.hide_panel()
+                elif cmd == b"listen":
+                    hud.start_listening()
+                elif cmd in (b"dock_cycle", b"dock_pop", b"dock_close", b"dock_back") or cmd.startswith(b"dock_resize "):
+                    # the same actions as the panel's browser buttons (for testing)
+                    if cmd == b"dock_cycle":
+                        hud.cycle_dock_size()
+                    elif cmd == b"dock_pop":
+                        hud.undock("float")
+                    elif cmd == b"dock_close":
+                        hud.undock("close")
+                    elif cmd == b"dock_back":
+                        hud.redock()
+                    else:
+                        dw, dh = (float(v) for v in cmd.split()[1:3])
+                        hud.resize_dock(dw, dh)
+                    conn.sendall(json.dumps({"docked": hud.docked, "size": list(hud._panel_size())}).encode())
+                elif cmd == b"quit":
+                    hud.quit()
+        except Exception:
+            time.sleep(1)
+
+
+def main():
+    setup_logging()
+    server = claim_single_instance()
+    if server is None:
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
+    try:  # Junior's own identity in the taskbar (its icon and name, not Python's)
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AAT.Junior")
+    except Exception:
+        pass
+    import webview
+
+    from . import winutil
+    hud = Hud()
+    threading.Thread(target=serve_instance_requests, args=(server, hud), daemon=True).start()
+    icon = winutil.ensure_icon(WEB / "junior.ico")
+    bridge = Bridge(hud)
+    wl, wt, wr, wb = winutil.work_area()
+    common = dict(js_api=bridge, frameless=True, on_top=True, transparent=True, hidden=False, resizable=False,
+                  shadow=False, background_color="#000000", min_size=(40, 40))
+    hud.dot = webview.create_window(DOT_TITLE, url=str(WEB / "dot.html"), width=DOT, height=DOT,
+                                    x=wr - DOT - 10, y=wb - DOT - 10, easy_drag=True, focus=False, **common)
+    hud.panel = webview.create_window(PANEL_TITLE, url=str(WEB / "panel.html"), width=PANEL_W, height=PANEL_H,
+                                      x=wr - PANEL_W - 10, y=wb - PANEL_H - DOT - 10, easy_drag=False, focus=True,
+                                      **common)
+    log.info("starting %s", hud.name)
+    # the face and panel are local files: drop the web view's HTTP cache so an update always shows up
+    # (only cached copies of Junior's own page files; cookies, logins and settings are kept)
+    import shutil
+    shutil.rmtree(DATA / "webview" / "EBWebView" / "Default" / "Cache", ignore_errors=True)
+    webview.start(hud.on_start, gui="edgechromium", private_mode=False, storage_path=str(DATA / "webview"),
+                  icon=str(icon))
+    os._exit(0)

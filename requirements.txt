@@ -1,0 +1,38 @@
+# Core
+openai>=1.40          # one client for every OpenAI-compatible provider (Gemini, Groq, OpenRouter...)
+httpx
+python-dotenv
+pyyaml
+rich
+psutil
+
+# Laptop control
+pyautogui
+pyperclip
+mss
+pillow
+send2trash
+pypdf
+
+# Internet
+ddgs                  # free DuckDuckGo search, no key needed
+beautifulsoup4
+playwright            # Jarvis's own browser window (uses Microsoft Edge that is already on Windows)
+
+# Senses
+opencv-python         # camera
+sounddevice           # microphone
+numpy
+pyttsx3               # offline text-to-speech (Windows voices)
+
+# On-screen Jarvis (glowing face, voice, tray)
+pywebview>=6.2        # the see-through face window (uses Edge WebView2, built into Windows)
+pystray               # tray icon
+edge-tts              # natural neural voice
+miniaudio             # decodes that voice for playback
+faster-whisper        # offline speech-to-text fallback
+sherpa-onnx            # offline voiceprint (recognises your voice)
+MetaTrader5            # trading (MT5)
+pandas
+google-api-python-client
+google-auth-oauthlib
