@@ -128,6 +128,8 @@ def _timeout(name: str, args: dict) -> float:
         return float(args.get("timeout") or 180) + 15
     if name in ("run_powershell", "run_cmd"):
         return float(args.get("timeout_seconds") or 60) + 10
+    if name == "browser":     # room for handing a CAPTCHA to the user (browser.captcha_wait, 5 min) on top
+        return float(TIMEOUTS["browser"]) + 330
     return float(TIMEOUTS.get(name, 120))
 
 

@@ -1196,6 +1196,7 @@ class Hud:
         laptop.get_profile()
         self.agent = Agent(self.cfg, self.router, self.memory, self.ctx, self.watcher)
         self.ctx.extra["ask_user"] = self.ask_user
+        self.ctx.extra["handoff"] = self.handoff
         self.ctx.extra["on_plan"] = self.show_plan
         interrupted = self.agent.db.mark_interrupted()   # tasks cut off by the last shutdown / crash
         threading.Thread(target=self._worker, name="worker", daemon=True).start()
@@ -1289,6 +1290,40 @@ class Hud:
             self.enter_stealth()
         self.set_state("thinking")
         return None if stopped else entry["answer"]
+
+    def handoff(self, message: str, done, timeout: float = 300.0) -> str:
+        """Hand a step to the user (a CAPTCHA, a sign-in): show and say it, then wait until done() is true, they
+        answer Done / Skip, the time runs out, or they stop the task. Returns 'done', 'skipped', 'timeout' or
+        'stopped'."""
+        qid = uuid.uuid4().hex[:10]
+        entry = {"id": qid, "ev": threading.Event(), "answer": "", "question": message}
+        self.question = entry
+        self.show_panel(focus=False)
+        self.set_state("asking", "Your turn")
+        self.emit(type="question", id=qid, question=message, choices=["Done", "Skip"])
+        self.memory.add_message("assistant", f"[handed to you] {message}")
+        from .speak import clean_for_speech
+        self.speaker.say(clean_for_speech(message, limit=240))
+        end, result, n = time.time() + timeout, "timeout", 0
+        while time.time() < end:
+            if entry["ev"].wait(0.5):
+                result = "skipped" if re.search(r"\b(skip|no|cancel|can'?t)\b", entry["answer"], re.I) else "done"
+                break
+            if self.agent and self.agent.cancel.is_set():
+                result = "stopped"
+                break
+            n += 1
+            if n % 4 == 0:
+                try:
+                    if done():
+                        result = "done"
+                        break
+                except Exception as e:
+                    log.debug("handoff check failed: %s", e)
+        self.question = None
+        self.emit(type="question_done", id=qid)
+        self.set_state("thinking")
+        return result
 
     def answer_question(self, text: str):
         q = self.question

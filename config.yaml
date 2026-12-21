@@ -191,3 +191,7 @@ trading:
 browser:
   cookies: reject      # cookie banners are answered automatically: reject (privacy-friendly) or accept
   type_keys_up_to: 400 # text up to this long is typed key by key like a person; longer text is pasted
+  playwright: true     # Playwright attaches to Junior's browser (accessibility snapshot with refs, checked
+                       # actions). It opens a DevTools port on 127.0.0.1 only (a random free port) while the
+                       # browser runs; set false to turn that off (the browser keeps working the older way).
+  captcha_wait: 300    # seconds to wait for you to complete a CAPTCHA Junior handed to you

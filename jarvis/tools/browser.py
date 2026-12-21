@@ -49,15 +49,109 @@ def _xy(x, y):
     return (float(x), float(y)) if x not in (None, "") and y not in (None, "") else (None, None)
 
 
+def _captcha_gate(ctx, b) -> str:
+    """If the page shows a CAPTCHA / human check, hand it to the user and wait; never try to get past it."""
+    from ..core import runtime
+    from ..env import web
+    kind = web.blocking_captcha(b)
+    if not kind:
+        return ""
+    b.show(activate=True)
+    wait = float((ctx.cfg.get("browser") or {}).get("captcha_wait", 300))
+    msg = (f"There's a {kind} in my browser. I don't do those myself: please complete it in my browser window, "
+           "then I'll carry on.")
+    log.info("CAPTCHA on the page (%s): handed to the user", kind)
+    handoff = ctx.extra.get("handoff")
+    if handoff is not None:
+        result = handoff(msg, lambda: not web.blocking_captcha(b), wait)
+    else:
+        ctx.notify(msg)
+        result, end = "timeout", time.time() + wait
+        while time.time() < end:
+            runtime.sleep(2)
+            if not web.blocking_captcha(b):
+                result = "done"
+                break
+    if result == "stopped":
+        runtime.check()
+    if result == "done" and not web.blocking_captcha(b):
+        b.wait_loaded(10)
+        return f"\n\n[A {kind} appeared; the user completed it. Carry on.]"
+    return (f"\n\nBLOCKED: a {kind} is on the page and the user didn't complete it ({result}). Don't try to get "
+            "past it yourself (no clicking it, no other site to dodge it): tell the user it needs them.")
+
+
+def _is_ref(target: str) -> bool:
+    from ..env.web import REF
+    return bool(target) and bool(REF.match(target.strip()))
+
+
+def _after_ref(b, ref: str, did: str) -> str:
+    from ..env import web
+    b.wait_loaded(6)
+    return f"{did}\nThat element now: {web.state(ref)}\n\n" + web.snapshot(6000)
+
+
+def _ref_action(ctx, b, action: str, ref: str, text: str, submit: bool) -> str:
+    """Act on a snapshot ref: Playwright checks the element can be used, Junior's visible mouse does the click."""
+    from ..env import web
+    ref = ref.strip()
+    if action == "select":
+        return _after_ref(b, ref, web.select(ref, text))
+    if action in ("check", "uncheck"):
+        web.prepare(ref, action)
+        return _after_ref(b, ref, web.set_checked(ref, action == "check"))
+    info = web.prepare(ref, "fill" if action == "type" else action)
+    x, y = info["x"], info["y"]
+    if action in ("click", "double_click") or (action == "type" and submit):
+        # a ref says nothing about what the button does: the policy check runs on its real label here
+        import re as _re
+        from ..core.policy import BROWSER_EXTERNAL
+        label = f"{info.get('text', '')} {info.get('id', '')}".strip()
+        if BROWSER_EXTERNAL.search(label) and not _re.search(r"\b(search|accept|reject|cookie|got it|ok)\b",
+                                                             label, _re.I):
+            if not ctx.confirm(f"In the browser, click \"{info.get('text', '')[:80]}\"? It may send, buy or "
+                               "submit something."):
+                return "The user said no: I didn't click it."
+    if action in ("click", "double_click", "right_click"):
+        b._mouse(x, y, 2 if action == "double_click" else 1, "right" if action == "right_click" else "left")
+        _rt_sleep_short()
+        return _after_ref(b, ref, f"Clicked {ref} ({web._describe(info)}) with my mouse.")
+    if action in ("hover", "move"):
+        b._glide(x - 6, y)
+        b._glide(x, y)
+        _rt_sleep_short()
+        return _after_ref(b, ref, f"Mouse is over {ref}.")
+    if action == "type":
+        b._mouse(x, y)                       # click into it like a person, then fill and read back
+        did = web.fill(ref, text)
+        if submit:
+            b.key("Enter")
+            b.wait_loaded(15)
+            did += " Pressed Enter."
+        return _after_ref(b, ref, did)
+    return "Unknown action for a ref."
+
+
+def _rt_sleep_short():
+    from ..core import runtime
+    runtime.sleep(0.6)
+
+
 @tool("browser",
       "Your own browser window (a real Edge browser with its own sign-ins; downloads go to Downloads\\Junior). "
       "Everything is done with your own mouse (a glowing pointer the user can watch) and real keyboard inside "
       "the page; move: glide the mouse to a target or x,y without clicking. "
       "open: url or search words -> page text + numbered elements (elements inside embedded frames are "
       "numbered like f1-3). read (more=true for longer text). "
-      "click / double_click / right_click / hover: target = element number, visible text, or 'x,y' pixels "
-      "from a look. type: target, text - typed key by key (paste=true for long text); submit=true presses Enter; "
-      "drop-downs too. press: keys or combos separated by spaces (Enter, Tab, Escape, PageDown, ctrl+a, "
+      "snapshot: the page as an accessibility tree (roles, names, values, checked/expanded states) with refs "
+      "like e12 / f1e3 - best for forms and web apps: act with target=<ref> and each action is checked (visible, "
+      "enabled, not covered) and read back. "
+      "click / double_click / right_click / hover: target = a snapshot ref, element number, visible text, or "
+      "'x,y' pixels from a look. type: target, text (a ref fills the box and reads it back; a number types key "
+      "by key, paste=true for long text); submit=true presses Enter. select: target = drop-down ref, text = "
+      "option. check / uncheck: target = checkbox ref. CAPTCHAs and 'are you human' checks are handed to the "
+      "user automatically (you never solve or dodge them). press: keys or combos separated by spaces (Enter, Tab, Escape, PageDown, ctrl+a, "
       "shift+Tab...). scroll: direction up/down/left/right/top/bottom, target = the panel/list/chat to scroll "
       "(default the middle of the page), amount in pixels. drag: target -> to (another element) or dx/dy pixels "
       "(sliders, maps, reordering). look: question answered from a screenshot (charts, images, layout, where to "
@@ -67,9 +161,10 @@ def _xy(x, y):
       "reload, downloads, show (bring the window to the front), hide. Cookie banners and YouTube ads are handled "
       "automatically; anything else in the way (pop-ups, sign-in walls, dialogs) you deal with yourself by reading "
       "and clicking, like a person would. Act, then check the result, then decide the next step.",
-      {"action": {"type": "string", "enum": ["open", "read", "click", "double_click", "right_click", "hover", "move",
-                                             "type", "press", "scroll", "drag", "look", "wait", "watch", "back",
-                                             "forward", "reload", "downloads", "show", "hide"]},
+      {"action": {"type": "string", "enum": ["open", "read", "snapshot", "click", "double_click", "right_click",
+                                             "hover", "move", "type", "select", "check", "uncheck", "press",
+                                             "scroll", "drag", "look", "wait", "watch", "back", "forward",
+                                             "reload", "downloads", "show", "hide"]},
        "url": {"type": "string"}, "target": {"type": "string"}, "text": {"type": "string"},
        "to": {"type": "string"}, "submit": {"type": "boolean"}, "paste": {"type": "boolean"},
        "keys": {"type": "string"}, "direction": {"type": "string"}, "amount": {"type": "number"},
@@ -121,13 +216,34 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
         return "The browser is in front now.\n" + b.read(1500)
     if action == "open":
         b.open(url or text or target)
-        return _page(ctx, b, 4000)
+        gate = _captcha_gate(ctx, b)
+        return _page(ctx, b, 4000) + gate
     if action == "read":
         return b.read(20000 if more else 6000)
+    if action == "snapshot":
+        from ..env import web
+        return web.snapshot(30000 if more else 9000) + _captcha_gate(ctx, b)
+    if action in ("click", "double_click", "right_click", "type", "press", "select", "check", "uncheck"):
+        gate = _captcha_gate(ctx, b)
+        if gate.startswith("\n\nBLOCKED"):
+            return gate.strip()
+    if action in ("select", "check", "uncheck") and not _is_ref(target):
+        if action == "select":            # a numbered drop-down: the older path picks the option
+            b.type(target, text)
+            return b.read(3000)
+        return "Error: check / uncheck need a snapshot ref (take a snapshot first)."
+    if _is_ref(target) and action in ("click", "double_click", "right_click", "hover", "move", "type", "select",
+                                      "check", "uncheck"):
+        from ..env.web import WebError
+        try:
+            out = _ref_action(ctx, b, action, target, text, submit)
+        except WebError as e:
+            return f"Error: {e}"
+        return out + _captcha_gate(ctx, b)
     if action in ("click", "double_click", "right_click"):
         b.click(target or text, double=action == "double_click", x=x, y=y,
                 button="right" if action == "right_click" else "left")
-        return _page(ctx, b, 3000)
+        return _page(ctx, b, 3000) + _captcha_gate(ctx, b)
     if action == "move":
         b.move(target or text, x=x, y=y)
         return "Mouse moved."
@@ -142,7 +258,7 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
             b.key(k)
             time.sleep(0.08)
         b.wait_loaded(8)
-        return b.read(3000)
+        return b.read(3000) + _captcha_gate(ctx, b)
     if action == "scroll":
         moved = b.scroll(direction or "down", int(amount or 700), target=target, x=x, y=y)
         return f"Scrolled {direction} ({moved}).\n" + _page(ctx, b, 4000)

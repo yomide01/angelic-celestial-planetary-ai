@@ -23,6 +23,7 @@ from .config import DATA
 
 log = logging.getLogger("junior.browser")
 PROFILE = DATA / "junior_browser"
+PORT_FILE = PROFILE / "EBWebView" / "DevToolsActivePort"
 def _rt_sleep(seconds: float):
     """A pause that ends early when the user stops the task (plain sleep outside a tool call)."""
     from .core import runtime
@@ -292,6 +293,7 @@ class JuniorBrowser:
             bcfg = {}
         self.cookie_choice = str(bcfg.get("cookies", "reject")).lower()
         self.keystroke_limit = int(bcfg.get("type_keys_up_to", 400))  # longer text is pasted (faster)
+        self.automation = bool(bcfg.get("playwright", True))
         host = HOST if HOST is not None and getattr(HOST, "ui_invoke", None) else None
         if host is not None:
             # Inside Junior: the browser shares the chat panel's UI thread. Two windows glued together must
@@ -380,6 +382,11 @@ class JuniorBrowser:
             view.Dock = DockStyle.Fill
             props = CoreWebView2CreationProperties()
             props.UserDataFolder = str(PROFILE)
+            if self.automation:
+                # Playwright attaches through this (jarvis/env/web.py). Port 0 = a free port chosen by the
+                # browser, listening on this laptop only; the number is written to DevToolsActivePort.
+                PORT_FILE.unlink(missing_ok=True)
+                props.AdditionalBrowserArguments = "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1"
             view.CreationProperties = props
             view.DefaultBackgroundColor = Color.FromArgb(10, 14, 28)
 
@@ -552,6 +559,21 @@ class JuniorBrowser:
         task = self._ui(lambda: self.core.ExecuteScriptAsync(script))
         raw = self._wait(task, timeout)
         return json.loads(str(raw)) if raw is not None else None
+
+    def debug_endpoint(self, timeout: float = 10.0) -> str | None:
+        """http://127.0.0.1:<port> for Playwright, or None when automation is off."""
+        if not self.automation:
+            return None
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                port = PORT_FILE.read_text(encoding="utf-8").split()[0]
+                if port.isdigit():
+                    return f"http://127.0.0.1:{port}"
+            except (OSError, IndexError):
+                pass
+            _rt_sleep(0.2)
+        return None
 
     def cdp(self, method: str, params: dict | None = None, timeout: float = 30.0):
         task = self._ui(lambda: self.core.CallDevToolsProtocolMethodAsync(method, json.dumps(params or {})))
