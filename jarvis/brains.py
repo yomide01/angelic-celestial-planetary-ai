@@ -53,6 +53,7 @@ class Brain:
     fixed: bool = False      # an extra model of a slot: never auto-replaced, just switched off if it goes away
     extra: dict = field(default_factory=dict)  # extra request fields (e.g. reasoning_effort) from config
     roles: dict = field(default_factory=dict)  # role scores from config, overriding the registry (core.models)
+    reserve: bool = False    # a helper model: answers main requests only when every main brain is unavailable
 
     @property
     def label(self) -> str:
@@ -124,6 +125,18 @@ def build_helpers(cfg: dict) -> list[Brain]:
         if h.configured_model != "auto":
             h.model = h.configured_model
     return helpers
+
+
+def build_reserves(cfg: dict) -> list[Brain]:
+    """The helpers again, as a last resort for the main work: when every main brain has used up its free
+    allowance, a smaller model that still has some is better than not answering at all."""
+    out = []
+    for h in build_helpers(cfg):
+        h.reserve = True
+        h.name = "reserve:" + h.name
+        h.group = h.name
+        out.append(h)
+    return out
 
 
 # ── Understanding provider errors ──────────────────────────────────────────
@@ -294,7 +307,9 @@ class BrainRouter:
                     and b.model not in prefer_not):
                 return b
         fallback = None
-        for b in models.rank(self.brains, role):
+        ranked = models.rank(self.brains, role)
+        # reserve (helper) models come after every main brain, whatever their role score
+        for b in [x for x in ranked if not x.reserve] + [x for x in ranked if x.reserve]:
             if b.name in skip or not b.ready(now):
                 continue
             if need_vision and not b.vision:
@@ -304,6 +319,8 @@ class BrainRouter:
             if b.group in avoid_groups or b.model in prefer_not:
                 fallback = fallback or b   # same provider / same model: only if no other is free
                 continue
+            if b.reserve and fallback is not None:
+                return fallback            # a main brain (even a less ideal one) beats a helper
             return b
         return fallback
 

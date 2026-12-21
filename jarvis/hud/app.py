@@ -163,7 +163,7 @@ class Bridge:
 
 class Hud:
     def __init__(self):
-        from ..brains import BrainRouter, build_brains
+        from ..brains import BrainRouter, build_brains, build_reserves
         from ..memory import Memory
         from ..model_watch import ModelWatcher
         from ..tools import ToolContext
@@ -216,7 +216,8 @@ class Hud:
         self.agent = None
         self.memory = Memory(DATA / "memory.db")
         self.watcher = ModelWatcher(DATA, notify=self.notice)
-        self.router = BrainRouter(build_brains(self.cfg), self.watcher, notify=self.notice)
+        reserves = build_reserves(self.cfg) if self.cfg.get("reserve_helpers", True) else []
+        self.router = BrainRouter(build_brains(self.cfg) + reserves, self.watcher, notify=self.notice)
         self.ctx = ToolContext(cfg=self.cfg, memory=self.memory, router=self.router, watcher=self.watcher,
                                confirm=self.request_permission, notify=self.notice, on_tool=self.on_tool)
         self.speaker = Speaker(self.cfg, on_level=self.level)

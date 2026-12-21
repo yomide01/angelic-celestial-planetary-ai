@@ -13,6 +13,8 @@ mss
 pillow
 send2trash
 pypdf
+uiautomation>=2.0.29  # reads and operates any app's controls by name (Windows UI Automation)
+pycaw                 # volume control
 
 # Internet
 ddgs                  # free DuckDuckGo search, no key needed

@@ -31,6 +31,9 @@ def step(ctx, number: int, status: str, note: str = ""):
         return f"Error: the plan has steps 1 to {len(steps)}."
     if status not in ("running", "done", "failed", "skipped"):
         return "Error: status must be running, done, failed or skipped."
+    cur = next(s for s in steps if s["idx"] == n)
+    if cur["status"] == status:
+        return f"Step {n} is already {status}. Don't mark it again: get on with the work."
     db.set_step(tid, n, status, note)
     if status == "running":
         ctx.extra["step_idx"] = n

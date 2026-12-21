@@ -94,8 +94,28 @@ def listing() -> str:
     return "\n".join(f"{i}. {it['text']}" for i, it in enumerate(items, 1))
 
 
-def for_prompt() -> str:
-    items = list(reversed(_load()))[:SHOWN]
+SCOPES = {   # a lesson about one kind of work is only shown while doing that kind of work
+    "coding": re.compile(r"\b(cod(e|ing)|tests?|pytest|program|script|project|compile|debug|commit|repo|"
+                         r"function|bug)\b", re.I),
+    "trading": re.compile(r"\b(trad(e|ing)|chart|mt5|metatrader|tradingview|setup|timeframe|gold|xau|forex|"
+                          r"entry|stop.?loss|take.?profit|candle)\b", re.I),
+}
+
+
+def scope_of(text: str) -> str:
+    for name, pat in SCOPES.items():
+        if pat.search(text):
+            return name
+    return ""
+
+
+def for_prompt(groups: set[str] | frozenset | None = None) -> str:
+    """The lessons that apply to this request: general ones always, coding/trading ones only when the request
+    is that kind of work (so a weaker model can't apply "report the tests" to a note in Notepad)."""
+    items = list(reversed(_load()))
+    if groups is not None:
+        items = [it for it in items if (it.get("scope") or scope_of(it["text"])) in ("", *groups)]
+    items = items[:SHOWN]
     if not items:
         return ""
     return ("Lessons from the user's past corrections (newest first). Follow each one only in the situation it "

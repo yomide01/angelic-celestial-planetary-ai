@@ -53,6 +53,18 @@ def _describe(a):
 TRADING_EXES = {"terminal64.exe": "MetaTrader 5", "terminal.exe": "MetaTrader 4", "ctrader.exe": "cTrader"}
 
 
+def _looked_first(ctx) -> bool:
+    """Blind clicks/typing are allowed once the app's controls were read in this task (ui_tree / screen_marks /
+    look_at_screen), or when the desktop tools aren't installed."""
+    from . import TOOLS
+    if "ui_tree" not in TOOLS:
+        return True
+    db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
+    if db is None or not tid:
+        return True
+    return any(a["tool"] in ("ui_tree", "screen_marks", "look_at_screen") for a in db.actions(tid))
+
+
 def _trading_window(x=None, y=None) -> str | None:
     """The trading app under the click point (or in front, for typing), if any."""
     try:
@@ -92,6 +104,10 @@ def mouse_keyboard(ctx, action: str, x: int | None = None, y: int | None = None,
     if needs_xy and (x is None or y is None):
         return "Error: this action needs x and y."
     trading = _trading_window(x, y) if action != "move" else None
+    if action in ("click", "double_click", "right_click", "type") and not trading and not _looked_first(ctx):
+        return ("Not run: read the app's controls first with ui_tree (window = the app) and use ui_act on them - "
+                "that's reliable and verified. Use mouse_keyboard only if ui_tree shows no usable controls "
+                "(e.g. a game or drawing canvas); it will work after you've tried ui_tree.")
     if trading:
         return (f"Refused: that would click/type in {trading}, a live-money trading app, where one wrong click "
                 "can open or close a trade. Use the `market` tool instead (mt5_chart to switch symbol/timeframe, "

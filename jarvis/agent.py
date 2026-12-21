@@ -124,7 +124,7 @@ class Agent:
         if recalled:
             parts.append("Possibly relevant memories:\n" + "\n".join(f"- (#{i}) {t}" for i, _, t in recalled))
         from . import lessons
-        learned = lessons.for_prompt()
+        learned = lessons.for_prompt(self.groups)
         if learned:
             parts.append(learned)
         parts.append(

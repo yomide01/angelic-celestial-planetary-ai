@@ -79,6 +79,13 @@ check("measured benchmark changes the ranking", ranked[0] is oss and ranked[-1] 
 models.BENCH_FILE.unlink()
 models._bench_mtime = 0
 check("table lists every role", all(role in models.table(brains) for role in models.ROLES))
+spare = make_brain("reserve:helper", "gemini", "gemini-3.5-flash-lite", [])
+spare.reserve = True
+rr = BrainRouter([oss, spare], FakeWatcher())
+check("a main brain beats a reserve helper even for 'fast'", rr._next(False, set(), role="fast") is oss)
+oss.cooldown_until = 9e12
+check("the reserve helper answers when every main brain is out", rr._next(False, set(), role="executor") is spare)
+oss.cooldown_until = 0
 
 print("plan -> execute -> verify -> fix -> verify")
 tmp = Path(tempfile.mkdtemp())
@@ -175,6 +182,28 @@ check("same task picked up", agent3.task_id == t3)
 check("resume brief has the plan and done actions", "Resuming an interrupted task" in first and "42 files" in first)
 check("no new plan was made (no planner call)", "Tools available" not in first)
 check("task finished", db3.task(t3)["status"] == "done" and [s["status"] for s in db3.steps(t3)] == ["done"] * 3)
+
+print("lessons apply only where they fit")
+from jarvis import lessons  # noqa: E402
+lessons.add("always tell me how many tests passed after coding", "told")
+lessons.add("always answer me in British English", "told")
+lessons.add("never draw on my gold chart without asking", "told")
+desk = lessons.for_prompt({"desktop"})
+check("a coding rule isn't shown for desktop work", "tests passed" not in desk and "British" in desk)
+check("a trading rule isn't shown for desktop work", "gold chart" not in desk)
+check("the coding rule is shown for coding work", "tests passed" in lessons.for_prompt({"coding"}))
+
+print("blind clicking only after reading the controls")
+db5 = TaskDB()
+ctx5 = ToolContext(cfg=cfg, memory=mem, confirm=lambda q: True)
+ctx5.extra.update(taskdb=db5, task_id=db5.new_task("type hello in notepad"))
+out = toolreg.run_tool("mouse_keyboard", {"action": "type", "text": "x"}, ctx5)
+check("refused before ui_tree was tried", out.startswith("Not run") and "ui_tree" in out, out)
+db5.add_action(ctx5.extra["task_id"], "ui_tree", {"window": "notepad"}, "read", "ok", "no controls")
+from jarvis.tools import screen as screen_tools  # noqa: E402
+check("allowed once the controls were read", screen_tools._looked_first(ctx5))
+check("plain mouse moves are never gated", not toolreg.run_tool("mouse_keyboard", {"action": "move", "x": 5, "y": 5},
+                                                         ctx5).startswith("Not run"))
 
 print()
 print("All checks passed." if not FAILS else f"{len(FAILS)} FAILED: {', '.join(FAILS)}")
