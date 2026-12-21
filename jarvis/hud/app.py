@@ -76,6 +76,13 @@ CLOSE_MY_BROWSER = re.compile(  # Junior's OWN browser ("your browser" from wher
     r"(?:close|hide|shut(?: down)?|put away|exit|dismiss|minimi[sz]e)\s+"
     r"(?:(?:your|ur|junior'?s|the junior|the)\s+(?:own\s+)?browser\s+(?:pane|window|panel)|"
     r"(?:your|ur|junior'?s|your own)\s+browser)(?:\s+(?:pane|window|panel|please|now|junior))*\W*$", re.I)
+WAIT_NOW = re.compile(r"^\W*(?:(?:junior|no|ok(?:ay)?|hey|oh|um|uh)\W+)*(?:wait|hold on|hang on|hold it|pause|"
+                      r"one (?:sec(?:ond)?|moment|minute)|just a (?:sec(?:ond)?|moment|minute)|"
+                      r"give me a (?:sec(?:ond)?|moment|minute))\W*(?:(?:a (?:sec(?:ond)?|moment|minute)|"
+                      r"that|it|please|junior|now)\W*)*$", re.I)
+GO_ON = re.compile(r"^\W*(?:(?:junior|ok(?:ay)?|alright|right|yes|yeah)\W+)*(?:go on|carry on|continue|resume|"
+                   r"keep going|go ahead|you can (?:continue|go on|carry on)|unpause)\W*(?:(?:now|please|junior)\W*)*$",
+                   re.I)
 STOP_NOW = re.compile(r"^\W*(?:(?:junior|no|ok(?:ay)?|hey)\W+)*(?:stop|cancel|abort|halt|never ?mind|forget (?:it|that)|"
                       r"leave it|that'?s enough|enough)\W*(?:(?:it|that|now|please|junior|everything)\W*)*$", re.I)
 
@@ -226,6 +233,7 @@ class Hud:
             self.listener.wake_enabled = False            # you told Junior to stop listening: stays off
         self._current: str | None = None                  # the request being worked on right now
         self._superseded = False                          # it was replaced by your correction
+        self.replying = False                             # the work is done; I'm just saying the answer
         self.ctx.extra["hud"] = self
         from ..screen_context import ScreenContext
         self.ctx.extra["screen"] = ScreenContext()          # which app/window you're using (no screenshots)
@@ -628,6 +636,15 @@ class Hud:
         self.listener.cancel()
         self.set_state("asking" if self.permissions else "idle")
 
+    def now_saying(self) -> str:
+        return getattr(self.speaker, "now_saying", "") or ""
+
+    def wake_allowed_while_speaking(self) -> bool:
+        """Can your voice interrupt me while I talk? Ears on, no yes/no question by voice, not locked."""
+        if not self.listener.wake_enabled or self.voice_perm:
+            return False
+        return not self.locked or bool(self.hcfg.get("listen_when_locked", False))
+
     def wake_allowed(self) -> bool:
         # While working Junior keeps listening (so you can correct or stop it), but not while it talks.
         if self.voice_perm or self.state in ("asking", "listening", "speaking") or self.speaker_busy():
@@ -739,7 +756,25 @@ class Hud:
             self.memory.add_message("user", text)
             self._quick_reply(self.close_own_browser(), voice)
             return
-        if self.busy and self._current is not None:
+        from ..core import runtime
+        working = self.busy and self._current is not None and not self.replying
+        if working and WAIT_NOW.match(text):
+            self.memory.add_message("user", text)
+            self.pause_task()
+            return
+        if runtime.paused() and GO_ON.match(text):
+            self.memory.add_message("user", text)
+            self.resume_task()
+            return
+        if not working and (STOP_NOW.match(text) or WAIT_NOW.match(text)):
+            # nothing running (maybe I was just talking): be quiet, nothing to send to a brain
+            self.speaker.stop()
+            runtime.resume()
+            self.listener.resume()
+            if not self.busy:
+                self.set_state("idle")
+            return
+        if working:
             # You spoke while Junior was still working: stop, or switch to your correction straight away.
             if STOP_NOW.match(text):
                 log.info("stopped by you mid-task")
@@ -749,16 +784,49 @@ class Hud:
             log.info("correction while working on %r: %r", self._current[:60], text[:80])
             self._superseded = True
             self.agent.cancel.set()
+            runtime.resume()
             self.speaker.stop()
+            try:
+                from ..core import orchestrator as orch
+                so_far = orch.stop_report(self.agent.db, self.agent.task_id).replace("Okay, I stopped. ", "")
+            except Exception:
+                so_far = ""
             text = (f"{text}\n\n[I said this while you were still working on my previous request "
-                    f"(\"{self._current[:300]}\"), so you stopped that. If this corrects or changes it, redo the "
-                    f"request the corrected way (don't repeat steps that are still right). If it's something new, "
+                    f"(\"{self._current[:300]}\"), so you stopped that. Where it got to: {so_far} If this "
+                    f"corrects or changes it, redo the request the corrected way: keep what's still right, don't "
+                    f"repeat finished steps, and undo or redo only what the change affects. If it's something new, "
                     f"just do this.]")
             self.listener.resume()
         self.jobs.put({"kind": "ask", "text": text, "voice": voice})
 
     def say(self, text: str):
         self.jobs.put({"kind": "say", "text": text})
+
+    # ── wait / go on ──
+    def pause_task(self):
+        """"Wait" / "hold on": the task holds at its next safe point (between steps, inside long waits) until you
+        say "go on". A command that's already running (a download, a build) keeps running meanwhile."""
+        from ..core import runtime
+        runtime.pause()
+        self.speaker.stop()
+        log.info("paused by you mid-task")
+        self.set_state("asking", "Paused: say \"go on\" or \"stop\"")
+        self.emit(type="reply", text="Paused. Say \"go on\" to carry on, or \"stop\" to cancel.")
+        self.listener.resume()
+
+    def resume_task(self):
+        from ..core import runtime
+        runtime.resume()
+        log.info("carrying on")
+        self.emit(type="reply", text="Carrying on.")
+        self.set_state("thinking", "Carrying on")
+        self.listener.resume()
+
+    def on_barge_in(self):
+        """You started talking while I was speaking: stop talking at once and listen."""
+        log.info("barge-in: you spoke while I was talking")
+        self.speaker.stop()
+        self.set_state("listening")
 
     def _worker(self):
         try:
@@ -772,8 +840,9 @@ class Hud:
             follow = False
             try:
                 if job["kind"] == "say":
-                    self.listener.pause()
+                    self.listener.barge()       # while I talk, your voice (not mine) can interrupt
                     self.set_state("speaking")
+                    self.replying = True
                     self.speaker.say(job["text"])
                 else:
                     # the ears stay on while Junior works, so you can stop or correct it mid-task (a spoken
@@ -784,9 +853,14 @@ class Hud:
             except Exception:
                 log.exception("job failed")
             finally:
+                from ..core import runtime
+                runtime.resume()          # a "wait" never outlives the task it paused
                 self._current = None
+                self.replying = False
                 self.leave_stealth()
                 self.busy = False
+            if self.listener.barging:
+                continue          # you interrupted me: I'm recording what you say; that becomes the next job
             if self._superseded or not self.jobs.empty():
                 self._superseded = False
                 self.listener.resume()
@@ -821,15 +895,18 @@ class Hud:
         if stopped:
             return False
         if voice or self.hcfg.get("speak_typed_replies", False):
-            self.listener.pause()           # don't hear my own voice
+            self.listener.barge()           # my own voice is ignored; yours interrupts me
             self.set_state("speaking")
+            self.replying = True
             self.speaker.say(reply)
         return voice and not self.agent.cancel.is_set() and not failed
 
     def stop(self):
+        from ..core import runtime
         self.speaker.stop()
         if self.agent:
             self.agent.cancel.set()
+        runtime.resume()
         self.listener.cancel()
         if not self.busy:
             self.set_state("idle")

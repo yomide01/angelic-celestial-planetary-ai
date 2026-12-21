@@ -86,6 +86,22 @@ class Agent:
         self.db = ctx.extra["taskdb"]
         self.task_id: int | None = None
 
+    def _hold(self) -> bool:
+        """Wait while the user has said "wait" / "hold on". False if the task was stopped."""
+        from .core import runtime
+        if runtime.paused():
+            self._status("Paused: say \"go on\" or \"stop\"")
+            try:
+                runtime.hold(self.cancel)
+            except runtime.Cancelled:
+                return False
+            self._status("Carrying on")
+        return not self.cancel.is_set()
+
+    def _stopped(self) -> str:
+        """Stopped by the user: say what was finished, what was cut off and what never started."""
+        return self._finish(orch.stop_report(self.db, self.task_id), "cancelled")
+
     def _finish(self, text: str, status: str) -> str:
         """End the current task: record its outcome, and keep in history what was really done."""
         summary = ""
@@ -304,7 +320,7 @@ class Agent:
         if not resumed and can_plan and orch.needs_plan(user_text, self.groups):
             base = self._plan(base, voice)
             if base is None:
-                return self._finish("Okay, I stopped.", "cancelled")
+                return self._stopped()
         self._emit_plan()
         role = "coder" if "coding" in self.groups else "executor"
         steps: list[dict] = []
@@ -340,8 +356,8 @@ class Agent:
                          "[Keep going with the job from where you are. Don't repeat finished work.]"]
                 steps, round_steps = [], 0
             round_steps += 1
-            if self.cancel.is_set():
-                return self._finish("Okay, I stopped.", "cancelled")
+            if not self._hold():
+                return self._stopped()
             self.groups |= set(self.ctx.extra.get("unlock") or [])
             schemas = toolreg.schemas(self.groups)
             tool_tokens = est_tokens(schemas)
@@ -364,6 +380,8 @@ class Agent:
                         args = json.loads(tc["function"]["arguments"] or "{}")
                     except json.JSONDecodeError:
                         args = None
+                    if not self._hold():
+                        break
                     if isinstance(args, dict):
                         out = toolreg.run_tool(name, args, self.ctx)
                         done = self.ctx.extra.get("on_tool_done")
@@ -379,7 +397,7 @@ class Agent:
                     if self.cancel.is_set():
                         break
                 if self.cancel.is_set():   # stopped mid-way: don't run the rest of this step's calls
-                    return self._finish("Okay, I stopped.", "cancelled")
+                    return self._stopped()
                 steps.append({"brain": brain.key, "assistant": assistant, "results": results, "calls": log})
                 continue
             text = (msg.content or "").strip()

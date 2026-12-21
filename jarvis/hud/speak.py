@@ -106,6 +106,7 @@ class Speaker:
         self._stop = threading.Event()
         self._engine = None
         self.speaking = False
+        self.now_saying = ""
 
     def stop(self):
         self._stop.set()
@@ -127,6 +128,7 @@ class Speaker:
             return
         self._stop.clear()
         self.speaking = True
+        self.now_saying = text          # so the ears can tell my own words (echo) from yours
         try:
             # Start speaking after the first sentence is ready, while the rest is still being made.
             chunks = _chunks(text)
@@ -156,6 +158,7 @@ class Speaker:
                     self._offline(c)
         finally:
             self.speaking = False
+            self.now_saying = ""
             self.on_level(0.0)
 
     def sing(self, lyrics: str, mood: str = "happy"):

@@ -219,6 +219,41 @@ def should_verify(steps: list[dict], actions: list[dict]) -> bool:
     return len(changes) >= 3
 
 
+def _act_label(a: dict) -> str:
+    try:
+        args = json.loads(a.get("args") or "{}")
+    except ValueError:
+        args = {}
+    key = next((str(args[k]) for k in ("path", "name", "command", "url", "target", "query", "package", "window")
+                if args.get(k)), "")
+    act = args.get("action")
+    return " ".join(x for x in (a["tool"], str(act) if act else "", key[:70]) if x)
+
+
+def stop_report(db, task_id: int | None) -> str:
+    """After "stop": what was finished, what was cut off midway, and what never started - so neither the user
+    nor a later "carry on" mistakes an abandoned action for a done one."""
+    if not task_id:
+        return "Okay, I stopped."
+    acts = [a for a in db.actions(task_id) if a["tool"] not in ("step", "task", "ask_user")]
+    done = [_act_label(a) for a in acts if a["status"] == "ok"]
+    cut = [_act_label(a) for a in acts if a["status"] in ("cancelled", "timeout")]
+    failed = [_act_label(a) for a in acts if a["status"] == "error"]
+    pending = [s for s in db.steps(task_id) if s.get("status") in ("pending", "running")]
+    parts = ["Okay, I stopped."]
+    if done:
+        parts.append("Finished before you stopped me: " + "; ".join(done[-8:]) + ".")
+    if cut:
+        parts.append("Cut off midway (not finished, may be partly done): " + "; ".join(cut) + ".")
+    if failed:
+        parts.append("Tried but failed: " + "; ".join(failed[-4:]) + ".")
+    if pending:
+        parts.append("Not done: " + "; ".join(f"step {s['idx']} ({s['text'][:60]})" for s in pending[:6]) + ".")
+    if len(parts) == 1:
+        parts.append("Nothing had been done yet.")
+    return " ".join(parts)
+
+
 def resume_brief(db, task: dict) -> str:
     """What an interrupted task had done, so the executor picks up where it stopped."""
     steps = db.steps(task["id"])

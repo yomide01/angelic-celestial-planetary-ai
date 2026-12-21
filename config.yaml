@@ -152,6 +152,12 @@ hud:
   conversation_seconds: 60      # after an answer, keep talking (in your voice) without saying "Junior"
   end_of_speech_seconds: 1.4    # how long a pause means you've finished speaking (raise it if you get cut off)
   max_request_seconds: 40       # longest single spoken request
+  vad: true                     # spot speech with Silero (offline, ships with faster-whisper) instead of loudness
+  barge_in: true                # talk over Junior to interrupt it ("stop", "wait", or a new request). Needs your
+                                # voiceprint: that's how it tells your voice from its own coming out of the speakers
+  barge_in_frames: 11           # how much of your speech (x 80 ms) before a longer interruption counts
+  # Mid-task by voice or typing: "stop"/"cancel" ends the task and says what was finished, what was cut off midway
+  # and what never started; "wait"/"hold on" pauses it (until "go on"); anything else is a correction.
   center_when_free: true        # the face rests in the middle of the screen when nothing is open...
   center_after_idle_minutes: 3  # ...or when you haven't touched the laptop for this long
   eyes_live: false              # camera only when you ask ("what do you see?", "what am I holding?"); true = always on (uses battery)

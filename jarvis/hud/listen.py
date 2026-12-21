@@ -49,6 +49,10 @@ CORRECTION = re.compile(
     r"never ?mind|forget (?:it|that)|change|make it|rather|correction|my bad|wrong|that'?s wrong|not\b)", re.I)
 
 
+# Said over Junior while it talks: words that mean "stop talking / listen to me".
+BARGE_WORDS = re.compile(r"\b(stop|wait|hold on|hang on|cancel|pause|enough|junior|no)\b", re.I)
+
+
 def find_trigger(text: str) -> str | None:
     """If the phrase starts with Junior (within its first 4 words), return what follows it; else None."""
     words = re.findall(r"[\w']+", text.lower())[:4]
@@ -94,12 +98,23 @@ class Listener:
         self.strip_name = False
         self.end_silence = float(h.get("end_of_speech_seconds", 1.4))  # pause that means "I've finished"
         self.max_request = float(h.get("max_request_seconds", 40))
+        self.use_vad = bool(h.get("vad", True))           # Silero speech detection (else loudness)
+        self.vad = None
+        self.speech_prev = False
+        self.barge_in = bool(h.get("barge_in", True))     # your voice interrupts me while I'm talking
+        # ~0.9 s of your speech: the voiceprint needs that much to tell you from my own voice (measured: mine
+        # scores 0.02-0.09, yours 0.52-0.67, threshold 0.5)
+        self.barge_frames = int(h.get("barge_in_frames", 11))
+        self.barging = False                              # I stopped talking because you did: recording you
+        self.barge_q: queue.Queue = queue.Queue(maxsize=1)
+        self._reset_barge()
         self._reset_segment()
 
     # ── lifecycle ──
     def start(self):
         threading.Thread(target=self._run, name="listener", daemon=True).start()
         threading.Thread(target=self._checker, name="trigger", daemon=True).start()
+        threading.Thread(target=self._barge_checker, name="barge-in", daemon=True).start()
 
     def _model(self, name: str):
         from faster_whisper import WhisperModel
@@ -126,6 +141,9 @@ class Listener:
                 log.info("voice ID ready (%d samples in your voiceprint)", len(self.vid.prints))
             except Exception as e:
                 log.warning("voice ID unavailable: %s", e)
+        if self.use_vad:
+            from .vad import load
+            self.vad = load()
         try:
             stream = sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=FRAME, callback=self._cb)
             stream.start()
@@ -212,9 +230,27 @@ class Listener:
         self.mode = "busy"
 
     def resume(self):
+        if self.barging and self.mode == "record":
+            return          # you're talking over me: keep recording you
         if self.mic_ok:
             self._reset_segment()
             self.mode = "wake"
+
+    def barge(self):
+        """I'm about to talk: listen for YOUR voice only, so you can interrupt me (my own voice is ignored).
+        Needs your voiceprint: it's what tells your voice from mine coming out of the speakers."""
+        enrolled = self.vid is not None and self.vid.enrolled
+        if not (self.mic_ok and self.barge_in and enrolled and self.hud.wake_allowed_while_speaking()):
+            self.pause()
+            return
+        self._reset_barge()
+        self.mode = "barge"
+
+    def _reset_barge(self):
+        self.b_start = None
+        self.b_run = 0
+        self.b_quiet = 0
+        self.b_sent = False
 
     # ── per-frame work ──
     def _reset_segment(self):
@@ -224,27 +260,116 @@ class Listener:
         self.seg_silent = 0
         self.run = 0
 
+    def _is_speech(self, frame: np.ndarray, rms: float, threshold: float) -> bool:
+        """Silero says it's speech (with a little hysteresis so short gaps between words don't split it).
+        Without Silero: loud enough above the room's noise."""
+        if self.vad is None:
+            return rms > threshold
+        try:
+            p = self.vad.feed(frame)
+        except Exception:
+            log.exception("VAD failed; using loudness from now on")
+            self.vad = None
+            return rms > threshold
+        speech = rms > 0.002 and (p > 0.5 or (self.speech_prev and p > 0.3))
+        self.speech_prev = speech
+        return speech
+
     def _process(self, frame: np.ndarray):
         rms = float(np.sqrt(np.mean((frame.astype(np.float32) / 32768.0) ** 2)))
         self.stats["frames"] += 1
         self.stats["peak"] = max(self.stats["peak"] * 0.999, rms)
         self.fidx += 1
-        self.ring.append((self.fidx, frame, rms > max(self.noise * 3.0, 0.010)))
+        threshold = max(self.noise * 3.0, 0.010)
+        speech = self._is_speech(frame, rms, threshold)
+        self.ring.append((self.fidx, frame, speech))
         if self.cap is not None:
             self.cap.append(frame)
             self.hud.level(min(1.0, rms * 14))
         elif self.mode == "wake":
-            self._wake_frame(frame, rms)
+            self._wake_frame(frame, rms, speech)
         elif self.mode == "record":
-            self._record_frame(frame, rms)
+            self._record_frame(frame, rms, speech)
+        elif self.mode == "barge":
+            self._barge_frame(speech)
 
-    def _wake_frame(self, frame, rms):
+    # ── talking over me ──
+    def _barge_frame(self, speech: bool):
+        if speech:
+            if self.b_start is None:
+                self.b_start = self.fidx - 1        # keep the frame before, so the first word isn't clipped
+            self.b_run += 1
+            self.b_quiet = 0
+            if self.b_run >= self.barge_frames and not self.b_sent:
+                self._send_barge()                  # a longer stretch of talking
+            return
+        if self.b_start is None:
+            return
+        self.b_quiet += 1
+        if self.b_quiet == 4 and self.b_run >= 3 and not self.b_sent:
+            self._send_barge()                      # a short word, then quiet: "stop!", "wait!"
+        if self.b_quiet > 4:
+            self._reset_barge()
+
+    def _send_barge(self):
+        need = int(0.85 * SR / FRAME) + 1           # the voiceprint needs about 0.8 s of audio
+        first = min(self.b_start, self.fidx - need + 1)
+        audio = np.concatenate([f for i, f, _ in list(self.ring) if i >= first])
+        try:
+            self.barge_q.put_nowait((audio, self.b_start))
+            self.b_sent = True
+        except queue.Full:
+            pass
+
+    def _barge_checker(self):
+        """Is the voice talking over me yours (not my own voice from the speakers, not someone else)?
+        Yes if the voiceprint says so; or, for a short word the voiceprint can't judge, if the offline model
+        hears a control word ("stop", "wait", "Junior"...) in a voice that isn't clearly mine - stricter when I'm
+        saying that very word myself right now."""
+        while True:
+            audio, start = self.barge_q.get()
+            if self.mode != "barge":
+                continue
+            owner, score, why = None, None, ""
+            try:
+                owner, score, _ = self.vid.is_owner(audio)
+            except Exception:
+                log.exception("voice ID failed during barge-in")
+            yours = owner is True
+            why = f"voice score {score:.2f}" if score is not None else "voice score n/a"
+            if not yours and self._trigger is not None:
+                try:
+                    segs, _ = self._trigger.transcribe(audio.astype(np.float32) / 32768.0, beam_size=1,
+                                                       language="en", without_timestamps=True,
+                                                       condition_on_previous_text=False,
+                                                       hotwords="Junior stop wait")
+                    text = " ".join(s.text for s in segs).strip()
+                except Exception:
+                    log.exception("barge-in word check failed")
+                    text = ""
+                ctrl = BARGE_WORDS.search(text)
+                if ctrl:
+                    mine = ctrl.group(1).lower() in (self.hud.now_saying() or "").lower()
+                    need = 0.4 if mine else 0.2       # my own voice scores ~0.05
+                    yours = score is None and not mine or (score is not None and score >= need)
+                    why += f", heard {text[:30]!r}" + (" (a word I'm saying too)" if mine else "")
+            if self.mode != "barge":
+                continue
+            if not yours:
+                log.debug("speech while I talk, not yours (%s): ignored", why)
+                self._reset_barge()
+                continue
+            log.info("you talked over me (%s): stopping and listening", why)
+            self.barging = True
+            self.hud.on_barge_in()
+            self._continue(start, strip_name=False)
+
+    def _wake_frame(self, frame, rms, speech: bool):
         if not (self._trigger is not None and self.wake_enabled and self.hud.wake_allowed()):
             self._reset_segment()
             self.noise = 0.98 * self.noise + 0.02 * min(rms, 0.05)
             return
-        thr = max(self.noise * 3.0, 0.010)
-        loud = rms > thr
+        loud = speech
         self.stats["loud"] += loud
         if self.seg is None:
             self.noise = 0.98 * self.noise + 0.02 * min(rms, 0.05)
@@ -351,15 +476,14 @@ class Listener:
             self.mode = "record"
         self.hud.set_state("listening")
 
-    def _record_frame(self, frame, rms):
+    def _record_frame(self, frame, rms, speech: bool):
         with self._lock:
             self.buf.append(frame)
             elapsed = time.time() - self.t0
             self.hud.level(min(1.0, rms * 14))
             if elapsed < 0.3:  # ignore our own chime
                 return
-            threshold = max(self.noise * 3.2, 0.011)
-            if rms > threshold:
+            if speech:
                 self.voiced += 1
                 self.silent = 0.0
             else:
@@ -373,6 +497,7 @@ class Listener:
             audio = np.concatenate(self.buf)
             follow, strip = self.follow_up, self.strip_name
             self.strip_name = False
+            self.barging = False
         self.hud.level(0.0)
         threading.Thread(target=self._finish, args=(audio, heard, follow, strip), daemon=True).start()
 

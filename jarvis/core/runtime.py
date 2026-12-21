@@ -14,10 +14,32 @@ import threading
 import time
 
 _local = threading.local()
+_paused = threading.Event()      # "wait" / "hold on": the task holds at its next safe point until "go on"
 
 
 class Cancelled(Exception):
     pass
+
+
+def pause():
+    _paused.set()
+
+
+def resume():
+    _paused.clear()
+
+
+def paused() -> bool:
+    return _paused.is_set()
+
+
+def hold(cancel: threading.Event | None = None):
+    """Wait here while the user has paused the task. Raises Cancelled if they stop it meanwhile."""
+    while _paused.is_set():
+        ev = cancel if cancel is not None else current()
+        if ev is not None and ev.is_set():
+            raise Cancelled("stopped by the user")
+        time.sleep(0.15)
 
 
 def current() -> threading.Event | None:
@@ -31,13 +53,17 @@ def cancelled() -> bool:
 
 
 def check():
-    """Raise Cancelled if the user stopped the current task."""
+    """Raise Cancelled if the user stopped the current task (and wait here while it's paused)."""
+    if _paused.is_set():
+        hold()
     if cancelled():
         raise Cancelled("stopped by the user")
 
 
 def sleep(seconds: float):
     """time.sleep that ends early (raising Cancelled) when the task is stopped."""
+    if _paused.is_set():
+        hold()
     ev = current()
     if ev is None:
         time.sleep(seconds)
@@ -75,19 +101,27 @@ def execute(fn, *, timeout: float, cancel: threading.Event | None, label: str = 
     th = threading.Thread(target=run, name=f"tool-{label}", daemon=True)
     th.start()
     end = t0 + max(1.0, timeout)
+    stopped_midway = False
     while th.is_alive():
         if cancel is not None and cancel.is_set():
+            stopped_midway = True
             th.join(0.3)   # give a cooperative tool a moment to stop by itself
             if not th.is_alive():
                 break
             return Result("cancelled", f"Stopped: the user cancelled {label} (it may still finish in the background).",
                           time.time() - t0)
+        if _paused.is_set():
+            end += 0.1                 # time spent paused doesn't count towards the tool's time limit
         if time.time() > end:
             return Result("timeout", f"Error: {label} took longer than {int(timeout)} s and was abandoned "
                           f"(it may still finish in the background).", time.time() - t0)
         th.join(0.1)
     status = box.get("status", "error")
     value = box.get("value")
+    if stopped_midway and status == "ok":
+        # it returned because it was stopped (a killed command, an ended wait): cut off, not completed
+        return Result("cancelled", f"Stopped midway by the user (not finished): {'' if value is None else value}"[:4000],
+                      time.time() - t0)
     if status == "ok" and isinstance(value, str) and value.startswith(("Error", "Refused", "Not run")):
         status = "error"
     return Result(status, "" if value is None else str(value), time.time() - t0)
