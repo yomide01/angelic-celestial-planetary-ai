@@ -65,6 +65,12 @@ def register(t: Tool):
 # Extra tool sets, offered only when a request needs them: every request then costs far fewer tokens,
 # which is what keeps the free brains from hitting their per-minute limits.
 GROUPS = {
+    "desktop": ("operate any app's windows and controls by name: buttons, text boxes, toggles, menus, dialogs, "
+                "Settings (read the controls, act, verify)",
+                r"\b(window|app\b|apps\b|dialog|button|click|tick|untick|toggle|switch (it )?(on|off)|turn (it )?(on|off)|"
+                r"checkbox|menu|field|text ?box|form|type (in|into)|fill|settings|notepad|word\b|excel|powerpoint|"
+                r"outlook|explorer|file explorer|control panel|calculator|paint|minimi[sz]e|maximi[sz]e|snap|"
+                r"monitor|screen|save (it|the|as)|dropdown|tab\b|install(er)?|wizard|setup|preferences|options)"),
     "control": ("mouse & keyboard control of any app, Windows/app updates",
                 r"\b(click|mouse|keyboard|type into|scroll|press|drag|update|upgrade)\b"),
     "coding": ("coding workspace: projects, VS Code, terminals, installing tools and packages",
@@ -187,7 +193,7 @@ def load_builtin_tools():
     import importlib
     import logging
     from .. import tasks  # noqa: F401  (the long-job notebook)
-    for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "helpers", "pc_settings"):  # optional: a missing package mustn't stop Junior
+    for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "helpers", "pc_settings", "desktop"):  # optional: a missing package mustn't stop Junior
         try:
             importlib.import_module(f"{__name__}.{mod}")
         except Exception as e:

@@ -102,6 +102,9 @@ def classify(name: str, args: dict, cfg: dict) -> Decision:
     act = str(a.get("action") or "").lower()
     if name in READ_TOOLS:
         return Decision("read")
+    if name in ("ui_wait", "screen_marks") or (name == "windows" and act == "list") or \
+            (name == "ui_act" and act == "read"):
+        return Decision("read")
     if name in ("write_file", "move_path", "delete_path"):
         paths = [a.get("path"), a.get("source"), a.get("destination")]
         for raw in filter(None, paths):

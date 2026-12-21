@@ -28,6 +28,14 @@ BROWSER_ASK = re.compile(r"\b(in|on|with|use|using|open|inside) (your|ur|the|jun
                          r"https?://|\bwww\.", re.I)
 
 GROUP_GUIDES = {
+    "desktop": (
+        "Apps and windows: operate them through their real controls, not by guessing pixels. ui_tree (window=the "
+        "app, find=a word when the window is big) lists the controls with [numbers]; ui_act acts on one and reports "
+        "what changed - check that it did what you wanted. After a new dialog or page opens, run ui_tree again. "
+        "windows lists/focuses/snaps windows (all monitors). Use screen_marks if names don't tell controls apart, "
+        "and mouse_keyboard + look_at_screen only for apps with no readable controls (games, canvases). Saving a "
+        "file: use the app's Save As dialog (File name box, then the Save button), then confirm the file exists "
+        "with list_folder."),
     "coding": (
         "Coding: you have a proper workspace. New projects go in Documents\\Code\\<name> (code_project "
         "create: python gets its own venv, node gets npm init, both get git). Write complete files with "
