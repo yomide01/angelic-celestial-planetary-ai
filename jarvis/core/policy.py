@@ -28,7 +28,7 @@ READ_TOOLS = {
     "self_status", "voice_status", "web_search", "read_webpage", "use_tools", "delegate", "look_through_camera",
     "ui_tree", "screen_marks", "list_windows", "reminders_list", "processes_list", "calendar_list",
     "analyse_market", "find_platforms", "ide_status", "ide_problems", "git_status", "git_diff", "ask_user",
-    "terminal_read", "task", "step",
+    "terminal_read", "task", "step", "code_proposal",
 }
 SHELL_DESTRUCTIVE = re.compile(
     r"\b(remove-item|rm|rmdir|del|erase|rd|format(-volume)?|clear-disk|diskpart|stop-process|taskkill|kill|"
@@ -38,6 +38,9 @@ SHELL_EXTERNAL = re.compile(
     r"\b(winget\s+(install|upgrade)|choco\s+install|scoop\s+install|pip3?\s+install|python\s+-m\s+pip\s+install|"
     r"npm\s+(i|install|publish)|npx\s|yarn\s+add|pnpm\s+add|send-mailmessage|git\s+push|"
     r"invoke-(webrequest|restmethod)\s+.*-method\s+(post|put|delete)|curl\s+.*-(x\s*post|d\b|-data))", re.I)
+SETTINGS_FILES = re.compile(r"config\.ya?ml|(?<![\w.])\.env\b", re.I)
+SETTINGS_WRITE = re.compile(r"set-content|add-content|out-file|>|copy|move|ren(ame)?\b|del\b|remove-item|"
+                            r"\.write|open\(.*['\"][wa]|sed\b|notepad|code\b|-replace|replace\(", re.I)
 BROWSER_EXTERNAL = re.compile(
     r"\b(send|submit|post|publish|tweet|reply|buy|purchase|order|pay|checkout|place order|confirm|delete|"
     r"remove account|transfer|withdraw|deposit|sign up|register|subscribe)\b", re.I)
@@ -55,7 +58,8 @@ def _protected_roots() -> list[Path]:
     env = os.environ
     roots = [Path(env.get("WINDIR", r"C:\Windows")), Path(env.get("ProgramFiles", r"C:\Program Files")),
              Path(env.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
-             Path(env.get("ProgramData", r"C:\ProgramData")), ROOT / "jarvis", ROOT / ".venv", ROOT / ".env"]
+             Path(env.get("ProgramData", r"C:\ProgramData")), ROOT / "jarvis", ROOT / ".venv", ROOT / ".env",
+             ROOT / "config.yaml"]      # my settings (incl. safety switches like trading execution): yours only
     return [r.resolve() for r in roots]
 
 
@@ -122,7 +126,15 @@ def classify(name: str, args: dict, cfg: dict) -> Decision:
         return Decision("change")
     if name in ("run_powershell", "run_cmd", "terminal_run"):
         cmd = str(a.get("command", ""))
+        if SETTINGS_FILES.search(cmd) and SETTINGS_WRITE.search(cmd):
+            return Decision("destructive", refuse="that would change my own settings or keys (config.yaml / .env). "
+                                                  "Only the user edits those.")
+    if name in ("run_powershell", "run_cmd", "terminal_run"):
+        cmd = str(a.get("command", ""))
         tier = _shell_tier(cmd)
+        if name == "run_cmd":
+            from ..tools.productivity import cmd_read_only
+            tier = "read" if cmd_read_only(cmd) else ("change" if tier == "read" else tier)
         return Decision(tier, ask=f"Run this command?\n  {cmd[:300]}" if tier in ("destructive", "external") else None)
     if name == "code_run":
         cmd = str(a.get("command", ""))
@@ -155,10 +167,12 @@ def classify(name: str, args: dict, cfg: dict) -> Decision:
         return Decision("change")
     if name == "updates" and act in ("install", "install_all"):
         return Decision("external", ask="Install the available updates?")
-    if name in ("process_end", "processes") and act in ("end", "kill", "stop", ""):
-        if name == "processes" and act not in ("end", "kill", "stop"):
-            return Decision("read")
-        return Decision("destructive", ask=f"End the process {a.get('name') or a.get('pid')}?")
+    if name == "processes":
+        if act in ("end", "kill", "stop"):
+            return Decision("destructive", ask=f"End the process {a.get('name') or a.get('pid')}?")
+        return Decision("read")
+    if name == "reminder" or name == "battery_alert":
+        return Decision("read" if act in ("list", "status") else "change")
     if name == "create_skill":
         return Decision("external", ask=f"Let me add a new ability to myself: {a.get('name')}?")
     if name in ("browser", "web_agent"):

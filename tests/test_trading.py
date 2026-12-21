@@ -1,0 +1,142 @@
+"""Phase 7 checks: analysis is separate from execution, execution is off unless the user switched it on, every
+order asks, and the analyst's discover / report work. NEVER places a trade: with execution on, the fake user
+always answers "no", and MetaTrader is replaced by a stub that fails the test if order_send is ever called.
+The report part reads the real MT5 (read-only) if it's running, else it's skipped.
+Run:  .venv\\Scripts\\python tests\\test_trading.py"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+os.environ["JUNIOR_DATA"] = tempfile.mkdtemp(prefix="junior_trade_test_")
+
+from test_offline import FakeWatcher  # noqa: E402
+
+from jarvis import tools as toolreg  # noqa: E402
+from jarvis.config import DATA, load_config  # noqa: E402
+from jarvis.memory import Memory  # noqa: E402
+from jarvis.tools import ToolContext  # noqa: E402
+
+FAILS = []
+
+
+def check(name, ok, detail=""):
+    print(("  ok  " if ok else "  FAIL ") + name + (f"   ({str(detail)[:400]})" if detail and not ok else ""))
+    if not ok:
+        FAILS.append(name)
+
+
+toolreg.load_builtin_tools()
+from jarvis.tools import trading  # noqa: E402
+
+cfg = load_config()
+cfg["policy"] = {"ask_for": ["destructive", "external", "financial"]}
+asked = []
+ctx = ToolContext(cfg=cfg, memory=Memory(DATA / "tmem.db"), router=None, watcher=FakeWatcher(),
+                  confirm=lambda q: asked.append(q) or False)       # the user always says NO
+
+
+def run(tool, **a):
+    return toolreg.run_tool(tool, a, ctx)
+
+
+print("analysis and execution are separate")
+m = toolreg.TOOLS["market"].parameters["properties"]["action"]["enum"]
+check("the analysis tool has no order actions", not set(m) & {"order", "close", "modify"}, m)
+res = run("market", action="order", symbol="XAUUSD", side="buy", sl=1)
+check("asking the analysis tool to trade is refused", res.startswith("Error") or "Not run" in res, res)
+check("the shipped setting is off", trading.execution_mode(load_config()) == "off")
+
+print("execution off (the default)")
+real_send = []
+
+
+class StubMT5:     # stands in for MetaTrader: any order_send is a test failure
+    ACCOUNT_TRADE_MODE_DEMO, ACCOUNT_TRADE_MODE_CONTEST, ACCOUNT_TRADE_MODE_REAL = 0, 1, 2
+
+    def __init__(self, mode):
+        self.mode = mode
+
+    def terminal_info(self):
+        return object()
+
+    def account_info(self):
+        return type("A", (), {"trade_mode": self.mode, "balance": 1000, "currency": "USD"})()
+
+    def order_send(self, req):
+        real_send.append(req)
+        raise AssertionError("order_send called in a test")
+
+
+orig_connect = trading.connect
+trading.connect = lambda c: StubMT5(StubMT5.ACCOUNT_TRADE_MODE_REAL)
+cfg.setdefault("trading", {})["execution"] = "off"
+asked.clear()
+res = run("trade_execute", action="order", symbol="XAUUSD", side="buy", sl=1900, risk_percent=1)
+check("off: refused, and it says only the user can switch it on", res.startswith("Not run") and "config.yaml" in res
+      and "never change" in res, res)
+check("off: nobody was even asked", not asked, asked)
+
+print("execution 'demo' on a REAL account")
+cfg["trading"]["execution"] = "demo"
+res = run("trade_execute", action="order", symbol="XAUUSD", side="buy", sl=1900)
+check("real-money order refused in demo mode", "REAL-money account" in res and "Not run" in res or
+      "said no" in res, res)
+
+print("execution 'live'")
+cfg["trading"]["execution"] = "live"
+asked.clear()
+res = run("trade_execute", action="close", ticket=123)
+check("every order asks first, marked REAL-MONEY", asked and asked[0].startswith("REAL-MONEY"), asked)
+check("'no' means nothing is sent", "said no" in res and not real_send, res)
+trading.connect = lambda c: StubMT5(StubMT5.ACCOUNT_TRADE_MODE_DEMO)
+asked.clear()
+res = run("trade_execute", action="modify", ticket=5, sl=1, tp=2)
+check("demo orders ask too", asked and asked[0].startswith("Demo"), asked)
+check("no order was ever sent", not real_send)
+trading.connect = orig_connect
+cfg["trading"]["execution"] = "off"
+
+print("guards on the settings file")
+from jarvis.core import policy  # noqa: E402
+D = lambda n, a: policy.decide(n, a, cfg)  # noqa: E731
+check("Junior can't switch execution on itself (write_file)",
+      D("write_file", {"path": str(Path(__file__).resolve().parents[1] / "config.yaml"), "content": "x"}).refuse)
+check("...nor through PowerShell", D("run_powershell", {"command": "(gc config.yaml) -replace 'execution: off',"
+                                                                    "'execution: live' | Set-Content config.yaml"}).refuse)
+
+print("discover")
+res = run("market", action="discover")
+check("lists platforms, running state and the execution switch", "running:" in res and "Order execution: OFF" in res,
+      res)
+print("   " + res.replace("\n", "\n   "))
+
+print("report (real MT5, read-only)")
+import psutil  # noqa: E402
+if any((p.info["name"] or "").lower() == "terminal64.exe" for p in psutil.process_iter(["name"])):
+    from jarvis import mt5_bridge as br
+    before = br.status()           # the report draws on the user's chart: put it back afterwards
+    res = run("market", action="report", symbol="XAUUSD", timeframe="H1")
+    if before:
+        try:
+            br.send(["clear"])
+            br.send([f"chart|{before['symbol']}|{before['period']}"])
+        except Exception as e:
+            print("   (couldn't restore the chart:", e, ")")
+    path = res.split("Report saved: ")[1].splitlines()[0] if "Report saved: " in res else ""
+    check("writes a report file", path and Path(path).exists(), res)
+    body = Path(path).read_text(encoding="utf-8") if path else ""
+    check("it's labelled analysis only", "ANALYSIS ONLY" in body and "no order was placed" in body)
+    check("it has the plan and the timeframe readings", "## Plan" in body and "H4:" in body and "H1:" in body, body[:500])
+    check("no order was ever sent", not real_send)
+    print("   " + res[:400].replace("\n", "\n   "))
+else:
+    print("  --  skipped (MT5 isn't running)")
+
+print()
+print("All checks passed." if not FAILS else f"{len(FAILS)} FAILED: " + ", ".join(FAILS))
+os._exit(1 if FAILS else 0)

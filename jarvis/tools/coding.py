@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 from ..util import truncate
-from . import ask_if, tool
+from . import ask_if, gate, tool
 
 CODE = Path(os.path.expanduser("~")) / "Documents" / "Code"
 NO_WINDOW = 0x08000000
@@ -109,7 +109,10 @@ def code_project(ctx, action: str, name: str = "", kind: str = "python"):
             code, _ = _run("git init -q; git add -A; git -c user.name=Junior -c user.email=junior@localhost "
                            "commit -q -m 'Project created by Junior'", p, 60)
             log.append("git repository started" if code == 0 else "git init failed")
-        return f"Project ready at {p} ({kind}). " + "; ".join(log)
+        nxt = ("" if _approved(ctx, p) else
+               " NEXT: before writing the code, show the user the plan with code_proposal (the files you'll create, "
+               "the dependencies and the exact install/run/test commands) and wait for their go-ahead.")
+        return f"Project ready at {p} ({kind}). " + "; ".join(log) + "." + nxt
     if not p.exists():
         return f"No project at {p}. Create it first."
     if action == "open":
@@ -207,3 +210,280 @@ def install(ctx, manager: str, package: str, action: str = "install", project: s
                     if l.strip() and not re.fullmatch(r"\s*[-\\|/]\s*", l) and "█" not in l and "▒" not in l)
     tail = truncate(out, 3500)
     return f"{'OK' if code == 0 else f'Failed (exit {code})'}: {manager} {action} {pkg}\n{tail}"
+
+
+# ── the professional workflow: show the plan, build, check, fix, and only then say it's done ──
+SKIP_DIRS = {".venv", "venv", "node_modules", ".git", "__pycache__", "dist", "build", ".next", ".pytest_cache"}
+
+
+def _sources(p: Path, exts: tuple[str, ...]) -> list[Path]:
+    out = []
+    for f in p.rglob("*"):
+        if f.suffix in exts and f.is_file() and not any(part in SKIP_DIRS for part in f.relative_to(p).parts):
+            out.append(f)
+    return sorted(out)
+
+
+def project_root(path: str | Path) -> Path | None:
+    """The coding project a path belongs to (Documents\\Code\\<project>), or None."""
+    try:
+        full = Path(os.path.expanduser(str(path))).resolve()
+        rel = full.relative_to(CODE.resolve())
+    except (ValueError, OSError):
+        return None
+    return CODE / rel.parts[0] if rel.parts else None
+
+
+def _actions(ctx) -> list[dict]:
+    db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
+    return db.actions(tid) if db is not None and tid else []
+
+
+def _approved(ctx, proj: Path) -> bool:
+    import json as _json
+    for a in _actions(ctx):
+        if a["tool"] == "code_proposal" and a["status"] == "ok" and \
+                (a.get("result") or "").startswith(("Approved", "Plan shown")):
+            try:
+                if _project(_json.loads(a["args"]).get("project", "")).resolve() == proj.resolve():
+                    return True
+            except (ValueError, OSError):
+                continue
+    return False
+
+
+def _new_files_written(ctx, proj: Path) -> set[str]:
+    import json as _json
+    seen = set()
+    for a in _actions(ctx):
+        if a["tool"] == "write_file" and a["status"] == "ok":
+            try:
+                path = _json.loads(a["args"]).get("path", "")
+            except ValueError:
+                continue
+            if project_root(path) == proj:
+                seen.add(os.path.normcase(str(Path(os.path.expanduser(path)).resolve())))
+    return seen
+
+
+@gate("write_file")
+def _plan_before_building(args, ctx):
+    """A third new file in a project means a real build: the user sees the structure, dependencies and install
+    commands first (code_proposal)."""
+    path = args.get("path") or ""
+    proj = project_root(path)
+    if proj is None or Path(os.path.expanduser(path)).exists():
+        return None
+    if len(_new_files_written(ctx, proj)) < 2 or _approved(ctx, proj):
+        return None
+    return (f"Not run: this is turning into a real build in {proj.name}. First show the user the plan with "
+            "code_proposal (project, the files/folders you'll create, the dependencies and the exact install "
+            "commands), wait for their go-ahead, then carry on.")
+
+
+@gate("install")
+def _deps_before_installing(args, ctx):
+    if args.get("manager") not in ("pip", "npm") or args.get("action", "install") != "install":
+        return None
+    proj = _project(args["project"]) if args.get("project") else (
+        Path(ctx.extra["last_project"]) if ctx.extra.get("last_project") else None)
+    if proj is None or not _new_files_written(ctx, proj) or _approved(ctx, proj):
+        return None       # a plain "install X into my project" request needs no plan
+    return (f"Not run: you're building {proj.name} - show the user the dependencies and install commands with "
+            "code_proposal first, then install.")
+
+
+@tool("code_proposal",
+      "Before building something significant (several new files, or new dependencies), show the user the plan and "
+      "get their go-ahead. structure: the files and folders you'll create, one per line with a few words each. "
+      "dependencies: the packages and why each is needed ('none' if none). commands: the exact install / run / "
+      "test commands. The user answers on a card; if they want changes, revise and propose again.",
+      {"project": {"type": "string"}, "summary": {"type": "string"}, "structure": {"type": "string"},
+       "dependencies": {"type": "string"}, "commands": {"type": "string"}},
+      ["project", "structure"], group="coding")
+def code_proposal(ctx, project: str, structure: str, summary: str = "", dependencies: str = "none",
+                  commands: str = ""):
+    p = _project(project)
+    text = (f"Plan for {p.name}" + (f": {summary}" if summary else "") + "\n\nStructure:\n" + structure.strip()
+            + "\n\nDependencies:\n" + (dependencies.strip() or "none")
+            + ("\n\nCommands:\n" + commands.strip() if commands.strip() else ""))
+    ask = ctx.extra.get("ask_user")
+    if ask is None:      # nobody to ask (a background run): the plan goes into the answer instead
+        return "Plan shown (no one to ask right now; include it in your answer):\n" + text
+    answer = ask(text + "\n\nShall I go ahead?", ["Go ahead", "Change something"])
+    if answer is None:
+        from ..core import runtime
+        runtime.check()
+        return "Error: stopped before the user answered."
+    import re
+    if not answer.strip():
+        return "Error: no answer from the user in time. Don't build it yet: tell them the plan waits for their OK."
+    if re.search(r"\b(go ahead|yes|yeah|yep|ok|okay|sure|do it|proceed|fine|looks good|approve)", answer, re.I) \
+            and not re.search(r"\b(change|but|instead|don'?t|no\b|not)\b", answer, re.I):
+        return f"Approved by the user. Build it as planned:\n{text}"
+    return f"The user wants changes: {answer.strip()}. Revise the plan and call code_proposal again."
+
+
+def _check_python(p: Path, tests: bool) -> list[tuple[str, bool | None, str]]:
+    res = []
+    py = str(p / ".venv" / "Scripts" / "python.exe") if (p / ".venv").exists() else _python()
+    env = _env_for(p)
+    files = _sources(p, (".py",))
+    if not files:
+        return res
+    code, out = _run(f'& "{py}" -m compileall -q -x "[\\\\/](\\.venv|venv|node_modules|\\.git)[\\\\/]" .', p, 180, env)
+    res.append((f"Python compiles ({len(files)} files)", code == 0, out))
+    if not tests:
+        return res
+    test_files = [f for f in files if f.name.startswith("test_") or f.name.endswith("_test.py")]
+    if not test_files:
+        res.append(("tests", None, "no test files (test_*.py) found"))
+        return res
+    has_pytest = _run(f'& "{py}" -c "import pytest"', p, 60, env)[0] == 0
+    cmd = (f'& "{py}" -m pytest -q --no-header -p no:cacheprovider' if has_pytest
+           else f'& "{py}" -m unittest discover -q -t . -s {"tests" if (p / "tests").is_dir() else "."} -p "test*.py"')
+    code, out = _run(cmd, p, 600, env)
+    res.append((f"tests ({'pytest' if has_pytest else 'unittest'}, {len(test_files)} files)", code == 0, out))
+    return res
+
+
+def _check_node(p: Path, tests: bool) -> list[tuple[str, bool | None, str]]:
+    import json as _json
+    res = []
+    env = _env_for(p)
+    js = _sources(p, (".js", ".mjs", ".cjs"))
+    if js and shutil.which("node"):
+        bad = []
+        for f in js[:80]:
+            code, out = _run(f'node --check "{f}"', p, 60, env)
+            if code != 0:
+                bad.append(out)
+        res.append((f"JavaScript syntax ({len(js)} files)", not bad, "\n".join(bad)))
+    if (p / "tsconfig.json").exists() and (p / "node_modules" / ".bin" / "tsc.cmd").exists():
+        code, out = _run("tsc --noEmit -p .", p, 300, env)
+        res.append(("TypeScript type check", code == 0, out))
+    if tests and (p / "package.json").exists():
+        try:
+            script = (_json.loads((p / "package.json").read_text(encoding="utf-8")).get("scripts") or {}).get("test", "")
+        except (OSError, ValueError):
+            script = ""
+        if script and "no test specified" not in script:
+            code, out = _run("npm test --silent", p, 600, env)
+            res.append(("npm test", code == 0, out))
+        elif js:
+            res.append(("tests", None, "no npm test script"))
+    return res
+
+
+@tool("code_check",
+      "Check a project really works before you say it's done: syntax-checks / compiles every source file, runs "
+      "its tests, and reads VS Code's Problems list when the project is open there. Returns PASS or FAIL with the "
+      "exact errors to fix. Run it after every change; fix and re-run until PASS.",
+      {"project": {"type": "string"}, "tests": {"type": "boolean", "description": "run the tests (default true)"}},
+      ["project"], group="coding")
+def code_check(ctx, project: str, tests: bool = True):
+    p = _project(project)
+    if not p.exists():
+        return f"Error: no project at {p}."
+    ctx.extra["last_project"] = str(p)
+    results = _check_python(p, tests) + _check_node(p, tests)
+    try:
+        from ..env import ide
+        if ide.find(p):
+            errs = [x for x in ide.problems(p) if x["severity"] == "error"]
+            res = "\n".join(f"{Path(x['file']).relative_to(p)}:{x['line']}:{x['col']} {x['message']} "
+                            f"[{x['source']}]" for x in errs[:30])
+            label = f"VS Code problems ({len(errs)} errors" + (", Restricted Mode: syntax only)" if ide.restricted(p)
+                                                               else ")")
+            results.append((label, not errs, res))
+    except Exception as e:
+        results.append(("VS Code problems", None, f"couldn't read them: {e}"))
+    if not results:
+        return f"Error: found nothing to check in {p.name} (no Python or JavaScript source files)."
+    failed = [r for r in results if r[1] is False]
+    lines = []
+    for name, ok, detail in results:
+        mark = {True: "ok  ", False: "FAIL", None: "--  "}[ok]
+        lines.append(f"[{mark}] {name}")
+        if ok is False and detail:
+            lines.append(truncate(detail.strip(), 2500))
+        elif ok is None and detail:
+            lines.append(f"       ({detail})")
+    head = (f"FAIL: {len(failed)} of {len(results)} checks failed in {p.name}. Fix these, then run code_check again."
+            if failed else f"PASS: all checks that could run passed in {p.name}.")
+    if not failed and any(ok is None for _, ok, _ in results):
+        head += " (Some checks couldn't run - say so rather than claiming they passed.)"
+    return head + "\n" + "\n".join(lines)
+
+
+@tool("ide",
+      "Work in VS Code (the Junior extension connects to it): open a file at a line so the user sees it; read "
+      "the Problems list (errors/warnings from the language servers) for a project or file; edit a file (find -> "
+      "replace exact text, or replace lines start_line..end_line with text) and save; save_all; run a command in "
+      "VS Code's visible 'Junior' terminal; info (open folders, active file, unsaved files). Opens the project in "
+      "VS Code first if it isn't open.",
+      {"action": {"type": "string", "enum": ["open", "problems", "edit", "save_all", "terminal", "info"]},
+       "project": {"type": "string"}, "path": {"type": "string"}, "line": {"type": "integer"},
+       "find": {"type": "string"}, "replace": {"type": "string"}, "start_line": {"type": "integer"},
+       "end_line": {"type": "integer"}, "text": {"type": "string"}, "command": {"type": "string"}},
+      ["action"], group="coding",
+      confirm=lambda a, ctx: ask_if(ctx, "ask_before_shell_commands", f"Run in VS Code: {a.get('command')}")
+      if a.get("action") == "terminal" else None)
+def ide(ctx, action: str, project: str = "", path: str = "", line: int = 1, find: str = "", replace: str = "",
+        start_line: int = 0, end_line: int = 0, text: str = "", command: str = ""):
+    from ..env import ide as vs
+    file = Path(os.path.expanduser(path)) if path else None
+    if file is not None and not file.is_absolute():
+        base = _project(project) if project else (Path(ctx.extra["last_project"]) if ctx.extra.get("last_project")
+                                                  else CODE)
+        file = base / file
+    proj = _project(project) if project else (project_root(file) if file else None) or (
+        Path(ctx.extra["last_project"]) if ctx.extra.get("last_project") else None)
+    if proj is None:
+        return "Error: say which project (or give a file path inside one)."
+    ctx.extra["last_project"] = str(proj)
+    w = vs.ensure(proj)
+    if action == "info":
+        r = vs.call(w, "info")
+        return (f"VS Code {r.get('version')} - folders: {', '.join(r.get('folders') or [])}\n"
+                f"active: {r.get('active')}\nunsaved: {r.get('dirty') or 'none'}")
+    if action == "open":
+        if file is None:
+            return "Error: give the path to open."
+        vs.call(w, "open", file=str(file), line=int(line or 1))
+        return f"Opened {file.name} at line {line or 1} in VS Code."
+    if action == "problems":
+        probs = vs.problems(proj, str(file) if file else None)
+        note = ("\n(VS Code has this folder in Restricted Mode, so its language servers only report syntax errors, "
+                "not type errors. The user can choose to trust the folder in VS Code for full checks.)"
+                if vs.restricted(proj) else "")
+        if not probs:
+            return f"No problems reported in {file.name if file else proj.name}." + note
+        rows = [f"{x['severity']}: {Path(x['file']).name}:{x['line']}:{x['col']} {x['message']} [{x['source']}]"
+                for x in probs[:60]]
+        errs = sum(x["severity"] == "error" for x in probs)
+        return f"{errs} errors, {len(probs) - errs} warnings/hints:\n" + "\n".join(rows) + note
+    if action == "edit":
+        if file is None:
+            return "Error: give the path to edit."
+        if find:
+            r = vs.call(w, "edit", file=str(file), find=find, replace=replace)
+        elif start_line:
+            r = vs.call(w, "edit", file=str(file), start_line=int(start_line), end_line=int(end_line or start_line),
+                        text=text)
+        else:
+            return "Error: give find + replace, or start_line (+ end_line) + text."
+        after = file.read_text(encoding="utf-8", errors="replace")
+        landed = (replace in after) if find else (text in after)
+        return (f"Edited and saved {file.name} in VS Code ({r.get('lines')} lines). "
+                + ("The new text is in the file." if landed else "WARNING: the new text isn't in the file on disk."))
+    if action == "save_all":
+        vs.call(w, "save_all")
+        return "Saved every open file in VS Code."
+    if action == "terminal":
+        if not command:
+            return "Error: give the command."
+        vs.call(w, "terminal", command=command, cwd=str(proj))
+        return (f"Sent to VS Code's Junior terminal: {command} (the user can watch it there; use code_run when you "
+                "need the output).")
+    return "Unknown action."

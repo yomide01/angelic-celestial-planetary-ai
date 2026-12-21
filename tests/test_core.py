@@ -16,7 +16,7 @@ os.environ["JUNIOR_DATA"] = TMP
 os.environ["FAKE_TEST_API_KEY"] = "zzTESTsecretVALUE123456"
 
 from jarvis import tools as toolreg  # noqa: E402
-from jarvis.config import DATA, load_config  # noqa: E402
+from jarvis.config import DATA, ROOT, load_config  # noqa: E402
 from jarvis.core import policy, runtime  # noqa: E402
 from jarvis.core.redact import redact, redact_args  # noqa: E402
 from jarvis.core.tasks_db import TaskDB  # noqa: E402
@@ -70,6 +70,10 @@ check("overwrite outside workspace asks", D("write_file", {"path": str(existing)
 check("browser Send asks", D("browser", {"action": "click", "target": "Send"}).ask is not None)
 check("browser cookie Accept doesn't ask", D("browser", {"action": "click", "target": "Accept cookies"}).ask is None)
 check("market order is financial", D("market", {"action": "order"}).tier == "financial")
+check("trade_execute is financial", D("trade_execute", {"action": "close"}).tier == "financial")
+check("my config.yaml is protected", D("write_file", {"path": str(ROOT / "config.yaml"), "content": "x"}).refuse)
+check("...also from the shell", D("run_powershell", {"command": "Set-Content config.yaml 'x'"}).refuse)
+check("...reading it is fine", not D("run_powershell", {"command": "Get-Content config.yaml"}).refuse)
 check("market analyse is read", D("market", {"action": "analyse"}).tier == "read")
 check("open_app just happens", D("open_app", {"name": "notepad"}).ask is None)
 check("shutdown asks", D("power", {"action": "shutdown"}).ask is not None)

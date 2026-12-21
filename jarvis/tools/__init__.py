@@ -84,6 +84,11 @@ GROUPS = {
     "google": ("Google Workspace: Gmail, Calendar, Drive, Docs, Sheets",
                r"\b(gmail|e-?mail|inbox|mail|calendar|meeting|event|schedule|drive|google|docs?\b|sheets?|"
                r"spreadsheet|slides|workspace)"),
+    "productivity": ("reminders, alarms, timers, battery alerts, running programs (processes), Command Prompt",
+                     r"\b(remind|reminder|alarm|timer|wake me|countdown|snooze|in \d+ ?(s|sec|secs|seconds|m|min|mins|"
+                     r"minutes?|h|hrs?|hours?)\b|battery|charg|plugged|process|task manager|running|cpu|ram\b|"
+                     r"memory usage|slow|freez|hang|not responding|end task|kill|cmd\b|command prompt|batch file|"
+                     r"\.bat\b|every (day|morning|evening|hour|week|\d+ ?min)|o'?clock|\d ?(am|pm)\b)"),
     "self": ("about yourself: status, new skills, improvement notes, forgetting memories, voice/face learning",
              r"\b(yourself|your (skill|status|brain|memory|voice)|improve|skill|forget|learn my)"),
 }
@@ -111,8 +116,11 @@ def schemas(groups: set[str] | None = None) -> list[dict]:
       + "; ".join(f"{g} = {d}" for g, (d, _) in GROUPS.items()),
       {"set": {"type": "string", "enum": list(GROUPS)}}, ["set"])
 def use_tools(ctx, set: str):
-    ctx.extra.setdefault("unlock", []).append(set)  # the agent adds it to this request's tool sets
     names = [t.name for t in TOOLS.values() if t.group == set]
+    if set in (ctx.extra.get("groups") or ()):
+        return (f"'{set}' is already unlocked - don't call use_tools for it again. Call its tools directly: "
+                f"{', '.join(names)}.")
+    ctx.extra.setdefault("unlock", []).append(set)  # the agent adds it to this request's tool sets
     return f"Unlocked '{set}': {', '.join(names) or '(nothing installed)'}. Use them now."
 
 
@@ -145,6 +153,18 @@ def _record(ctx: ToolContext, name: str, args: dict, tier: str, status: str, out
             log_.exception("couldn't record the action")
 
 
+GATES: dict[str, list[Callable]] = {}   # tool name -> checks(args, ctx) returning a "Not run: ..." reason or None
+
+
+def gate(*names: str):
+    """Register a workflow check that runs before these tools (after the safety policy)."""
+    def deco(fn):
+        for n in names:
+            GATES.setdefault(n, []).append(fn)
+        return fn
+    return deco
+
+
 def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
     """Run one tool call: policy check (refuse / ask), cancellable execution with a timeout, redacted audit
     and an action record in the task database."""
@@ -165,6 +185,15 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
         out = f"Refused: {decision.refuse}"
         _record(ctx, name, args, decision.tier, "refused", out)
         return out
+    for gate in GATES.get(name, ()):   # workflow rules (e.g. coding: show the plan before building)
+        try:
+            why = gate(args, ctx)
+        except Exception:
+            log_.exception("gate for %s failed", name)
+            why = None
+        if why:
+            _record(ctx, name, args, decision.tier, "error", why)
+            return why
     try:   # the tool's own, more detailed question (e.g. the full order details) wins over the generic one
         question = t.confirm(args, ctx) if t.confirm else None
     except Exception:
@@ -195,7 +224,8 @@ def load_builtin_tools():
     import importlib
     import logging
     from .. import tasks  # noqa: F401  (the long-job notebook)
-    for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "helpers", "pc_settings", "desktop"):  # optional: a missing package mustn't stop Junior
+    for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "helpers", "pc_settings", "desktop",
+                "productivity"):  # optional: a missing package mustn't stop Junior
         try:
             importlib.import_module(f"{__name__}.{mod}")
         except Exception as e:

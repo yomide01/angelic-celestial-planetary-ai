@@ -38,13 +38,18 @@ GROUP_GUIDES = {
         "with list_folder."),
     "coding": (
         "Coding: you have a proper workspace. New projects go in Documents\\Code\\<name> (code_project "
-        "create: python gets its own venv, node gets npm init, both get git). Write complete files with "
-        "write_file, run them with code_run (inside the project's environment), read the errors, fix, and repeat "
-        "until it works. Install what you need with `install` (winget apps, pip/npm packages). Open the project "
-        "in VS Code (code_project open) or a terminal (code_project terminal) when the user wants to see it. "
-        "Unless the user asks to see the code, just say what you built, where it is and how to use it. Don't "
-        "open files or editors unless asked; read them with read_file. Deploying anything public (a website, an "
-        "app store, a package) needs the user's go-ahead first."),
+        "create: python gets its own venv, node gets npm init, both get git). Work like a professional: "
+        "(1) before building anything significant, show the plan with code_proposal - the files/folders you'll "
+        "create, the dependencies and the exact install commands - and wait for the go-ahead; "
+        "(2) write complete files with write_file (or small edits with `ide` edit, which VS Code saves); "
+        "(3) add tests for the logic (test_*.py, or an npm test script); "
+        "(4) run code_check: it compiles everything, runs the tests and reads VS Code's Problems list; fix what "
+        "fails and run it again until PASS. You're not done until code_check passes, and you only report what it "
+        "showed (never 'tests passed' without a PASS). Run programs with code_run. Install what you need with "
+        "`install`. Show work in VS Code with `ide` open (file at a line) or code_project open when the user "
+        "wants to see it. Unless they ask to see the code, just say what you built, where it is, how to use it "
+        "and what the check showed. Deploying anything public (a website, an app store, a package) needs the "
+        "user's go-ahead first."),
     "trading": (
         "Trading: the user trades in their MetaTrader 5 terminal (Headway). Work THERE, not on TradingView: "
         "`market` mt5_chart switches their chart (\"open XAUUSD, 30 minutes\" = mt5_chart XAUUSD M30), `market` "
@@ -59,10 +64,21 @@ GROUP_GUIDES = {
         "levels, breakout-retest after compression; stand aside in chop or before high-impact news). Every trade "
         "idea needs an entry, a stop-loss beyond structure, a target with at least 1.5R, and size from the risk "
         "rule (default 1% of balance). Say plainly how confident you are and what would invalidate the idea; "
-        "never promise profit. Only place, change or close orders when the user tells you to."),
+        "never promise profit. You are an ANALYST: `market` report writes a full saved report; `market` discover "
+        "shows the platforms and account type. Analysis never places a trade. Orders exist only in trade_execute, "
+        "which the user must have switched on themselves (if it says it's off, tell them - don't look for another "
+        "way to trade), and only for a specific trade they ask for in this conversation: never on your own "
+        "initiative, from a setup alone, or from a reminder or schedule."),
     "google": (
         "Google Workspace: use the `google` tool for Gmail, Calendar, Drive, Docs and Sheets. If it says it isn't "
         "connected, tell the user to say \"connect Google\" (action connect) and approve it in the browser."),
+    "productivity": (
+        "Reminders, alarms and timers: `reminder` add with the user's own wording for when ('in 20 minutes', "
+        "'7am', 'tomorrow 6pm'); if the time is unclear (a bare number, 'later'), ask. Alarms ring until the user "
+        "says stop; 'snooze' = reminder snooze. Confirm back the exact time the tool reports. Battery warnings: "
+        "battery_alert. Slow laptop / what's running: processes list (sort cpu or memory); ending a program uses "
+        "processes end (it asks first; never Windows core processes or yourself). Calendar events are in the "
+        "`google` tool (calendar_list / calendar_create). Classic cmd.exe commands: run_cmd."),
 }
 
 
@@ -334,6 +350,7 @@ class Agent:
         notes: list[str] = []      # one-off instructions added during the task (nudges, the checker's findings)
         nudged = False
         fixes = 0
+        code_nudges = 0
 
         def current_text() -> str:
             plan = self.db.steps(self.task_id)
@@ -359,6 +376,7 @@ class Agent:
             if not self._hold():
                 return self._stopped()
             self.groups |= set(self.ctx.extra.get("unlock") or [])
+            self.ctx.extra["groups"] = set(self.groups)     # so use_tools can say a set is already there
             schemas = toolreg.schemas(self.groups)
             tool_tokens = est_tokens(schemas)
             user_text = current_text()
@@ -411,9 +429,22 @@ class Agent:
             if not text:
                 text = ("(My reply got cut off. Ask me to continue.)" if choice.finish_reason == "length"
                         else "(I came back with an empty reply. Please try again.)")
+            # ── code must be checked (compiles, tests pass) before it's called done ──
+            acts = self.db.actions(self.task_id)
+            unchecked = orch.code_unchecked(acts)
+            if unchecked and code_nudges < 2 and not self.cancel.is_set():
+                code_nudges += 1
+                notes.append(f"[Not finished yet: you changed code in {', '.join(unchecked)} and haven't run "
+                             "code_check on it since. Run code_check now, fix whatever fails, and check again. Only "
+                             "then answer, and say what the check showed. Never say it works or that tests passed "
+                             "without a PASS from code_check.]")
+                self._status("Checking the code")
+                continue
+            if unchecked:
+                text += (f"\n\n(Not confirmed: the code in {', '.join(unchecked)} didn't get a passing check, so I "
+                         "can't say it works yet.)")
             # ── verification: did the actions really achieve the request? ──
             plan = self.db.steps(self.task_id)
-            acts = self.db.actions(self.task_id)
             if oc.get("verify", True) and orch.should_verify(plan, acts) and not self.cancel.is_set():
                 self._status("Checking my work")
                 verdict = orch.verify(self.router, original, plan, acts, text,

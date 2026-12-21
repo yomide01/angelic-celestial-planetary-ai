@@ -44,7 +44,9 @@ def send(lines: list[str], timeout: float = 6.0) -> str:
         pass
     tmp = COMMON / f"cmd_{rid}.tmp"
     clean = [l.replace("\n", " ").replace("\r", " ") for l in lines]
-    tmp.write_text("\r\n".join([f"id|{rid}", *clean]) + "\r\n", encoding="ascii", errors="replace")
+    # bytes, not write_text: on Windows text mode would turn "\r\n" into "\r\r\n", and MetaTrader would then read
+    # every command with a stray "\r" on the end ("unknown command clear\r", an id that never matches)
+    tmp.write_bytes(("\r\n".join([f"id|{rid}", *clean]) + "\r\n").encode("ascii", errors="replace"))
     os.replace(tmp, COMMON / "cmd.txt")   # appears all at once: the bridge never reads half a command
     end = time.time() + timeout
     while time.time() < end:

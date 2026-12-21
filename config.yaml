@@ -137,7 +137,7 @@ safety:
   ask_before_installing: false      # winget / pip / npm installs
   ask_before_sending: false         # emails and Google changes you asked for
   ask_before_new_skills: false     # Junior writing new abilities for itself (code is kept in skills/)
-  ask_before_live_trades: true      # REAL-money orders in MT5 (demo accounts never ask)
+  # MT5 orders: see trading.execution below (off by default; when on, every order asks)
 
 # --- On screen: Junior's glowing dot ----------------------------------------
 hud:
@@ -156,6 +156,10 @@ hud:
   barge_in: true                # talk over Junior to interrupt it ("stop", "wait", or a new request). Needs your
                                 # voiceprint: that's how it tells your voice from its own coming out of the speakers
   barge_in_frames: 11           # how much of your speech (x 80 ms) before a longer interruption counts
+  # Reminders / alarms / timers live in data/schedule.db (they survive restarts). An alarm or timer rings until you
+  # say or type "stop" / press Esc (that silences only the alarm, never a task that's running), or until this many
+  # seconds pass. "Snooze" (optionally "for 5 minutes") within 5 minutes pushes it back.
+  alarm_ring_seconds: 60
   # Mid-task by voice or typing: "stop"/"cancel" ends the task and says what was finished, what was cut off midway
   # and what never started; "wait"/"hold on" pauses it (until "go on"); anything else is a correction.
   center_when_free: true        # the face rests in the middle of the screen when nothing is open...
@@ -191,7 +195,11 @@ voice:
 trading:
   mt5_path: ""                # empty = the MT5 that's running, else the first one installed
   max_risk_percent: 2         # Junior never risks more than this % of the balance on one trade
-  # Every order needs a stop-loss. Orders on a REAL-money account ask first (safety.ask_before_live_trades).
+  # Junior ANALYSES (setups, reports, chart reading). Placing / closing / changing orders is a separate tool that
+  # stays OFF unless you change this yourself:  off = analysis only | demo = demo accounts only | live = also
+  # real money. Junior can't edit this file. When on, every order needs a stop-loss and asks you first. There is
+  # no automatic trading: an order only happens when you ask for that specific trade.
+  execution: off
 
 # --- Junior's browser ----------------------------------------------------------
 browser:

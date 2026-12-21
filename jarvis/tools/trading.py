@@ -1,8 +1,11 @@
 """Trading: MetaTrader 5 (via MetaQuotes' official Python package) and TradingView charts.
 
-Junior reads prices, computes the indicators a professional trader looks at on several timeframes, and
-can manage orders - always with a stop-loss and a risk-based size. Orders on a REAL-money account ask you
-first (config.yaml: safety.ask_before_live_trades); demo accounts don't.
+Analysis and execution are separate tools:
+- `market` ANALYSES: prices, indicators on several timeframes, strategy setups drawn on the MT5 chart, chart
+  pictures read by a vision model, written reports, platform discovery. It can't place, close or change orders.
+- `trade_execute` places / closes / modifies orders - always with a stop-loss and a risk-based size. It is OFF
+  unless the user switches it on in config.yaml (trading.execution: demo | live); Junior can't change that file,
+  and every order asks the user first. There is no automatic trading.
 """
 from __future__ import annotations
 
@@ -14,7 +17,7 @@ import threading
 import numpy as np
 
 from ..util import truncate
-from . import ask_if, tool
+from . import tool
 
 _lock = threading.Lock()
 TF_NAMES = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1", "MN1"]
@@ -189,47 +192,199 @@ def _focus_terminal():
 
 
 def _order_question(a, ctx):
+    """Every order asks (when execution is switched on at all): REAL-money ones say so in capitals."""
     if a.get("action") not in ("order", "close", "modify"):
         return None
+    if execution_mode(ctx.cfg) == "off":
+        return None          # the tool refuses anyway: no point asking
+    real = True
     try:
         mt5 = connect(ctx)
-        acc = mt5.account_info()
-        if acc.trade_mode != mt5.ACCOUNT_TRADE_MODE_REAL:
-            return None  # demo / contest: no need to ask
+        real = mt5.account_info().trade_mode == mt5.ACCOUNT_TRADE_MODE_REAL
     except Exception:
         pass
     what = {"order": f"{a.get('side', '').upper()} {a.get('symbol')} ({a.get('lots') or str(a.get('risk_percent', 1)) + '% risk'}) "
                      f"SL {a.get('sl')} TP {a.get('tp')}",
             "close": f"close {a.get('ticket') or a.get('symbol')}",
             "modify": f"change SL/TP of {a.get('ticket')} to {a.get('sl')}/{a.get('tp')}"}[a["action"]]
-    return ask_if(ctx, "ask_before_live_trades", f"REAL-MONEY trade: {what}. Go ahead?")
+    return f"{'REAL-MONEY' if real else 'Demo'} trade: {what}. Go ahead?"
+
+
+EXEC_ACTIONS = ("order", "close", "modify")
 
 
 @tool("market",
-      "MetaTrader 5 (the user's MT5 terminal). setup: symbol + timeframe (the entry timeframe, e.g. M30) -> reads "
-      "the market type on 3 timeframes, picks the fitting strategy (trend pullback / range reversal / squeeze "
-      "breakout / no trade) and gives entry, stop, targets and R:R, and DRAWS it on the user's MT5 chart. Use it "
-      "for 'analyse', 'give me a setup/signal', 'draw your analysis'. mt5_chart: switch the user's MT5 chart to "
+      "Trading ANALYSIS on the user's MetaTrader 5 (never places, closes or changes orders - that's trade_execute). "
+      "setup: symbol + timeframe (the entry timeframe, e.g. M30) -> reads the market type on 3 timeframes, picks "
+      "the fitting strategy (trend pullback / range reversal / squeeze breakout / no trade) and gives entry, stop, "
+      "targets and R:R, and DRAWS it on the user's MT5 chart. Use it for 'analyse', 'give me a setup/signal', "
+      "'draw your analysis'. report: a full written analysis report (setup + every timeframe's numbers + what the "
+      "chart picture shows + position size for risk_percent), saved to Documents\\Trading\\Reports. discover: which "
+      "trading platforms are installed / running and the account type. mt5_chart: switch the user's MT5 chart to "
       "symbol + timeframe (e.g. XAUUSD, M30). chart_picture: picture of the MT5 chart, then describe/analyse it "
       "(question). clear_drawings. bridge: install/check Junior's MT5 chart helper. analyse: raw indicator numbers "
       "per timeframe. account, quote, symbols, positions, orders, history (days). size: lots for risk_percent "
-      "between entry and sl. order: symbol, side, sl (required), tp, lots or risk_percent, type + price. close, "
-      "modify. chart: TradingView in your browser - ONLY when the user asks for TradingView. open_terminal: show MT5.",
-      {"action": {"type": "string", "enum": ["setup", "mt5_chart", "chart_picture", "clear_drawings", "bridge",
-                                             "account", "analyse", "quote", "symbols", "positions", "orders",
-                                             "history", "size", "order", "close", "modify", "chart", "open_terminal"]},
+      "between entry and sl. chart: TradingView in your browser - ONLY when the user asks for TradingView. "
+      "open_terminal: show MT5.",
+      {"action": {"type": "string", "enum": ["setup", "report", "discover", "mt5_chart", "chart_picture",
+                                             "clear_drawings", "bridge", "account", "analyse", "quote", "symbols",
+                                             "positions", "orders", "history", "size", "chart", "open_terminal"]},
        "timeframe": {"type": "string", "description": "M1 M5 M15 M30 H1 H4 D1 W1"},
        "symbol": {"type": "string"}, "timeframes": {"type": "string", "description": "e.g. D1,H4,H1,M15"},
+       "side": {"type": "string", "enum": ["buy", "sell"]},
+       "risk_percent": {"type": "number"}, "sl": {"type": "number"},
+       "entry": {"type": "number"}, "days": {"type": "integer"},
+       "tv_symbol": {"type": "string"}, "interval": {"type": "string"}, "question": {"type": "string"}},
+      ["action"], group="trading")
+def market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15", side: str = "",
+           risk_percent: float = 1.0, sl: float = 0, entry: float = 0, days: int = 7, tv_symbol: str = "",
+           interval: str = "60", question: str = "", timeframe: str = ""):
+    if action in EXEC_ACTIONS:
+        return "Not run: market only analyses. Orders go through trade_execute (if the user has switched it on)."
+    if action == "discover":
+        return discover(ctx)
+    if action == "report":
+        return report(ctx, symbol, timeframe, risk_percent or 1.0)
+    return _market(ctx, action, symbol=symbol, timeframes=timeframes, side=side, risk_percent=risk_percent, sl=sl,
+                   entry=entry, days=days, tv_symbol=tv_symbol, interval=interval, question=question,
+                   timeframe=timeframe)
+
+
+def execution_mode(cfg: dict) -> str:
+    m = str((cfg.get("trading") or {}).get("execution", "off")).strip().lower()
+    return m if m in ("off", "demo", "live") else "off"
+
+
+@tool("trade_execute",
+      "Place, close or change a REAL order in MT5 - only when the user explicitly asks for that specific trade. "
+      "Separate from analysis on purpose. It's switched off unless the user turned it on themselves in "
+      "config.yaml (trading.execution: demo or live); every order asks the user first. order: symbol, side, sl "
+      "(required), tp, lots or risk_percent, type market|limit|stop (+ price). close: ticket or symbol. modify: "
+      "ticket + sl/tp. Never trade on your own initiative or from an analysis alone.",
+      {"action": {"type": "string", "enum": list(EXEC_ACTIONS)}, "symbol": {"type": "string"},
        "side": {"type": "string", "enum": ["buy", "sell"]}, "lots": {"type": "number"},
        "risk_percent": {"type": "number"}, "sl": {"type": "number"}, "tp": {"type": "number"},
        "type": {"type": "string", "enum": ["market", "limit", "stop"]}, "price": {"type": "number"},
-       "entry": {"type": "number"}, "ticket": {"type": "integer"}, "days": {"type": "integer"},
-       "tv_symbol": {"type": "string"}, "interval": {"type": "string"}, "question": {"type": "string"}},
-      ["action"], group="trading", confirm=_order_question)
-def market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15", side: str = "", lots: float = 0,
-           risk_percent: float = 1.0, sl: float = 0, tp: float = 0, type: str = "market", price: float = 0,
-           entry: float = 0, ticket: int = 0, days: int = 7, tv_symbol: str = "", interval: str = "60",
-           question: str = "", timeframe: str = ""):
+       "ticket": {"type": "integer"}},
+      ["action"], group="trading", confirm=lambda a, ctx: _order_question(a, ctx))
+def trade_execute(ctx, action: str, symbol: str = "", side: str = "", lots: float = 0, risk_percent: float = 1.0,
+                  sl: float = 0, tp: float = 0, type: str = "market", price: float = 0, ticket: int = 0):
+    mode = execution_mode(ctx.cfg)
+    if mode == "off":
+        return ("Not run: placing or changing orders is switched off - I only analyse. Only the user can switch it "
+                "on, in config.yaml (trading: execution: demo for demo accounts, or live), then restart me. I never "
+                "change that setting myself.")
+    with _lock:
+        mt5 = connect(ctx)
+        acc = mt5.account_info()
+    if mode == "demo" and acc.trade_mode == mt5.ACCOUNT_TRADE_MODE_REAL:
+        return ("Not run: this is a REAL-money account and execution is set to demo only. Only the user can change "
+                "that (config.yaml trading.execution: live).")
+    return _market(ctx, action, symbol=symbol, side=side, lots=lots, risk_percent=risk_percent, sl=sl, tp=tp,
+                   type=type, price=price, ticket=ticket, _execute=True)
+
+
+KNOWN_PLATFORMS = {   # process name -> platform
+    "terminal64.exe": "MetaTrader 5", "terminal.exe": "MetaTrader 4", "tradingview.exe": "TradingView desktop",
+    "ctrader.exe": "cTrader", "ninjatrader.exe": "NinjaTrader", "thinkorswim.exe": "thinkorswim",
+}
+PLATFORM_WORDS = r"metatrader|\bmt[45]\b|tradingview|ctrader|ninjatrader|thinkorswim|headway|exness|deriv"
+
+
+def discover(ctx) -> str:
+    """Which trading platforms are on this laptop, which are running, and what account MT5 is on (read-only)."""
+    import re
+    import psutil
+    lines, seen = [], set()
+    starts = [os.path.expandvars(r"%APPDATA%\Microsoft\Windows\Start Menu\Programs"),
+              os.path.expandvars(r"%ProgramData%\Microsoft\Windows\Start Menu\Programs")]
+    for root in starts:
+        for f in glob.glob(os.path.join(root, "**", "*.lnk"), recursive=True):
+            name = os.path.splitext(os.path.basename(f))[0]
+            if re.search(PLATFORM_WORDS, name, re.I) and name.lower() not in seen and \
+                    not re.search(r"uninstall|help|editor|metaeditor", name, re.I):
+                seen.add(name.lower())
+                lines.append(f"installed: {name}")
+    for p in glob.glob(r"C:\Program Files\*\terminal64.exe") + glob.glob(r"C:\Program Files (x86)\*\terminal.exe"):
+        folder = os.path.basename(os.path.dirname(p))
+        if folder.lower() not in seen:
+            seen.add(folder.lower())
+            lines.append(f"installed: {folder} ({p})")
+    running = []
+    for proc in psutil.process_iter(["name", "exe"]):
+        n = (proc.info["name"] or "").lower()
+        if n in KNOWN_PLATFORMS:
+            running.append(f"{KNOWN_PLATFORMS[n]} ({proc.info['exe'] or n})")
+    lines.append("running: " + (", ".join(sorted(set(running))) or "none"))
+    if any(r.startswith("MetaTrader 5") for r in running):
+        try:
+            with _lock:
+                mt5 = connect(ctx)
+                acc, ti = mt5.account_info(), mt5.terminal_info()
+            lines.append(f"MT5 account: {_mode(mt5, acc)} {acc.login} on {acc.server} ({acc.company}), "
+                         f"{acc.currency}; algo trading {'allowed' if ti.trade_allowed else 'off'} in the terminal")
+        except Exception as e:
+            lines.append(f"MT5 account: couldn't read it ({e})")
+        from .. import mt5_bridge as br
+        st = br.status()
+        lines.append("Junior's chart helper: " + (f"attached to {st.get('symbol')} {st.get('period')}" if st
+                                                  else "not attached (needed to draw on charts and take pictures)"))
+    mode = execution_mode(ctx.cfg)
+    lines.append("Order execution: " + {"off": "OFF - analysis only (only you can switch it on in config.yaml)",
+                                        "demo": "on for DEMO accounts only, each order asks you",
+                                        "live": "ON including real money, each order asks you"}[mode])
+    return "\n".join(lines)
+
+
+def report(ctx, symbol: str, timeframe: str, risk_percent: float = 1.0) -> str:
+    """A written analysis report: setup, every timeframe's readings, what the chart picture shows, position size.
+    Saved as Markdown in Documents\\Trading\\Reports. Analysis only."""
+    import re
+    from pathlib import Path
+    sym_in = (symbol or "").strip().upper() or "XAUUSD"
+    setup = _market(ctx, "setup", symbol=sym_in, timeframe=timeframe)
+    if setup.startswith(("Not enough", "Couldn't")) or "no symbol" in setup:
+        return setup
+    numbers = _market(ctx, "analyse", symbol=sym_in, timeframes="D1,H4,H1,M30,M15")
+    try:
+        picture = _market(ctx, "chart_picture", symbol=sym_in, question=(
+            "This is the user's MetaTrader 5 chart with the setup Junior just drew (entry, stop, targets, zones). "
+            "As a professional analyst: does the chart agree with the plan? Note trend, structure, key levels, "
+            "candle patterns and anything that argues against the trade. Be specific and brief."))
+    except Exception as e:
+        picture = f"(no chart picture: {e})"
+    size = "No trade suggested, so no position size."
+    m = re.search(r"Setup \((\w) quality\): (BUY|SELL).*?Entry ([\d.]+).*?stop-loss ([\d.]+)", setup, re.S)
+    if m:
+        try:
+            size = _market(ctx, "size", symbol=sym_in, side=m.group(2).lower(), entry=float(m.group(3)),
+                           sl=float(m.group(4)), risk_percent=float(risk_percent))
+        except Exception as e:
+            size = f"(couldn't size it: {e})"
+    now = datetime.datetime.now()
+    tf = (timeframe or "auto").upper()
+    folder = Path.home() / "Documents" / "Trading" / "Reports"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{re.sub(r'[^A-Z0-9]+', '', sym_in)}_{tf}_{now:%Y%m%d_%H%M}.md"
+    verdict = (f"{m.group(2)} setup, grade {m.group(1)}" if m else "No trade")
+    body = (f"# {sym_in} analysis ({tf}) - {now:%d %b %Y %H:%M}\n\n"
+            f"> ANALYSIS ONLY: no order was placed. This is an automated technical read, not financial advice; "
+            f"the decision and the risk are yours.\n\n"
+            f"**Verdict:** {verdict}\n\n## Plan\n\n{setup}\n\n## Timeframe readings\n\n"
+            + "\n".join(f"- {ln}" for ln in numbers.splitlines()) +
+            f"\n\n## What the chart picture shows\n\n{picture}\n\n## Position size at {risk_percent}% risk\n\n{size}\n\n"
+            f"## Order execution\n\n{'Off: analysis only.' if execution_mode(ctx.cfg) == 'off' else execution_mode(ctx.cfg)}\n")
+    path.write_text(body, encoding="utf-8")
+    return (f"Report saved: {path}\nVerdict: {verdict}. {size if m else ''}\n\n{truncate(setup, 1500)}\n\n"
+            "(Analysis only - no order placed.)")
+
+
+def _market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15", side: str = "", lots: float = 0,
+            risk_percent: float = 1.0, sl: float = 0, tp: float = 0, type: str = "market", price: float = 0,
+            entry: float = 0, ticket: int = 0, days: int = 7, tv_symbol: str = "", interval: str = "60",
+            question: str = "", timeframe: str = "", _execute: bool = False):
+    if action in EXEC_ACTIONS and not _execute:
+        return "Not run: orders only go through trade_execute."
     from .. import mt5_bridge as br
     import re as _re
     tf_in = _re.sub(r"\s+|MINUTES?|MINS?|M$", "", (timeframe or "").strip().upper()) if \
@@ -406,7 +561,12 @@ def market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15",
         if action == "size":
             e = entry or (tick.ask if side != "sell" else tick.bid)
             vol, pct, risk = lots_for(e, sl, risk_percent)
-            return f"{vol} lots risks about {risk:.2f} {acc.currency} ({pct}% of balance) from {e} to stop {sl}."
+            real_pct = risk / acc.balance * 100 if acc.balance > 0 else float("inf")
+            if real_pct > pct * 1.05:     # even the smallest lot is bigger than the risk budget: say so plainly
+                return (f"No size fits {pct}% risk: the balance is {acc.balance:.2f} {acc.currency} and even the "
+                        f"smallest lot ({vol}) would risk {risk:.2f} {acc.currency} from {e} to stop {sl}"
+                        + (f" ({real_pct:.1f}% of the balance)." if acc.balance > 0 else "."))
+            return f"{vol} lots risks about {risk:.2f} {acc.currency} ({real_pct:.2f}% of balance) from {e} to stop {sl}."
         if action == "order":
             if side not in ("buy", "sell"):
                 return "Say buy or sell."
@@ -423,7 +583,14 @@ def market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15",
                          ("stop", True): mt5.ORDER_TYPE_BUY_STOP, ("stop", False): mt5.ORDER_TYPE_SELL_STOP}[(type, buy)]
             if (buy and sl >= px) or (not buy and sl <= px):
                 return f"Refused: a {side} stop-loss must be {'below' if buy else 'above'} the entry ({px})."
-            vol = lots if lots else lots_for(px, sl, risk_percent)[0]
+            if lots:
+                vol = lots
+            else:
+                vol, pct_, risk_ = lots_for(px, sl, risk_percent)
+                if acc.balance <= 0 or risk_ / acc.balance * 100 > pct_ * 1.05:
+                    return (f"Refused: even the smallest lot ({vol}) would risk {risk_:.2f} {acc.currency}, more than "
+                            f"{pct_}% of the balance ({acc.balance:.2f}). Widen nothing - skip it or give lots "
+                            "explicitly if the user insists.")
             req = {"action": act, "symbol": sym, "volume": float(vol), "type": otype, "price": px, "sl": float(sl),
                    "tp": float(tp or 0), "deviation": 20, "magic": 4721, "comment": "AAT Junior",
                    "type_time": mt5.ORDER_TIME_GTC}

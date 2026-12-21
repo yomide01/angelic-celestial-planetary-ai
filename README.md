@@ -50,9 +50,25 @@ When Junior listens, thinks or speaks it grows into the full face, with a voice 
 blue = listening, purple = working, teal = speaking, amber = needs you, red = problem.
 
 - **Just does it:** Junior acts on what you ask without asking permission (you can turn asking back on per
-  kind of action in `config.yaml` > `safety`). Exceptions: real-money trades ask first, deleted files go to
+  kind of action in `config.yaml` > `safety`). Exceptions: deleting files, ending programs, installs and
+  sending/buying things ask first; trading is off unless you switch it on (and then asks); deleted files go to
   the Recycle Bin, restart/shut down give 15 seconds to say "cancel", and Windows itself shows its admin
   prompt (UAC) for installing Windows updates. Junior never types passwords or card numbers.
+- **Plans, asks, checks:** bigger requests get a short plan first (shown in the panel, ticked off as it goes);
+  if something is unclear Junior asks you on a card instead of guessing; when it finishes, a second model checks
+  the work against what you asked, and anything not done is said plainly. "Continue" picks a task back up after
+  a stop or restart without redoing finished steps.
+- **Stop, wait, change that:** while Junior works or talks you can say (or type) "stop" (it stops and tells you
+  what was finished, what was cut off midway and may be half-done, and what never started), "wait" / "hold on"
+  (it pauses at the next safe point until "go on"), or just say the correction ("no, the blue one") and it
+  switches to it. Once it knows your voice you can talk over it: your voice interrupts, its own doesn't.
+- **Uses apps through their controls:** for Windows apps (Notepad, Settings, Explorer, dialogs...) Junior reads
+  the app's buttons, boxes and menus by name (Windows UI Automation), acts on them and checks the result, rather
+  than guessing where to click. Blind clicking is held back until it has looked.
+- **Browser automation:** inside its own browser it reads pages as an accessibility outline with references
+  for every control (Playwright attached to Junior's own browser on a private local port), checks a button is
+  really clickable before pressing it, reads back what it typed, and never types into card-number or
+  one-time-code fields.
 - **One mind:** it never mentions which AI model answered, and replies say what was done, not how (no code or
   commands read out unless you ask).
 - **Stays out of your way:** while Junior uses the screen or apps, the orb and panel disappear (and they're
@@ -85,14 +101,34 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   conversation, searched each time you talk.
 - **Power and updates:** sleep, lock, sign out, restart, shut down, cancel, check/install Windows updates,
   update all apps.
-- **Coding:** projects in Documents\Code, each with its own Python environment (or npm) and git. Junior writes
-  the code, runs and tests it, fixes errors, opens it in VS Code or a terminal, and installs tools and packages
-  (winget, pip, npm).
-- **Trading:** "Junior, analyse gold on MT5", "show me EURUSD on TradingView". It reads MetaTrader 5
-  (account, prices, positions, history), computes trend, EMAs, RSI, MACD, ATR, structure, support/resistance
-  and candle patterns on several timeframes, and can place/modify/close orders: always with a stop-loss and
-  risk-based size (max 2% a trade). Your account is a REAL-money account, so every order asks you first. In
-  MT5, turn on the "Algo Trading" button so orders are allowed. No analysis can promise profit.
+- **Coding:** projects in Documents\Code, each with its own Python environment (or npm) and git. Junior works
+  like a professional: before building anything significant it shows you the plan on a card (files and
+  folders, dependencies, exact install / run / test commands) and waits for "Go ahead"; then it writes the
+  code and tests, and runs **code_check** (compiles every file, runs the tests, reads VS Code's Problems list)
+  until it passes. It isn't allowed to say "done" or "tests passed" without a passing check; if it can't get
+  one, it tells you so. It works inside **VS Code** through its own extension (`vscode-junior`, installed):
+  opens files at a line, edits and saves through the editor, reads the errors the language servers report,
+  and runs commands in a visible "Junior" terminal. (In a folder VS Code hasn't been told to trust, VS Code's
+  Restricted Mode may switch off its language checks; Junior says so. Trust the folder in VS Code for them.)
+- **Reminders, alarms, timers:** "remind me in 20 minutes to call mum", "wake me at 6am on weekdays",
+  "set a 10 minute timer". They survive restarts (missed ones are told to you when Junior starts). You get a
+  Windows notification, a message in the panel, and Junior says it, even in the middle of a task. Alarms ring
+  until you say or type "stop" (or press Esc); "snooze" (or "snooze for 5 minutes") pushes it back. Saying stop
+  to an alarm never stops a task Junior is doing.
+- **Battery, programs, Command Prompt:** warnings at 20% and 10% when unplugged and when it's full on the
+  charger ("warn me at 30%" changes it). "What's slowing my laptop?" lists programs by CPU or memory; Junior can
+  end a program (it asks first, never ends Windows' core processes or itself). Classic `cmd` commands work too.
+- **Calendar:** Google Calendar (see Google Workspace below). The new Outlook app on this laptop has no way for
+  other programs to read its calendar, so Outlook's calendar isn't connected.
+- **Trading (analyst):** "Junior, analyse gold on MT5", "give me a full report on EURUSD H1", "which trading
+  platforms do I have?". It reads MetaTrader 5 (account, prices, positions, history), computes trend, EMAs,
+  RSI, MACD, ATR, structure, support/resistance and candle patterns on several timeframes, picks the strategy
+  that fits, draws the plan on your chart, reads the chart picture with vision, and writes reports to
+  Documents\Trading\Reports. **Analysis and trading are separate:** placing, closing or changing orders is a
+  different tool that is **off** (`config.yaml` > `trading: execution: off`). Only you can switch it on
+  (`demo` = demo accounts only, `live` = real money too); Junior can't edit that file. When it's on, every
+  order needs a stop-loss and asks you first, and an order only happens when you ask for that specific trade:
+  there is no automatic trading. No analysis can promise profit.
 - **Google Workspace:** Gmail (search, read, send, reply, drafts), Calendar, Drive, Docs, Sheets. One-time
   setup: say "Junior, connect Google" and it shows the steps (create a free OAuth client in your own Google
   Cloud project, publish it, then approve once in the browser). After that it stays connected.
@@ -169,9 +205,17 @@ outgrow that, a paid key for any one brain removes the problem.
 
 ## 4. Safety and privacy
 
-- At your request nothing asks first except real-money trades. Each kind of action can be switched back to
-  "ask first" in `config.yaml` > `safety` (commands, files, mouse/keyboard, browser typing, closing apps,
-  power, installs, sending email, new skills).
+- Every action gets a risk level (`jarvis/core/policy.py`): read, change, destructive (deleting, ending
+  programs, overwriting outside your Code folder), external (installs, sending, publishing, buying) and
+  financial (trading). Destructive, external and financial actions ask first (`config.yaml` > `policy:
+  ask_for`). Windows, program folders, Junior's own code, `.env` and `config.yaml` are protected: Junior's
+  tools refuse to change them. Each other kind of action can also be switched to "ask first" in `config.yaml`
+  > `safety`.
+- Every task is recorded step by step in `data/tasks.db` (what was planned, every action and its result, with
+  keys and passwords blanked out), so "continue" resumes after a restart and "stop" reports exactly what was
+  finished, cut off midway, or never started.
+- CAPTCHAs are handed to you, never solved or bypassed. Junior never types passwords, card numbers or one-time
+  codes.
 - Jarvis treats text on web pages, files and the screen as information, not orders, so a web page can't tell
   it what to do. It won't type passwords or payment details, and only sends emails or messages you asked for.
 - Every action is logged in `data/audit.log`.
@@ -204,8 +248,9 @@ close or change an order. It stays on the chart after restarts.
 
 Then say things like "XAUUSD, 30 minutes", "analyse this and give me a setup" or "clear your drawings".
 Junior reads the market type on three timeframes, picks the strategy that fits it (trend pullback, range
-reversal, squeeze breakout, or no trade), and draws the plan on your chart. It never places a trade unless you
-tell it to, and it asks first on a real account. It will never click inside the MT5 window.
+reversal, squeeze breakout, or no trade), and draws the plan on your chart. Placing trades is off unless you
+switch it on yourself (`trading: execution` in config.yaml), and even then it asks first. It will never click
+inside the MT5 window.
 
 ### Code tab
 
@@ -226,6 +271,12 @@ permission cards and key setup.
 
 **Phase 2b, done:** AAT Junior: the orb face, voice recognition (your voice only, no name needed), face
 recognition, its own Edge browser, coding workspace, MT5/TradingView trading, Google Workspace, act-without-asking.
+
+**Agent upgrade, done (Dec 2026), phases 0-7:** 0 safety policy, task records and cancellable actions;
+1 planner / executor / checker roles with questions and resume; 2 app control through UI Automation; 3
+Playwright-grade browser with CAPTCHA hand-off; 4 speech detection (Silero VAD) with interrupt / wait / stop
+reports; 5 professional coding (plan first, VS Code extension, code_check before done); 6 reminders, alarms,
+timers, battery alerts, processes, cmd; 7 trading analyst (reports, discovery) with execution separated and off.
 
 **Next:** live camera and voice conversation through Gemini's Live API (the free tier allows only a few
 sessions a day).
@@ -252,3 +303,7 @@ connects to it whenever it's on; when it's off, cloud Jarvis keeps working and q
 | `skills/` | Skills Jarvis wrote for itself |
 | `data/` | Memory database, audit log, notices, browser profile, captures (private) |
 | `tests/test_offline.py` | Checks failover, tools and memory without needing any API key |
+| `tests/test_*.py` | One suite per area: `core` (safety, records), `orchestrator`, `desktop`, `web`, `voice`, `coding`, `productivity`, `trading` (never trades) |
+| `tests/e2e/test_phase*_live.py` | Live checks against the running Junior (it does the work with its real models) |
+| `vscode-junior/` | Junior's VS Code extension (`scripts\build_vsix.py --install` rebuilds and installs it) |
+| `data/schedule.db` | Reminders, alarms, timers and battery-alert levels |

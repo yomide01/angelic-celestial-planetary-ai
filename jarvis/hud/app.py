@@ -85,6 +85,11 @@ GO_ON = re.compile(r"^\W*(?:(?:junior|ok(?:ay)?|alright|right|yes|yeah)\W+)*(?:g
                    re.I)
 STOP_NOW = re.compile(r"^\W*(?:(?:junior|no|ok(?:ay)?|hey)\W+)*(?:stop|cancel|abort|halt|never ?mind|forget (?:it|that)|"
                       r"leave it|that'?s enough|enough)\W*(?:(?:it|that|now|please|junior|everything)\W*)*$", re.I)
+ALARM_OFF = re.compile(r"^\W*(?:(?:junior|ok(?:ay)?|hey|alright)\W+)*(?:(?:turn|switch|shut)\s+(?:it|that|the alarm)\s+"
+                       r"off|(?:stop|silence|dismiss|cancel|turn off)\s+(?:the |that |my )?(?:alarm|timer|ringing|noise)|"
+                       r"i'?m (?:up|awake)|ok(?:ay)?|thanks?(?: you)?|got it)\W*(?:junior|please|now)?\W*$", re.I)
+SNOOZE = re.compile(r"^\W*(?:(?:junior|ok(?:ay)?|hey)\W+)*(?:snooze|five more minutes|5 more minutes|"
+                    r"remind me (?:again )?(?:in|later))\b", re.I)
 
 
 class Bridge:
@@ -729,6 +734,29 @@ class Hud:
         elif not self.busy:
             self.set_state("idle")
 
+    def _alarm_reply(self, text: str, voice: bool) -> bool:
+        """"stop" / "ok" while an alarm rings silences it; "snooze (for 5 minutes)" right after one pushes it back.
+        Handled here, instantly, without asking a brain - and without stopping a task that's running."""
+        ringing = getattr(self, "alarm_ringing", False)
+        recent = ringing or time.time() - getattr(self, "alarm_at", 0) < 300
+        if not recent:
+            return False
+        m = SNOOZE.match(text)
+        if m:
+            self.silence_alarm()
+            from ..core import when as when_
+            mins = (when_.duration(text) or 600) / 60
+            item = self.scheduler.snooze(None, mins)
+            self.memory.add_message("user", text)
+            self._quick_reply(f"Snoozed for {mins:.0f} minutes." if item else "There's nothing to snooze.", voice)
+            return True
+        if ringing and (STOP_NOW.match(text) or ALARM_OFF.match(text)):
+            self.silence_alarm()
+            self.memory.add_message("user", text)
+            self.emit(type="reply", text="Alarm off.")
+            return True
+        return False
+
     # ── doing the work ──
     def submit(self, text: str, voice: bool = False):
         if SECRET.search(text) and re.search(r"\b(?:is|was|=|:)\s*\S|\bmy\b", text, re.I):
@@ -743,6 +771,8 @@ class Hud:
                 "browser\" if it's hidden.", voice)
             return
         if self._answers_question(text):
+            return
+        if self._alarm_reply(text, voice):
             return
         if EARS_OFF.search(text):
             self.memory.add_message("user", text)
@@ -901,7 +931,107 @@ class Hud:
             self.speaker.say(reply)
         return voice and not self.agent.cancel.is_set() and not failed
 
+    # ── reminders, alarms, timers and battery warnings (core/scheduler.py) ──
+    def _start_scheduler(self):
+        from ..core.scheduler import Scheduler
+        self.alarm_stop = threading.Event()
+        self.alarm_ringing = False
+        self.alarm_at = 0.0
+        self.scheduler = Scheduler(DATA / "schedule.db", on_fire=self.on_reminder, on_battery=self.on_battery)
+        self.ctx.extra["scheduler"] = self.scheduler
+        self.ctx.extra["hud"] = self.ctx.extra.get("hud") or self
+        self.scheduler.start()
+
+    def on_reminder(self, item: dict, missed: bool):
+        from datetime import datetime
+        from ..tools.productivity import windows_notification
+        label = {"alarm": "Alarm", "timer": "Timer done", "reminder": "Reminder"}.get(item["kind"], "Reminder")
+        late = (f" (due at {datetime.fromtimestamp(item['due']):%H:%M} while I was off)" if missed else "")
+        self.memory.add_message("assistant", f"[{label.lower()}] {item['text']}{late}")
+        ring = item["kind"] in ("alarm", "timer") and not missed
+        self.emit(type="reply", text=f"⏰ {label}: {item['text']}{late}" +
+                  ("\n(Say or type \"stop\", or \"snooze\".)" if ring else ""))
+        threading.Thread(target=windows_notification, args=(f"AAT Junior - {label}", item["text"] + late),
+                         daemon=True).start()
+        if ring:
+            threading.Thread(target=self._ring, args=(f"{label}: {item['text']}",), daemon=True).start()
+        else:
+            self._announce(f"{label}: {item['text']}{late}")
+
+    def on_battery(self, level: str, percent: int, plugged: bool):
+        from ..tools.productivity import windows_notification
+        text = {"low": f"Battery is at {percent}%. Plug in the charger soon.",
+                "critical": f"Battery is very low: {percent}%. Plug in now or save your work.",
+                "full": f"Battery is full ({percent}%). You can unplug the charger."}[level]
+        self.emit(type="reply", text="🔋 " + text)
+        threading.Thread(target=windows_notification, args=("AAT Junior - Battery", text), daemon=True).start()
+        if not self.locked or level == "critical":
+            self._announce(text)
+
+    def _announce(self, text: str):
+        """Say a reminder now, even in the middle of a task (my work carries on), without talking over myself."""
+        if not self.busy:
+            self.say(text)
+            return
+
+        def run():
+            from .speak import chime
+            end = time.time() + 20
+            while (self.speaker.speaking or self.listener.mode in ("record", "busy")) and time.time() < end:
+                time.sleep(0.2)
+            chime(True)
+            time.sleep(0.25)
+            self.listener.barge()
+            try:
+                self.speaker.say(text)
+            finally:
+                self.listener.resume()
+        threading.Thread(target=run, daemon=True).start()
+
+    def _ring(self, text: str):
+        """An alarm rings (beeps, and says what it's for) until you say / type stop, press Esc, or a minute passes."""
+        import numpy as np
+        import sounddevice as sd
+        self.alarm_stop.clear()
+        self.alarm_ringing, self.alarm_at = True, time.time()
+        self.leave_stealth()
+        sr, beeps = 24000, []
+        for f in (988, 0, 988, 0, 1319, 0):
+            n = int(sr * (0.16 if f else 0.09))
+            tt = np.arange(n) / sr
+            beeps.append(np.sin(2 * np.pi * f * tt) * np.minimum(1, np.arange(n) / 120) * 0.35 if f else np.zeros(n))
+        tone = np.concatenate(beeps).astype(np.float32)
+        end, n = time.time() + float(self.hcfg.get("alarm_ring_seconds", 60)), 0
+        try:
+            self.listener.barge()      # your voice can still be heard over the alarm
+            while not self.alarm_stop.is_set() and time.time() < end:
+                if n % 4 == 0 and not self.speaker.speaking:
+                    self.speaker.say(text)
+                    if self.alarm_stop.is_set():
+                        break
+                sd.play(tone, sr)
+                self.alarm_stop.wait(1.6)
+                n += 1
+        finally:
+            try:
+                sd.stop()
+            except Exception:
+                pass
+            self.alarm_ringing = False
+            if not self.busy or self._current:
+                self.listener.resume()
+            log.info("alarm %s", "stopped" if self.alarm_stop.is_set() else "rang out")
+
+    def silence_alarm(self) -> bool:
+        if getattr(self, "alarm_ringing", False):
+            self.alarm_stop.set()
+            self.speaker.stop()
+            return True
+        return False
+
     def stop(self):
+        if self.silence_alarm():     # Esc / "stop" while an alarm rings: just the alarm, not your task
+            return
         from ..core import runtime
         self.speaker.stop()
         if self.agent:
@@ -927,7 +1057,8 @@ class Hud:
             self.enter_stealth()
 
     # ── the Code tab: Junior's coding work, live (project files + every command and its output) ──
-    CODE_TOOLS = {"code_project", "code_run", "install", "write_file", "edit_file", "read_file"}
+    CODE_TOOLS = {"code_project", "code_run", "install", "write_file", "edit_file", "read_file", "code_check",
+                  "code_proposal", "ide"}
 
     def on_tool_done(self, name: str, args: dict, out: str):
         if name not in self.CODE_TOOLS:
@@ -1276,6 +1407,10 @@ class Hud:
         self.ctx.extra["handoff"] = self.handoff
         self.ctx.extra["on_plan"] = self.show_plan
         interrupted = self.agent.db.mark_interrupted()   # tasks cut off by the last shutdown / crash
+        try:
+            self._start_scheduler()
+        except Exception:
+            log.exception("reminders unavailable")
         threading.Thread(target=self._worker, name="worker", daemon=True).start()
         try:
             self.hotkey_ok = winutil.start_hotkey(self.hotkey_text, self.on_hotkey)

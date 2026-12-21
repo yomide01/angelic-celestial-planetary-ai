@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -217,6 +218,36 @@ def should_verify(steps: list[dict], actions: list[dict]) -> bool:
         return True
     changes = [a for a in actions if a.get("tier") not in ("read", "") and a.get("status") == "ok"]
     return len(changes) >= 3
+
+
+SOURCE_EXT = {".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".java", ".cs", ".go", ".rs", ".c",
+              ".cpp", ".h", ".hpp", ".kt", ".php", ".rb", ".swift"}
+
+
+def code_unchecked(actions: list[dict]) -> list[str]:
+    """Projects whose source code this task changed after their last passing code_check (empty = all checked).
+    Only code inside a coding project counts (Documents\\Code\\<project>), not scripts written elsewhere."""
+    from ..tools.coding import CODE
+    root = os.path.normcase(str(CODE))
+    dirty: dict[str, str] = {}
+    for a in actions:
+        try:
+            args = json.loads(a.get("args") or "{}")
+        except ValueError:
+            continue
+        if a["tool"] in ("write_file", "ide") and a["status"] == "ok":
+            path = str(args.get("path") or args.get("file") or "")
+            if a["tool"] == "ide" and args.get("action") != "edit":
+                continue
+            full = os.path.normcase(os.path.abspath(os.path.expanduser(path))) if path else ""
+            if full.startswith(root + os.sep) and os.path.splitext(full)[1] in SOURCE_EXT:
+                name = full[len(root) + 1:].split(os.sep)[0]
+                dirty[name.lower()] = name
+        elif a["tool"] == "code_check" and a["status"] == "ok" and (a.get("result") or "").startswith("PASS"):
+            proj = os.path.normcase(os.path.abspath(os.path.join(str(CODE), str(args.get("project") or ""))))
+            name = proj[len(root) + 1:].split(os.sep)[0] if proj.startswith(root + os.sep) else ""
+            dirty.pop(name.lower(), None)
+    return list(dirty.values())
 
 
 def _act_label(a: dict) -> str:
