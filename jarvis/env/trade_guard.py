@@ -1,0 +1,175 @@
+"""Guards for using a trading terminal (MetaTrader 5/4, cTrader) with the mouse and keyboard.
+
+Junior may open charts, change timeframes, scroll/zoom, add indicators and draw on charts by hand - that's
+analysis. It must never be able to open, close or change a real trade by a stray click or key. Every pointer
+action and key press in a trading terminal is checked here first. Refused:
+  - anything whose name says it trades or changes trading (New Order, Buy, Sell, Close, Modify, One Click
+    Trading, Algo Trading, Depth of Market, Options, Open an Account, Login, Attach...) - read from UI Automation;
+  - any order/position/options/account dialog, and untitled dialogs (when in doubt, no);
+  - the Toolbox panel (positions and orders: one click there can close a trade);
+  - the Standard toolbar (it holds New Order and Algo Trading; use the menus, Timeframes and Line Studies);
+  - the top-left corner of every chart (where the One Click Trading BUY/SELL panel sits);
+  - double-clicks in Market Watch (they open a new order) and double-clicks/drags in the Navigator (that
+    attaches Expert Advisors, which trade on their own);
+  - dragging on a chart while the account has open positions (dragging their SL/TP lines changes the trade);
+  - keys: F9 (new order), Alt+B (depth of market), Alt+T (one-click panel), Ctrl+E (algo trading), Ctrl+O.
+Placing orders stays with the trade_execute tool, which is off unless the user switches it on.
+"""
+from __future__ import annotations
+
+import ctypes
+import re
+import time
+from ctypes import wintypes
+
+user32 = ctypes.windll.user32
+TRADING_EXES = {"terminal64.exe": "MetaTrader 5", "terminal.exe": "MetaTrader 4", "ctrader.exe": "cTrader"}
+DENY_NAME = re.compile(r"\b(new order|buy|sell|close( by| all| position)?|modify|one[- ]?click|algo ?trading|"
+                       r"auto ?trading|depth of market|options|open an account|login|log in|password|deposit|"
+                       r"withdraw|attach|expert|signal|subscribe|payment|trade|trading|order|position|stop loss|"
+                       r"take profit|bulk|reverse)\b", re.I)
+DENY_DIALOG = re.compile(r"order|position|one[- ]?click|trade|trading|options|account|login|password|deposit|"
+                         r"withdraw|depth of market|signal|market|payment|expert|algo|close|modify|confirm", re.I)
+DENY_KEYS = {"f9", "alt+b", "alt+t", "ctrl+e", "ctrl+o", "shift+f9"}
+_pos_cache = {"t": 0.0, "n": 0}
+
+
+def _class(h) -> str:
+    b = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(h, b, 256)
+    return b.value
+
+
+def _title(h) -> str:
+    n = user32.GetWindowTextLengthW(h)
+    b = ctypes.create_unicode_buffer(n + 1)
+    user32.GetWindowTextW(h, b, n + 1)
+    return b.value
+
+
+def _rect(h):
+    r = wintypes.RECT()
+    user32.GetWindowRect(h, ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
+def _process(h) -> str:
+    import psutil
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+    try:
+        return psutil.Process(pid.value).name().lower()
+    except Exception:
+        return ""
+
+
+def _chain(h) -> list[int]:
+    out = []
+    while h and len(out) < 20:
+        out.append(h)
+        h = user32.GetParent(h)
+    return out
+
+
+def _uia_name(x: int, y: int) -> str:
+    from . import desktop
+
+    @desktop.on_uia_thread
+    def probe():
+        with desktop.uia() as auto:
+            c = auto.ControlFromPoint(x, y)
+            names = []
+            for _ in range(3):           # the control and a couple of parents (a menu item inside a menu)
+                if c is None:
+                    break
+                try:
+                    if c.Name:
+                        names.append(c.Name)
+                    c = c.GetParentControl()
+                except Exception:
+                    break
+            return " | ".join(names[:2])
+    try:
+        return probe() or ""
+    except Exception:
+        return ""
+
+
+def _open_positions() -> int:
+    if time.time() - _pos_cache["t"] < 60:
+        return _pos_cache["n"]
+    n = 0
+    try:
+        import MetaTrader5 as mt5
+        if mt5.terminal_info() is None:
+            mt5.initialize(timeout=15000)       # attaches to the terminal that's already running
+        n = int(mt5.positions_total() or 0)
+    except Exception:
+        n = 0
+    _pos_cache.update(t=time.time(), n=n)
+    return n
+
+
+def check_point(action: str, x: int, y: int) -> str | None:
+    """None = fine; otherwise why it's refused (said to the model, which tells the user if it matters)."""
+    h = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+    if not h:
+        return None
+    top = user32.GetAncestor(h, 2) or h
+    app = TRADING_EXES.get(_process(top))
+    if not app:
+        return None
+    refuse = f"Refused in {app} (real money): "
+    name = _uia_name(x, y)
+    if name and DENY_NAME.search(name):
+        return refuse + (f"that's '{name}', which places, closes or changes trades or trading settings. I only "
+                         "analyse; orders go through trade_execute, which only the user can switch on.")
+    top_cls, top_title = _class(top), _title(top)
+    if top_cls == "#32768":                    # an open menu: its item names were checked above
+        return None
+    if not top_cls.startswith("MetaQuotes::MetaTrader") and app.startswith("MetaTrader"):
+        if not top_title or DENY_DIALOG.search(top_title):
+            return refuse + (f"the '{top_title or 'untitled'}' window deals with orders, accounts or trading "
+                             "settings. Close it with key esc.")
+        return None
+    chain = _chain(h)
+    titles = [_title(c) for c in chain]
+    classes = [_class(c) for c in chain]
+    if any(t.startswith("Toolbox") for t in titles):
+        return refuse + "the Toolbox (positions and orders) is off limits: one click there can close a trade."
+    if "Standard" in titles:
+        return refuse + ("the Standard toolbar holds New Order and Algo Trading. Use the menus (View, Insert, "
+                         "Charts), the Timeframes and Line Studies toolbars, or keys instead.")
+    if action in ("double_click", "drag") and any(t.startswith("Navigator") for t in titles):
+        return refuse + "double-clicking or dragging in the Navigator attaches Expert Advisors (they trade by themselves)."
+    if action == "double_click" and any(t.startswith("Market Watch") for t in titles):
+        return refuse + ("a double-click in Market Watch opens a new order. Right-click the symbol and choose "
+                         "'Chart Window' to open its chart.")
+    if "AfxFrameOrView140su" in classes or any(re.match(r"^[A-Z0-9._#]+,(M|H|D|W|MN)\d*$", t) for t in titles):
+        view = chain[classes.index("AfxFrameOrView140su")] if "AfxFrameOrView140su" in classes else chain[0]
+        left, top_y, _, _ = _rect(view)
+        if action not in ("scroll", "hover") and x - left < 300 and y - top_y < 100:
+            return refuse + ("that's the chart's top-left corner, where the One Click Trading BUY/SELL panel sits. "
+                             "Click or draw further into the chart.")
+        if action == "drag" and _open_positions() > 0:
+            return refuse + ("the account has open positions: dragging on the chart could move their stop-loss / "
+                             "take-profit lines. Draw only when no trades are open.")
+    return None
+
+
+def check_keys(keys: str = "", text: str = "") -> str | None:
+    fg = user32.GetForegroundWindow()
+    top = user32.GetAncestor(fg, 2) or fg
+    app = TRADING_EXES.get(_process(top))
+    if not app:
+        return None
+    combo = "+".join(p.strip().lower() for p in keys.replace(" ", "").split("+") if p.strip())
+    if combo in DENY_KEYS:
+        return (f"Refused in {app} (real money): {combo} opens trading (new order / depth of market / one-click "
+                "panel / algo trading / options).")
+    title = _title(top)
+    if not _class(top).startswith("MetaQuotes::MetaTrader") and app.startswith("MetaTrader") and combo != "esc":
+        if not title or DENY_DIALOG.search(title):
+            return (f"Refused in {app}: the '{title or 'untitled'}' window deals with orders, accounts or trading "
+                    "settings - only key esc (to close it) is allowed there.")
+    return None

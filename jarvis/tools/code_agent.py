@@ -1,0 +1,220 @@
+"""`code_agent`: Junior's coding engine - OpenCode (open source, MIT) run headless inside a project.
+
+Junior stays in charge: it plans with the user (code_proposal), hands a well-specified job to the agent, watches
+every step live in its own Code tab (the files the agent writes, every command it runs and its output), and
+then checks the result itself with code_check before calling anything done. The agent is just a stronger pair
+of hands for writing and fixing code: it reads the whole project, edits many files, runs tests and iterates.
+
+Models: OpenCode's own free models (no key; their allowance is separate from Junior's brains, so Junior's
+quotas last longer), then Junior's Gemini / Groq / OpenRouter keys if those are busy. The keys go only into the
+agent's process environment - never into logs, prompts or the Code tab.
+
+Safety: the agent may edit files and run commands only inside the project folder (external_directory: deny);
+pushing, deleting folders recursively, formatting disks, shutting down, and touching Junior's own settings are
+denied outright.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+from . import gate, tool
+
+DEFAULT_MODELS = ["opencode/deepseek-v4.1-flash-free", "opencode/glm-5.3-flash-free", "opencode/big-pickle",
+                  "opencode/nemotron-3.5-super-vl-free", "google/gemini-3.8-flash", "groq/openai/gpt-oss-120b"]
+DENY = ["git push*", "git reset --hard*", "rm -rf*", "rm -r *", "rmdir /s*", "rd /s*", "del /s*", "del /q /s*",
+        "Remove-Item*-Recurse*", "format *", "shutdown*", "Restart-Computer*", "Stop-Computer*", "reg delete*",
+        "*config.yaml*", "*AI BOT*", "*\\.junior\\*", "curl*| *sh*", "iwr*|*iex*"]
+
+
+def opencode_exe() -> str | None:
+    found = shutil.which("opencode")
+    if found:
+        return found
+    for p in (Path(os.environ.get("APPDATA", "")) / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe",
+              Path(os.environ.get("APPDATA", "")) / "npm" / "opencode.cmd"):
+        if p.exists():
+            return str(p)
+    return None
+
+
+def _config() -> str:
+    bash = {"*": "allow"}
+    bash.update({p: "deny" for p in DENY})
+    return json.dumps({"permission": {"edit": "allow", "bash": bash, "webfetch": "allow",
+                                      "external_directory": "deny"}, "autoupdate": False, "share": "disabled"})
+
+
+def _env() -> dict:
+    env = dict(os.environ)
+    env["OPENCODE_CONFIG_CONTENT"] = _config()
+    if os.getenv("GEMINI_API_KEY"):
+        env["GOOGLE_GENERATIVE_AI_API_KEY"] = os.environ["GEMINI_API_KEY"]
+    return env
+
+
+def _emit(ctx, proj: Path, title: str, out: str, ok: bool = True):
+    hud = ctx.extra.get("hud")
+    if hud is None:
+        return
+    try:
+        hud.emit(type="code", title=("OpenCode: " + title)[:200], out=out[-4000:], project=proj.name,
+                 files=hud.project_files(proj.name) if hasattr(hud, "project_files") else [], ok=ok)
+    except Exception:
+        pass
+
+
+def _changed(proj: Path) -> str:
+    try:
+        r = subprocess.run(["git", "status", "--porcelain"], cwd=proj, capture_output=True, text=True, timeout=20,
+                           creationflags=0x08000000)
+        lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
+        return "\n".join(lines[:40]) if lines else "(no changes git can see)"
+    except Exception:
+        return "(git status unavailable)"
+
+
+def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, timeout: float) -> dict:
+    from ..core import runtime
+    cmd = [exe, "run", "--format", "json", "--model", model, "--dir", str(proj)]
+    if cont:
+        cmd.append("--continue")
+    cmd.append(task)
+    p = subprocess.Popen(cmd, cwd=proj, env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                         encoding="utf-8", errors="replace", creationflags=0x08000000)
+    res = {"model": model, "text": [], "tools": [], "errors": [], "tests": "", "tokens": 0}
+    start = time.time()
+    try:
+        for line in p.stdout:
+            try:
+                runtime.check()
+            except BaseException:
+                _kill(p)
+                raise
+            if time.time() - start > timeout:
+                _kill(p)
+                res["errors"].append(f"stopped after {int(timeout)} s")
+                break
+            line = line.strip()
+            if not line.startswith("{"):
+                if "error" in line.lower():
+                    res["errors"].append(line[:300])
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            part = ev.get("part") or {}
+            kind = ev.get("type")
+            if kind == "tool_use":
+                st = part.get("state") or {}
+                name, inp = part.get("tool", "?"), st.get("input") or {}
+                out = str(st.get("output") or st.get("error") or "")
+                what = inp.get("command") or inp.get("filePath") or inp.get("path") or inp.get("pattern") or ""
+                res["tools"].append(f"{name} {str(what)[:120]}")
+                if name == "bash" and any(w in str(what).lower() for w in ("test", "pytest", "unittest", "npm run")):
+                    res["tests"] = out[-1500:]
+                _emit(ctx, proj, f"{name} {str(what)[:150]}", out or json.dumps(inp)[:1500],
+                      ok=st.get("status") != "error")
+            elif kind == "text" and part.get("text"):
+                res["text"].append(part["text"])
+                _emit(ctx, proj, "says", part["text"])
+            elif kind == "step_finish":
+                res["tokens"] += int((part.get("tokens") or {}).get("total") or 0)
+            elif kind == "error" or ev.get("error"):
+                res["errors"].append(json.dumps(ev.get("error") or ev)[:400])
+        p.wait(timeout=30)
+    finally:
+        if p.poll() is None:
+            _kill(p)
+    res["code"] = p.returncode
+    return res
+
+
+def _kill(p):
+    try:
+        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, timeout=15,
+                       creationflags=0x08000000)
+    except Exception:
+        p.kill()
+
+
+@gate("code_agent")
+def _plan_first(args, ctx) -> str | None:
+    """A new build still needs the plan shown first (structure, dependencies, commands)."""
+    from .coding import SKIP_DIRS, _approved, _project
+    proj = _project(str(args.get("project") or ""))
+    if not proj.exists():
+        return None
+    sources = [f for f in proj.rglob("*") if f.is_file() and f.suffix in (".py", ".js", ".ts", ".tsx", ".jsx", ".html")
+               and not any(part in SKIP_DIRS for part in f.relative_to(proj).parts)]
+    if len(sources) < 3 and not _approved(ctx, proj):
+        return ("Not run: this is a new build. First show the user the plan with code_proposal (structure, "
+                "dependencies, install commands) and get the go-ahead, then hand the job to code_agent.")
+    return None
+
+
+@tool("code_agent",
+      "Your coding engine: hand a coding job to OpenCode, a full coding agent that works INSIDE the project - it "
+      "reads the whole codebase, writes and edits many files, runs commands and tests, and fixes until they pass. "
+      "Use it to build features, fix bugs, refactor, write tests, explain a codebase. Progress shows live in your "
+      "Code tab. `project` = name in Documents\\Code (create it first with code_project); `task` = complete, "
+      "specific instructions (what to build, files, behaviour, edge cases, 'write tests and make them pass'); "
+      "`continue` = carry on its previous session in this project (follow-up fixes). Afterwards ALWAYS run "
+      "code_check yourself and read the key files before telling the user it works.",
+      {"project": {"type": "string"}, "task": {"type": "string"}, "model": {"type": "string"},
+       "continue": {"type": "boolean"}},
+      ["project", "task"], group="coding")
+def code_agent(ctx, project: str, task: str, model: str = "", **kw):
+    from .coding import _project
+    exe = opencode_exe()
+    if not exe:
+        return ("Error: the coding agent (OpenCode) isn't installed. Install it with: npm install -g opencode-ai "
+                "(ask the user first).")
+    proj = _project(project)
+    if not proj.exists():
+        return f"Error: {proj} doesn't exist. Create it first with code_project create."
+    ctx.extra["last_project"] = proj.name
+    cfg = (ctx.cfg.get("coding") or {})
+    models = [model] if model else list(cfg.get("agent_models") or DEFAULT_MODELS)
+    timeout = float(cfg.get("agent_timeout", 1200))
+    rules = ("\n\nRules: work only inside this project folder. Use the project's own environment (.venv for Python: "
+             ".venv\\Scripts\\python.exe; npm for Node). Write tests for the logic and run them until they pass. "
+             "Don't push to git or delete folders. When finished, reply with: what you built or changed, the files, "
+             "how to run it, and the exact test result.")
+    tried = []
+    net_waits = 0
+    for m in models:
+        _emit(ctx, proj, f"starting ({m})", task[:1500])
+        while True:
+            res = _run_once(ctx, exe, proj, m, task + rules, bool(kw.get("continue")), timeout)
+            offline = any(w in " ".join(res["errors"]).lower()
+                          for w in ("enotfound", "getaddrinfo", "econnreset", "econnrefused", "network", "etimedout"))
+            if offline and not res["tools"] and net_waits < 3:
+                net_waits += 1           # the internet dropped for a moment: wait and try again, same model
+                _emit(ctx, proj, "no internet - waiting to retry", "\n".join(res["errors"])[-500:], ok=False)
+                time.sleep(15)
+                continue
+            break
+        tried.append(m)
+        worked = bool(res["text"] or res["tools"]) and not (res["errors"] and not res["tools"])
+        if worked:
+            break
+        _emit(ctx, proj, f"{m} didn't work", "\n".join(res["errors"])[-1500:] or "no output", ok=False)
+    else:
+        return ("Error: the coding agent couldn't run with any model (" + ", ".join(tried) + "): " +
+                "; ".join(res["errors"])[:600] + ". Do the job yourself with write_file / ide.")
+    summary = "\n".join(res["text"])[-3000:] or "(it gave no summary)"
+    steps = res["tools"]
+    shown = steps if len(steps) <= 25 else steps[:10] + [f"... {len(steps) - 20} more ..."] + steps[-10:]
+    return (f"Coding agent finished (model {res['model']}, {len(steps)} actions"
+            + (f", {res['tokens']} tokens" if res["tokens"] else "") + ").\n"
+            f"Its report:\n{summary}\n\nWhat it did:\n- " + "\n- ".join(shown or ["(nothing)"]) +
+            (f"\n\nLast test run it saw:\n{res['tests']}" if res["tests"] else "") +
+            f"\n\nFiles changed (git):\n{_changed(proj)}" +
+            ("\n\nProblems:\n" + "\n".join(res["errors"])[:800] if res["errors"] else "") +
+            "\n\nNEXT: run code_check on this project and look at the key files yourself before saying it works.")

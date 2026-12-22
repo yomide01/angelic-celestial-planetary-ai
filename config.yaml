@@ -58,10 +58,13 @@ brains:
     provider: openrouter
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
-    # OpenRouter's free tier: about 50 requests a day in total (shared by all its free models), 20 a minute.
+    # OpenRouter's free tier: 50 requests a day for the WHOLE account (every free model, the helper and the Fish
+    # voice share them), 20 a minute. Adding 10 USD of credit once raises that to 1000 a day (free models stay free).
+    # When it says the day's allowance is used, every OpenRouter model rests until OpenRouter's reset time.
     model: nvidia/nemotron-3.5-super-vl:free   # free; reads text, images and video; 1M context
     # when NVIDIA's servers are busy (503), these strong free models answer instead; openrouter/free picks any
     fallback_models: [z-ai/glm-5.3:free, nvidia/nemotron-3-ultra-550b-a55b:free, openrouter/free]
+    scarce: true                # too few requests to spend on "asking a second model as well"
     prefer: ['nemotron-3.5-super-vl', 'nemotron.*super', 'nemotron.*ultra', 'glm', 'qwen3', 'deepseek', 'gpt-oss-120b']
     avoid: []
     vision: auto
@@ -97,6 +100,7 @@ helpers:
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
     model: nvidia/nemotron-3.5-lightning:free  # 1M context, calls tools (2.9 s in tests)
+    scarce: true
     fallback_models: [{model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', vision: true}]
     vision: false
     timeout: 30
@@ -159,7 +163,8 @@ hud:
   # Reminders / alarms / timers live in data/schedule.db (they survive restarts). An alarm or timer rings until you
   # say or type "stop" / press Esc (that silences only the alarm, never a task that's running), or until this many
   # seconds pass. "Snooze" (optionally "for 5 minutes") within 5 minutes pushes it back.
-  alarm_ring_seconds: 60
+  alarm_ring_seconds: 180
+  alarm_sound: C:\Windows\Media\Alarm02.wav   # any .wav; it loops until you say stop / press Esc
   # Mid-task by voice or typing: "stop"/"cancel" ends the task and says what was finished, what was cut off midway
   # and what never started; "wait"/"hold on" pauses it (until "go on"); anything else is a correction.
   center_when_free: true        # the face rests in the middle of the screen when nothing is open...
@@ -173,6 +178,10 @@ hud:
   hide_in_fullscreen: true      # hide the dot during full-screen videos, games and slideshows
   voice: en-GB-RyanNeural       # natural Microsoft voice (needs internet); offline Windows voice otherwise
   voice_rate: "+4%"
+  # Fish Audio S3 Pro (free, through OpenRouter): a more expressive voice. It shares OpenRouter's 50 free requests
+  # a day with the OpenRouter brains, so Junior uses it for at most `fish_daily` replies a day and only while
+  # OpenRouter has requests left; otherwise (or if it fails) the Microsoft voice above speaks. 0 = off.
+  fish_voice: {model: 'fish-audio/s3-pro:free', voice: default, fish_daily: 12}   # voice: a Fish voice id, or default
   speak_typed_replies: false    # typed questions get typed answers only
   greet_on_start: true          # say hello when Windows starts
   greet_on_unlock: true         # say "Welcome back" after you unlock

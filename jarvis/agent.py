@@ -36,13 +36,27 @@ GROUP_GUIDES = {
         "and mouse_keyboard + look_at_screen only for apps with no readable controls (games, canvases). Saving a "
         "file: use the app's Save As dialog (File name box, then the Save button), then confirm the file exists "
         "with list_folder."),
+    "computer": (
+        "Using the screen like a person (`computer`): name the app in `window` on your first call and stay in it. If the "
+        "result says the user is using the computer, stop and tell them what's left - never fight them for the screen. "
+        "Use action menu for anything in a menu. You SEE the screenshot yourself. Loop: screenshot -> pick "
+        "the target (a numbered control [n] if there is one, else x,y read from the grid labels; zoom first if "
+        "it's small) -> act -> look at the new screenshot that comes back and check it worked -> next. Open apps "
+        "with open_app, then work in their window. Click into a field before typing. Keys for menus and "
+        "shortcuts. drag for sliders, moving things, selecting, drawing. If something didn't change, look "
+        "again (zoom) and try another way rather than repeating the same click. Finish with action done. Never "
+        "type passwords or one-time codes (the tool refuses password boxes): ask the user to do that bit."),
     "coding": (
         "Coding: you have a proper workspace. New projects go in Documents\\Code\\<name> (code_project "
         "create: python gets its own venv, node gets npm init, both get git). Work like a professional: "
         "(1) before building anything significant, show the plan with code_proposal - the files/folders you'll "
         "create, the dependencies and the exact install commands - and wait for the go-ahead; "
-        "(2) write complete files with write_file (or small edits with `ide` edit, which VS Code saves); "
-        "(3) add tests for the logic (test_*.py, or an npm test script); "
+        "(2) build it with code_agent - your coding engine (OpenCode): give it the complete spec from the "
+        "approved plan (files, behaviour, edge cases, tests to write and pass); it writes the code, runs the "
+        "tests and fixes them, and its work shows live in your Code tab. Use `continue` for follow-up fixes. "
+        "For a one-line change, write_file / `ide` edit is quicker. If code_agent fails, write the files "
+        "yourself with write_file; "
+        "(3) make sure there are tests for the logic (test_*.py, or an npm test script); "
         "(4) run code_check: it compiles everything, runs the tests and reads VS Code's Problems list; fix what "
         "fails and run it again until PASS. You're not done until code_check passes, and you only report what it "
         "showed (never 'tests passed' without a PASS). Run programs with code_run. Install what you need with "
@@ -56,9 +70,18 @@ GROUP_GUIDES = {
         "setup does the top-down analysis, picks the strategy for the market type and draws entry/stop/targets on "
         "their chart (use it for analyse / signal / setup / draw requests, with the timeframe they're on or "
         "asked for), chart_picture lets you see the chart. Gold = XAUUSD. Only use TradingView in your browser if "
-        "they ask for TradingView. Never click or type inside the MT5 window (it's real money; mouse_keyboard "
-        "refuses it): if `market` says the chart helper isn't attached, tell the user that one-time step and "
-        "stop. When you report a setup, give the plan, the reason it fits this market, "
+        "they ask for TradingView. You can also work the terminal BY HAND like a trader, with the `computer` tool "
+        "(use_tools computer): open_app 'Headway MT5' if it isn't open, screenshot, switch the chart (type the "
+        "symbol, e.g. XAUUSD, then enter, while the chart is in front; or right-click it in Market Watch > Chart "
+        "Window), change the timeframe with action menu, path 'Charts > Timeframes > H4' (window 'Headway') - the window title then ends "
+        "with [SYMBOL,TIMEFRAME], which confirms it; press esc if you armed a drawing tool by mistake; scroll / "
+        "zoom the chart, zoom in on the screenshot to read candles and prices exactly, and draw with the Line "
+        "Studies toolbar (choose the trend line / horizontal line / Fibonacci tool, then drag on the chart from "
+        "point to point). For multi-timeframe analysis go D1 -> H4 -> H1 -> entry timeframe, a screenshot of "
+        "each. Always confirm with a screenshot that the chart shows what you meant. Combine what you see with "
+        "`market` analyse (exact prices and levels from the data). The computer tool refuses anything that could "
+        "trade (order buttons and dialogs, the Toolbox, One Click Trading, F9...): don't try to get round it. "
+        "When you report a setup, give the plan, the reason it fits this market, "
         "the grade and the invalidation, in plain words. Read the higher timeframe first, then the entry timeframe; "
         "pick the strategy that fits the conditions (trend-following pullbacks in trends, range fades at clear "
         "levels, breakout-retest after compression; stand aside in chop or before high-impact news). Every trade "
@@ -73,6 +96,9 @@ GROUP_GUIDES = {
         "Google Workspace: use the `google` tool for Gmail, Calendar, Drive, Docs and Sheets. If it says it isn't "
         "connected, tell the user to say \"connect Google\" (action connect) and approve it in the browser."),
     "productivity": (
+        "Scheduled tasks (cron jobs: 'every weekday at 8am check the gold market', 'every hour check my "
+        "battery and email'): `reminder` add with kind task, text = the full request to carry out, when = the first "
+        "time, repeat = how often; at that time I do it as if just asked. "
         "Reminders, alarms and timers: `reminder` add with the user's own wording for when ('in 20 minutes', "
         "'7am', 'tomorrow 6pm'); if the time is unclear (a bare number, 'later'), ask. Alarms ring until the user "
         "says stop; 'snooze' = reminder snooze. Confirm back the exact time the tool reports. Battery warnings: "
@@ -210,8 +236,8 @@ class Agent:
                 "What's on the screen (always up to date):\n" + seen_now + "\n"
                 "Follow-ups without an app name are about the app the user is in or the one you just opened for "
                 "them (\"change it to 30 minutes\" right after opening the MT5 terminal = that terminal's chart). "
-                "Work in THAT app: use its own tools (market mt5_chart for MetaTrader), or look_at_screen + "
-                "mouse_keyboard. Don't switch to your browser or a website unless they ask for it.")
+                "Work in THAT app: use its own tools (market mt5_chart for MetaTrader), or the `computer` tool "
+                "(see and act like a person). Don't switch to your browser or a website unless they ask for it.")
         eyes_live = getattr(self.ctx.extra.get("eyes_live"), "status", None)
         if eyes_live:
             parts.append("Camera (live): " + eyes_live())
@@ -243,7 +269,7 @@ class Agent:
             user = {"role": "user", "content": user_text + "\n\n" + self._handover(steps)}
         small = brain.max_prompt_tokens < 12000
         hist = [{"role": h["role"], "content": truncate(h["content"], 700 if small else 3000)} for h in history]
-        budget = brain.max_prompt_tokens - tool_tokens
+        budget = brain.prompt_budget - tool_tokens     # shrinks if this model's real token count runs higher
 
         def total():
             return est_tokens([system, *hist, user, *step_msgs])
@@ -259,6 +285,16 @@ class Agent:
                     m["content"] = truncate(m["content"], limit)
                 if total() <= budget:
                     break
+        shot = steps[-1].get("image") if steps else None
+        if shot and brain.vision:
+            # Junior's eyes: the latest screenshot goes to the model that decides (only the latest one: older
+            # pictures are already described by what happened next)
+            import base64
+            step_msgs.append({"role": "user", "content": [
+                {"type": "text", "text": "[The screen right now, after your last action (grid labels = real screen "
+                                         "pixels). Look at it carefully before deciding the next step.]"},
+                {"type": "image_url",
+                 "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(shot).decode()}}]})
         return [system, *hist, user, *step_msgs]
 
     @staticmethod
@@ -380,11 +416,28 @@ class Agent:
             schemas = toolreg.schemas(self.groups)
             tool_tokens = est_tokens(schemas)
             user_text = current_text()
+            see = bool(steps and steps[-1].get("image"))
             try:
                 brain, resp = self.router.complete(
                     lambda b: self.build_messages(b, history, user_text, steps, tool_tokens), tools=schemas,
-                    cancel=self.cancel, stick=bool(steps), role=role)   # later steps stay on the same brain
+                    cancel=self.cancel, stick=bool(steps), role=role,   # later steps stay on the same brain
+                    need_vision=see)
             except AllBrainsBusy as e:
+                if see and not self.cancel.is_set():
+                    # no model that can see is free: a helper describes the screen in words, and we carry on
+                    shot = steps[-1].pop("image")
+                    try:
+                        from .tools.helpers import helper_vision
+                        words = helper_vision(self.ctx, "Describe this Windows screenshot precisely for someone "
+                                                        "operating the computer blind: every window, button, field, "
+                                                        "text and chart detail, with x,y positions from the grid "
+                                                        "labels (real screen pixels).", shot)
+                    except Exception as e2:
+                        words = f"(couldn't see the screen: {e2})"
+                    res = steps[-1]["results"]
+                    if res:
+                        res[-1]["content"] = str(res[-1]["content"]) + "\n[What the screen shows now]\n" + words
+                    continue
                 return self._finish(str(e), "cancelled" if self.cancel.is_set() else "failed")
             self.last_brain = brain
             choice = resp.choices[0]
@@ -402,6 +455,9 @@ class Agent:
                         break
                     if isinstance(args, dict):
                         out = toolreg.run_tool(name, args, self.ctx)
+                        if isinstance(out, str) and len(out) > 7000:
+                            from .tools.helpers import digest
+                            out = digest(self.ctx, original, name, args, out)
                         done = self.ctx.extra.get("on_tool_done")
                         if done:
                             try:
@@ -416,7 +472,8 @@ class Agent:
                         break
                 if self.cancel.is_set():   # stopped mid-way: don't run the rest of this step's calls
                     return self._stopped()
-                steps.append({"brain": brain.key, "assistant": assistant, "results": results, "calls": log})
+                steps.append({"brain": brain.key, "assistant": assistant, "results": results, "calls": log,
+                              "image": self.ctx.extra.pop("attach_image", None)})
                 continue
             text = (msg.content or "").strip()
             if not steps and rounds == 0 and not nudged and BROWSER_ASK.search(original):

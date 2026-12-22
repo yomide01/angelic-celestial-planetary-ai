@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 
 CREATE_NO_WINDOW = 0x08000000
@@ -71,6 +72,8 @@ def truncate(text: str, limit: int) -> str:
 def est_tokens(obj) -> int:
     """Rough token estimate (about 3.5 characters per token)."""
     s = obj if isinstance(obj, str) else json.dumps(obj, ensure_ascii=False, default=str)
+    if "data:image/" in s:     # a picture costs about 1,100 tokens, not its base64 length
+        s = re.sub(r"data:image/[^\"']+", "x" * 3800, s)
     return int(len(s) / 3.5) + 1
 
 

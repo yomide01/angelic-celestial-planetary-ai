@@ -73,6 +73,13 @@ GROUPS = {
                 r"monitor|screen|save (it|the|as)|dropdown|tab\b|install(er)?|wizard|setup|preferences|options)"),
     "control": ("mouse & keyboard control of any app, Windows/app updates",
                 r"\b(click|mouse|keyboard|type into|scroll|press|drag|update|upgrade)\b"),
+    "computer": ("use the screen like a person: see it, your own pointer, click, drag, hover, type, in ANY app "
+                 "(desktop apps, the MT5 terminal by hand, canvases, games)",
+                 r"\b(screen|click|double.?click|right.?click|drag|hover|scroll|mouse|cursor|pointer|type (in|into|it)|"
+                 r"take over|use my (computer|laptop|pc)|control (my|the) (computer|laptop|pc)|desktop|window|"
+                 r"app\b|apps\b|application|open (the |my )?\w+ and|notepad|paint|excel|word\b|powerpoint|"
+                 r"explorer|settings|mt5|metatrader|terminal|chart|draw|trend ?line|timeframe|navigate|look at|"
+                 r"what('?s| is) on)"),
     "coding": ("coding workspace: projects, VS Code, terminals, installing tools and packages",
                r"\b(code|coding|script|program|python|javascript|typescript|node|vs ?code|project|app\b|website|"
                r"debug|compile|install|pip|npm|winget|git|repo|terminal|dependenc|library|package)"),
@@ -84,8 +91,11 @@ GROUPS = {
     "google": ("Google Workspace: Gmail, Calendar, Drive, Docs, Sheets",
                r"\b(gmail|e-?mail|inbox|mail|calendar|meeting|event|schedule|drive|google|docs?\b|sheets?|"
                r"spreadsheet|slides|workspace)"),
-    "productivity": ("reminders, alarms, timers, battery alerts, running programs (processes), Command Prompt",
-                     r"\b(remind|reminder|alarm|timer|wake me|countdown|snooze|in \d+ ?(s|sec|secs|seconds|m|min|mins|"
+    "productivity": ("reminders, alarms, timers, scheduled tasks (cron jobs), battery alerts, running programs "
+                     "(processes), Command Prompt",
+                     r"\b(schedul|cron|every (morning|evening|night|day|week|hour|monday|tuesday|wednesday|thursday|"
+                     r"friday|saturday|sunday|\d+)|each (morning|day|week)|recurring|"
+                     r"remind|reminder|alarm|timer|wake me|countdown|snooze|in \d+ ?(s|sec|secs|seconds|m|min|mins|"
                      r"minutes?|h|hrs?|hours?)\b|battery|charg|plugged|process|task manager|running|cpu|ram\b|"
                      r"memory usage|slow|freez|hang|not responding|end task|kill|cmd\b|command prompt|batch file|"
                      r"\.bat\b|every (day|morning|evening|hour|week|\d+ ?min)|o'?clock|\d ?(am|pm)\b)"),
@@ -128,7 +138,7 @@ def use_tools(ctx, set: str):
 TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "delegate": 180, "web_agent": 180, "browser": 150,
             "find_files": 150, "market": 120, "analyse_market": 180, "google": 90, "calendar": 90,
             "look_at_screen": 90, "screen_marks": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120,
-            "ask_user": 660}
+            "ask_user": 660, "code_agent": 1500, "computer": 90}
 
 
 def _timeout(name: str, args: dict) -> float:
@@ -225,7 +235,7 @@ def load_builtin_tools():
     import logging
     from .. import tasks  # noqa: F401  (the long-job notebook)
     for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "helpers", "pc_settings", "desktop",
-                "productivity"):  # optional: a missing package mustn't stop Junior
+                "productivity", "computer", "code_agent"):  # optional: a missing package mustn't stop Junior
         try:
             importlib.import_module(f"{__name__}.{mod}")
         except Exception as e:

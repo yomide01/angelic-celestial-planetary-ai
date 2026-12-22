@@ -235,6 +235,13 @@ def code_unchecked(actions: list[dict]) -> list[str]:
             args = json.loads(a.get("args") or "{}")
         except ValueError:
             continue
+        if a["tool"] == "code_agent" and a["status"] == "ok":
+            # the coding agent changed the project: Junior still checks it independently before "done"
+            proj = os.path.normcase(os.path.abspath(os.path.join(str(CODE), str(args.get("project") or ""))))
+            if proj.startswith(root + os.sep):
+                name = proj[len(root) + 1:].split(os.sep)[0]
+                dirty[name.lower()] = name
+            continue
         if a["tool"] in ("write_file", "ide") and a["status"] == "ok":
             path = str(args.get("path") or args.get("file") or "")
             if a["tool"] == "ide" and args.get("action") != "edit":

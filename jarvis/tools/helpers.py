@@ -56,6 +56,42 @@ def _fit(messages: list, limit_tokens: int) -> list:
     return messages
 
 
+DIGEST_TOOLS = {"read_webpage", "read_file", "browser", "web_search", "find_files", "list_folder", "google",
+                 "run_powershell", "run_cmd", "terminal_run"}
+CODE_EXT = (".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".html", ".css", ".java", ".c", ".cpp", ".cs", ".go",
+            ".rs", ".mq5", ".mqh", ".yaml", ".yml", ".toml", ".sql", ".sh", ".ps1")
+
+
+def digest(ctx, request: str, tool_name: str, args: dict, text: str, limit: int = 7000) -> str:
+    """A sub-agent at work, automatically: when a tool brings back a huge result (a long page, file or listing),
+    a helper model - on its own free allowance - pulls out what matters for the user's request, so the main
+    brain reads ~1-2k tokens instead of ~10k+ (fewer 'request too large' and per-minute limit errors, and its
+    daily quota lasts longer). Code files are never condensed: code needs the exact text."""
+    from ..brains import AllBrainsBusy
+    path = str(args.get("path") or "")
+    if (len(text) <= limit or tool_name not in DIGEST_TOOLS or ctx.extra.get("helpers") is None
+            or path.lower().endswith(CODE_EXT) or text.startswith(("Error", "Not run"))):
+        return text
+    msgs = [{"role": "system", "content": "You condense tool output for an assistant. Keep EVERYTHING relevant to "
+                                          "the user's request: exact numbers, prices, dates, names, file paths, "
+                                          "links, error messages, quotes. Drop navigation, ads, boilerplate. "
+                                          "Plain text, no preamble. If nothing is relevant, say so in one line."},
+            {"role": "user", "content": f"User's request: {request[:1500]}\n\nTool: {tool_name} "
+                                        f"{json.dumps(args, default=str)[:300]}\n\nOutput:\n{text[:60000]}"}]
+    try:
+        brain, resp = ctx.extra["helpers"].complete(lambda b: _fit([dict(m) for m in msgs], b.prompt_budget - 1500),
+                                                    max_tokens=1500, role="fast")
+        short = (resp.choices[0].message.content or "").strip()
+    except (AllBrainsBusy, Exception) as e:   # helpers busy / failing: the main brain gets the (cut) original
+        log.info("digest skipped (%s)", e)
+        return text
+    if not short:
+        return text
+    log.info("digest: %s result %d chars -> %d (by %s)", tool_name, len(text), len(short), brain.name)
+    return (f"[This {tool_name} result was {len(text)} characters; a helper condensed it for your request. Ask "
+            f"again for specific parts if you need exact detail.]\n{short}\n\n[Start of the original:]\n{text[:1200]}")
+
+
 @tool("delegate",
       "Hand a minor, self-contained job to a helper (a smaller, fast, still very capable model with its own free "
       "allowance) so your own quota lasts: summarising a long page/file/text, pulling facts or numbers out of "
@@ -80,7 +116,7 @@ def delegate(ctx, job: str, material: str = ""):
     for _ in range(steps):
         try:
             brain, resp = router.complete(
-                lambda b: _fit([dict(m) for m in messages], max(2000, b.max_prompt_tokens - 1500)), tools=tools)
+                lambda b: _fit([dict(m) for m in messages], max(2000, b.prompt_budget - 1500)), tools=tools)
         except AllBrainsBusy:
             return "The helpers are busy right now - do this part yourself."
         msg = resp.choices[0].message

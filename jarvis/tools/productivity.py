@@ -63,12 +63,14 @@ def _fmt(item: dict, now: datetime | None = None) -> str:
 @tool("reminder",
       "Reminders, alarms and timers (they survive restarts; when one is due I show a Windows notification and say "
       "it; an alarm keeps ringing until the user says stop). action add: text (what to remind about), when ('in 20 "
-      "minutes', '6:30pm', 'tomorrow 7am', 'friday 3pm', '2026-12-24 09:00'), kind reminder|alarm|timer, repeat "
-      "none|hourly|daily|weekdays|weekly|'every 30 minutes'. list. cancel (id, or text words). snooze (id, default "
-      "the one that just went off; minutes, default 10).",
+      "minutes', '6:30pm', 'tomorrow 7am', 'friday 3pm', '2026-12-24 09:00'), kind reminder|alarm|timer|task, "
+      "repeat none|hourly|daily|weekdays|weekly|'every 30 minutes'. kind task = a scheduled job (like a cron job): "
+      "when it's due I DO what `text` says, as if the user had just asked (e.g. text 'check the gold market and give "
+      "me a report', when '8am', repeat weekdays) - write text as the full request. list. cancel (id, or text "
+      "words). snooze (id, default the one that just went off; minutes, default 10).",
       {"action": {"type": "string", "enum": ["add", "list", "cancel", "snooze"]},
        "text": {"type": "string"}, "when": {"type": "string"},
-       "kind": {"type": "string", "enum": ["reminder", "alarm", "timer"]},
+       "kind": {"type": "string", "enum": ["reminder", "alarm", "timer", "task"]},
        "repeat": {"type": "string"}, "id": {"type": "integer"}, "minutes": {"type": "number"}},
       ["action"], group="productivity")
 def reminder(ctx, action: str, text: str = "", when: str = "", kind: str = "reminder", repeat: str = "none",

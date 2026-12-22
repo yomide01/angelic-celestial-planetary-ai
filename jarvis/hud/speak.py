@@ -107,6 +107,9 @@ class Speaker:
         self._engine = None
         self.speaking = False
         self.now_saying = ""
+        self.fish = dict(h.get("fish_voice") or {})
+        self.fish_used: dict[str, int] = {}     # day -> replies spoken with Fish
+        self.fish_off_until = 0.0
 
     def stop(self):
         self._stop.set()
@@ -130,6 +133,10 @@ class Speaker:
         self.speaking = True
         self.now_saying = text          # so the ears can tell my own words (echo) from yours
         try:
+            fish = self._fish(text)
+            if fish is not None:
+                self._play(*fish)
+                return
             # Start speaking after the first sentence is ready, while the rest is still being made.
             chunks = _chunks(text)
             ready: list = [None] * len(chunks)
@@ -197,6 +204,40 @@ class Speaker:
         finally:
             self.speaking = False
             self.on_level(0.0)
+
+    def _fish(self, text: str):
+        """Fish Audio S3 Pro through OpenRouter, within its small daily share; None = use the usual voice."""
+        import os
+        day = time.strftime("%Y-%m-%d")
+        cap = int(self.fish.get("fish_daily", 0) or 0)
+        key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
+        if not (cap and key and self.fish.get("model")) or self.fish_used.get(day, 0) >= cap or len(text) > 400:
+            return None       # (long replies: the usual voice starts sooner, sentence by sentence)
+        from ..brains import PROVIDER_REST
+        base = "https://openrouter.ai/api/v1"
+        if time.time() < self.fish_off_until or (PROVIDER_REST.get(base) or (0,))[0] > time.time():
+            return None      # OpenRouter's free requests are used up for now: don't waste one finding out
+        try:
+            import httpx
+            import miniaudio
+            body = {"model": self.fish["model"], "input": text, "response_format": "mp3"}
+            if self.fish.get("voice") and str(self.fish["voice"]).lower() != "default":
+                body["voice"] = self.fish["voice"]      # a Fish voice id; none = the model's own voice
+            r = httpx.post(base + "/audio/speech", timeout=20, headers={"Authorization": f"Bearer {key}"}, json=body)
+            ctype = r.headers.get("content-type", "")
+            if r.status_code != 200 or "json" in ctype or len(r.content) < 500:
+                body = r.text[:200] if "json" in ctype else ""
+                self.fish_off_until = time.time() + (6 * 3600 if r.status_code == 429 else 1800)
+                log.info("Fish voice unavailable (%s %s); using the usual voice", r.status_code, body)
+                return None
+            dec = miniaudio.decode(r.content, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1,
+                                   sample_rate=24000)
+            self.fish_used[day] = self.fish_used.get(day, 0) + 1
+            return np.frombuffer(dec.samples.tobytes(), dtype=np.int16), 24000
+        except Exception as e:
+            self.fish_off_until = time.time() + 1800
+            log.info("Fish voice failed (%s); using the usual voice", e)
+            return None
 
     def _neural(self, text: str, rate: str | None = None, pitch: str = "+0Hz"):
         import edge_tts

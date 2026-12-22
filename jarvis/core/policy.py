@@ -185,6 +185,20 @@ def classify(name: str, args: dict, cfg: dict) -> Decision:
             return Decision("external", ask=f"Upload {a.get('path') or a.get('files')} to this website?")
         return Decision("read" if act in ("read", "look", "snapshot", "tabs", "downloads", "wait", "watch")
                         else "change")
+    if name == "computer":
+        if act in ("screenshot", "zoom", "wait", "done"):
+            return Decision("read")
+        if act == "menu" and BROWSER_EXTERNAL.search(str(a.get("path") or "")):
+            return Decision("external", ask=f"Choose {str(a.get('path'))[:80]}? It may send, buy or submit something.")
+        if a.get("mark") and act in ("click", "double_click"):
+            try:
+                from ..env import computer as pc
+                what = pc.mark(int(a["mark"]))[2]
+            except Exception:
+                what = ""
+            if what and BROWSER_EXTERNAL.search(what):
+                return Decision("external", ask=f"Click {what[:80]}? It may send, buy or submit something.")
+        return Decision("change")
     if name in ("ui_act", "mouse_keyboard"):
         target = f"{a.get('target', '')} {a.get('name', '')}"
         if BROWSER_EXTERNAL.search(target) and act in ("click", "invoke", ""):

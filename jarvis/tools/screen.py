@@ -109,10 +109,9 @@ def mouse_keyboard(ctx, action: str, x: int | None = None, y: int | None = None,
                 "that's reliable and verified. Use mouse_keyboard only if ui_tree shows no usable controls "
                 "(e.g. a game or drawing canvas); it will work after you've tried ui_tree.")
     if trading:
-        return (f"Refused: that would click/type in {trading}, a live-money trading app, where one wrong click "
-                "can open or close a trade. Use the `market` tool instead (mt5_chart to switch symbol/timeframe, "
-                "setup to analyse and draw). If it says the chart helper isn't attached, tell the user the "
-                "one-time step and stop; don't click around the terminal.")
+        return (f"Refused here: mouse_keyboard has no trading guard. To work in {trading} by hand use the "
+                "`computer` tool (it sees the screen and refuses anything that could trade), or the `market` tool "
+                "(mt5_chart, setup).")
     if action == "click":
         pyautogui.click(x, y)
     elif action == "double_click":

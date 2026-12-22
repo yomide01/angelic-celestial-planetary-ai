@@ -18,7 +18,7 @@ from typing import Callable
 from . import when as when_
 
 log = logging.getLogger("jarvis.scheduler")
-KINDS = ("reminder", "alarm", "timer")
+KINDS = ("reminder", "alarm", "timer", "task")   # task = a scheduled job (cron): Junior DOES the text when due
 
 
 class Scheduler:

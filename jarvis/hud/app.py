@@ -947,6 +947,17 @@ class Hud:
         from ..tools.productivity import windows_notification
         label = {"alarm": "Alarm", "timer": "Timer done", "reminder": "Reminder"}.get(item["kind"], "Reminder")
         late = (f" (due at {datetime.fromtimestamp(item['due']):%H:%M} while I was off)" if missed else "")
+        if item["kind"] == "task":
+            # a scheduled job (cron): do it now, as if you had just asked (it waits for any task that's running)
+            rep = f", repeats {item['repeat']}" if item.get("repeat", "none") != "none" else ""
+            log.info("scheduled task %s due: %s", item["id"], item["text"][:80])
+            self.emit(type="reply", text=f"🗓 Scheduled task #{item['id']}{rep}: {item['text']}{late}")
+            threading.Thread(target=windows_notification, args=("AAT Junior - Scheduled task", item["text"] + late),
+                             daemon=True).start()
+            self.jobs.put({"kind": "ask", "voice": not self.locked,
+                           "text": f"{item['text']}\n\n[This is scheduled task #{item['id']}{rep} that the user set "
+                                   f"up earlier{late}; it's due now: do it, then report the result briefly.]"})
+            return
         self.memory.add_message("assistant", f"[{label.lower()}] {item['text']}{late}")
         ring = item["kind"] in ("alarm", "timer") and not missed
         self.emit(type="reply", text=f"⏰ {label}: {item['text']}{late}" +
@@ -989,34 +1000,43 @@ class Hud:
         threading.Thread(target=run, daemon=True).start()
 
     def _ring(self, text: str):
-        """An alarm rings (beeps, and says what it's for) until you say / type stop, press Esc, or a minute passes."""
-        import numpy as np
-        import sounddevice as sd
+        """An alarm RINGS - a real, looping Windows alarm sound - and every ~20 s says what it's for, until you
+        say / type stop, press Esc, or `alarm_ring_seconds` (default 3 minutes) pass."""
+        import winsound
         self.alarm_stop.clear()
         self.alarm_ringing, self.alarm_at = True, time.time()
         self.leave_stealth()
-        sr, beeps = 24000, []
-        for f in (988, 0, 988, 0, 1319, 0):
-            n = int(sr * (0.16 if f else 0.09))
-            tt = np.arange(n) / sr
-            beeps.append(np.sin(2 * np.pi * f * tt) * np.minimum(1, np.arange(n) / 120) * 0.35 if f else np.zeros(n))
-        tone = np.concatenate(beeps).astype(np.float32)
-        end, n = time.time() + float(self.hcfg.get("alarm_ring_seconds", 60)), 0
+        sound = Path(str(self.hcfg.get("alarm_sound") or r"C:\Windows\Media\Alarm02.wav"))
+        if not sound.exists():
+            sound = Path(r"C:\Windows\Media\Alarm01.wav")
+        end = time.time() + float(self.hcfg.get("alarm_ring_seconds", 180))
+
+        def ring_on():
+            try:
+                if sound.exists():
+                    winsound.PlaySound(str(sound), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_LOOP)
+                else:
+                    winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+            except RuntimeError as e:
+                log.info("alarm sound failed: %s", e)
+
+        def ring_off():
+            try:
+                winsound.PlaySound(None, winsound.SND_PURGE)
+            except RuntimeError:
+                pass
         try:
             self.listener.barge()      # your voice can still be heard over the alarm
             while not self.alarm_stop.is_set() and time.time() < end:
-                if n % 4 == 0 and not self.speaker.speaking:
-                    self.speaker.say(text)
-                    if self.alarm_stop.is_set():
-                        break
-                sd.play(tone, sr)
-                self.alarm_stop.wait(1.6)
-                n += 1
+                if not self.speaker.speaking:
+                    self.speaker.say(text)       # what it's for (the ring pauses while I say it)
+                if self.alarm_stop.is_set():
+                    break
+                ring_on()
+                self.alarm_stop.wait(max(0.0, min(20.0, end - time.time())))
+                ring_off()
         finally:
-            try:
-                sd.stop()
-            except Exception:
-                pass
+            ring_off()
             self.alarm_ringing = False
             if not self.busy or self._current:
                 self.listener.resume()
@@ -1032,6 +1052,11 @@ class Hud:
     def stop(self):
         if self.silence_alarm():     # Esc / "stop" while an alarm rings: just the alarm, not your task
             return
+        try:
+            from ..env import computer as pc
+            pc.end()                  # the "Junior is using your computer" sign goes away at once
+        except Exception:
+            pass
         from ..core import runtime
         self.speaker.stop()
         if self.agent:
@@ -1058,7 +1083,7 @@ class Hud:
 
     # ── the Code tab: Junior's coding work, live (project files + every command and its output) ──
     CODE_TOOLS = {"code_project", "code_run", "install", "write_file", "edit_file", "read_file", "code_check",
-                  "code_proposal", "ide"}
+                  "code_proposal", "ide", "code_agent"}
 
     def on_tool_done(self, name: str, args: dict, out: str):
         if name not in self.CODE_TOOLS:
@@ -1349,6 +1374,11 @@ class Hud:
     def quit(self):
         log.info("quitting")
         self.speaker.stop()
+        try:
+            from ..env import computer as pc
+            pc.shutdown()             # closes the on-screen overlay process
+        except Exception:
+            pass
         try:
             if self.tray:
                 self.tray.stop()

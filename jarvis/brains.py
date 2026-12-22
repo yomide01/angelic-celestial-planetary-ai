@@ -54,6 +54,13 @@ class Brain:
     extra: dict = field(default_factory=dict)  # extra request fields (e.g. reasoning_effort) from config
     roles: dict = field(default_factory=dict)  # role scores from config, overriding the registry (core.models)
     reserve: bool = False    # a helper model: answers main requests only when every main brain is unavailable
+    scarce: bool = False     # tiny shared allowance (OpenRouter free: 50 a day for the whole account): never
+                             # asked "as well" just because another model is slow
+    token_ratio: float = 1.0  # real prompt tokens / Junior's estimate, learned from replies (so requests fit)
+    tpm_limit: int | None = None   # the provider's tokens-per-minute limit, when it says (Groq: 8000)
+    daily_limit: int | None = None  # requests a day, when known (from the provider's headers or config)
+    daily_left: int | None = None
+    used: int = 0            # answers given since Junior started
 
     @property
     def label(self) -> str:
@@ -63,19 +70,40 @@ class Brain:
     def key(self) -> str:
         return f"{self.name}:{self.model}"
 
+    @property
+    def prompt_budget(self) -> int:
+        """How many tokens (by Junior's estimate) a prompt may have so the REAL count still fits."""
+        return int(self.max_prompt_tokens / max(1.0, self.token_ratio))
+
+    def provider_rest(self, now: float | None = None) -> tuple[float, str] | None:
+        r = PROVIDER_REST.get(self.base_url)
+        return r if r and r[0] > (now or time.time()) else None
+
     def ready(self, now: float | None = None) -> bool:
         now = now or time.time()
-        return self.disabled is None and bool(self.model) and self.cooldown_until <= now
+        return (self.disabled is None and bool(self.model) and self.cooldown_until <= now
+                and self.provider_rest(now) is None)
 
     def state(self) -> str:
         if self.disabled:
             return f"off: {self.disabled}"
         if not self.model:
             return "no model picked yet"
+        pr = self.provider_rest()
         left = self.cooldown_until - time.time()
+        if pr and pr[0] - time.time() > left:
+            return f"resting {fmt_seconds(pr[0] - time.time())} ({pr[1]})"
         if left > 0:
             return f"resting {fmt_seconds(left)} ({self.cooldown_reason})"
+        if self.daily_left is not None and self.daily_limit:
+            return f"ready ({self.daily_left}/{self.daily_limit} left today)"
         return "ready"
+
+
+# A provider whose WHOLE account is out (e.g. OpenRouter's 50 free requests a day are shared by every free model):
+# base_url -> (until, reason). Every brain/helper of that provider rests, instead of each wasting a request to
+# find out.
+PROVIDER_REST: dict[str, tuple[float, str]] = {}
 
 
 def build_brains(cfg: dict) -> list[Brain]:
@@ -98,6 +126,8 @@ def build_brains(cfg: dict) -> list[Brain]:
             vision_auto=str(vision_cfg).lower() == "auto",
             extra=dict(b.get("extra") or {}),
             roles=dict(b.get("roles") or {}),
+            scarce=bool(b.get("scarce", False)),
+            daily_limit=int(b["daily_requests"]) if b.get("daily_requests") else None,
         )
         brain.group = brain.name
         if key:
@@ -145,6 +175,10 @@ class EmptyResponse(Exception):
     """The provider answered 200 but without a usable reply."""
 
 
+class TooLarge(Exception):
+    """Known before sending: the request can't fit this model's per-minute token limit."""
+
+
 def _error_text(exc: Exception) -> str:
     parts = [str(exc)]
     body = getattr(exc, "body", None)
@@ -172,16 +206,35 @@ def _retry_after(exc: Exception, text: str) -> float | None:
     m = re.search(r"retry in (\d+(?:\.\d+)?)\s*s", text, re.I)
     if m:
         return float(m.group(1))
+    m = re.search(r"X-RateLimit-Reset['\"]?\s*[:=]\s*['\"]?(\d{12,14})", text, re.I)   # OpenRouter: epoch ms
+    if m:
+        return max(60.0, int(m.group(1)) / 1000 - time.time())
     return None
+
+
+def _duration(v: str | None) -> float | None:
+    """Groq-style durations in headers: '18h14m24s', '577ms', '7.66s'."""
+    if not v:
+        return None
+    m = re.fullmatch(r"(?:(\d+)h)?(?:(\d+)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?", v.strip())
+    if not m or not any(m.groups()):
+        try:
+            return float(v)
+        except ValueError:
+            return None
+    h, mi, s, ms = (float(g) if g else 0.0 for g in m.groups())
+    return h * 3600 + mi * 60 + s + ms / 1000
 
 
 def classify(exc: Exception) -> tuple[str, float, str]:
     """Return (kind, seconds to rest, detail) for a failed request."""
     if isinstance(exc, EmptyResponse):
         return "empty", 0, str(exc)
+    if isinstance(exc, TooLarge):
+        return "too_large", 0, str(exc)
     text = _error_text(exc)
     low = text.lower()
-    detail = text[:300]
+    detail = text[:700]
     if isinstance(exc, openai.APITimeoutError):
         return "slow", 180, detail  # overloaded provider: let a faster brain answer for a few minutes
     if isinstance(exc, openai.APIConnectionError):
@@ -198,6 +251,8 @@ def classify(exc: Exception) -> tuple[str, float, str]:
     if status == 429 or "resource_exhausted" in low or "rate limit" in low or "rate_limit" in low:
         if re.search(r"limit:\s*0\b", low) or "not available on the free tier" in low:
             return "not_on_free_tier", 0, detail
+        if "free-models-per-day" in low or "openrouter_free_tier_daily" in low:
+            return "account_daily", retry or 6 * 3600, detail   # the whole account, every free model
         if any(w in low for w in ("perday", "per day", "per_day", "daily", "(rpd)", "(tpd)")):
             return "daily_quota", retry or 3600, detail
         return "rate_limit", retry or 60, detail
@@ -219,6 +274,7 @@ def classify(exc: Exception) -> tuple[str, float, str]:
 FRIENDLY = {
     "rate_limit": "rate-limited",
     "daily_quota": "daily free quota used up",
+    "account_daily": "the provider's free requests for today are used up (all its models)",
     "not_on_free_tier": "model not free",
     "model_gone": "model removed",
     "auth": "API key rejected",
@@ -252,7 +308,12 @@ class BrainRouter:
         self.active_at = 0.0
         self.max_wait = 65.0   # one wait for a resting brain (per-minute limits clear within a minute)
         self.max_total_wait = 150.0
-        self.hedge_after = 4.0  # seconds before a slow brain gets company
+        # Seconds before a slow brain gets company. Asking a second model costs a request from ITS free allowance
+        # and one answer is thrown away, so only for a brain that is really stuck (it was 4 s: that doubled
+        # Junior's usage, since a thinking model often takes 5-10 s).
+        self.hedge_after = 15.0
+        self.max_hedges = 1
+        self.band = 0.5         # models within this score of the best share the work (spreads the free quotas)
         self.slow_rest = 45.0   # a brain that lost a race: just that model, briefly
         self.stick_for = 90.0   # the brain that just answered keeps the next steps of the task
         self._load_rests()
@@ -264,6 +325,9 @@ class BrainRouter:
         except Exception:
             return
         now = time.time()
+        for k, s in saved.items():
+            if k.startswith("provider:") and s.get("until", 0) > now:
+                PROVIDER_REST[k[9:]] = (s["until"], s.get("reason", "resting"))
         for b in self.brains:
             s = saved.get(b.name)
             if s and s.get("until", 0) > now and (not b.model or s.get("model") in (None, b.model,
@@ -284,6 +348,9 @@ class BrainRouter:
                                      "reason": b.cooldown_reason}
                 elif b.name in saved and b.cooldown_until <= now:
                     saved.pop(b.name)
+            for url, (until, reason) in PROVIDER_REST.items():
+                if until > now:
+                    saved["provider:" + url] = {"until": until, "reason": reason}
             try:
                 REST_FILE.parent.mkdir(parents=True, exist_ok=True)
                 REST_FILE.write_text(json.dumps(saved, indent=1), encoding="utf-8")
@@ -308,6 +375,8 @@ class BrainRouter:
                 return b
         fallback = None
         ranked = models.rank(self.brains, role)
+        if role and self.band > 0:
+            ranked = self._share(ranked, role, now)
         # reserve (helper) models come after every main brain, whatever their role score
         for b in [x for x in ranked if not x.reserve] + [x for x in ranked if x.reserve]:
             if b.name in skip or not b.ready(now):
@@ -324,14 +393,79 @@ class BrainRouter:
             return b
         return fallback
 
+    def _share(self, ranked: list, role: str, now: float) -> list:
+        """Spread the work: among READY models about as good as the best one (within `band`), the one with
+        the most of its free allowance left goes first, so one model isn't used up while equally good ones
+        sit idle. Models whose allowance isn't known count as half full."""
+        from .core import models
+        ready = [b for b in ranked if b.ready(now) and not b.reserve and models.score(b, role) > 0]
+        if len(ready) < 2:
+            return ranked
+        top = models.score(ready[0], role)
+        band = [b for b in ready if models.score(b, role) >= top - self.band]
+        if len(band) < 2:
+            return ranked
+
+        def left(b):
+            if b.daily_left is not None and b.daily_limit:
+                return b.daily_left / b.daily_limit
+            return 0.5
+        # ties: the one used least since start, then the better model
+        best = max(band, key=lambda b: (round(left(b), 1), -b.used, models.score(b, role)))
+        return [best] + [b for b in ranked if b is not best]
+
+    def _read_limits(self, brain: Brain, headers) -> None:
+        """Providers say how much is left (Groq: requests today and tokens this minute; OpenRouter similar).
+        Rest BEFORE hitting the wall, instead of finding out with a failed request."""
+        try:
+            h = {k.lower(): v for k, v in headers.items()}
+        except Exception:
+            return
+        lim = h.get("x-ratelimit-limit-requests") or h.get("x-ratelimit-limit")
+        left = h.get("x-ratelimit-remaining-requests") or h.get("x-ratelimit-remaining")
+        try:
+            if lim is not None and left is not None:
+                brain.daily_limit, brain.daily_left = int(float(lim)), int(float(left))
+                if brain.daily_left <= 0:
+                    reset = _duration(h.get("x-ratelimit-reset-requests")) or 3600.0
+                    self._rest(brain, reset, FRIENDLY["daily_quota"])
+            tl = h.get("x-ratelimit-limit-tokens")
+            if tl:
+                brain.tpm_limit = int(float(tl))
+                tleft = h.get("x-ratelimit-remaining-tokens")
+                if tleft is not None and int(float(tleft)) < brain.tpm_limit * 0.25:
+                    # this minute's tokens are nearly gone: wait for them instead of a guaranteed 429
+                    self._rest(brain, (_duration(h.get("x-ratelimit-reset-tokens")) or 20.0) + 0.5,
+                               "this minute's tokens used")
+        except (TypeError, ValueError):
+            pass
+
     def _call(self, brain: Brain, messages, tools, max_tokens):
-        kwargs: dict[str, Any] = dict(model=brain.model, messages=messages,
-                                      max_tokens=max_tokens or brain.max_output_tokens)
+        from .util import est_tokens
+        out_tokens = max_tokens or brain.max_output_tokens
+        kwargs: dict[str, Any] = dict(model=brain.model, messages=messages, max_tokens=out_tokens)
         if tools:
             kwargs["tools"] = tools
         if brain.extra:
             kwargs["extra_body"] = brain.extra
-        resp = brain.client.chat.completions.create(**kwargs)
+        est_in = est_tokens(messages) + (est_tokens(tools) if tools else 0)
+        brain._last_est = est_in
+        if brain.tpm_limit and est_in * brain.token_ratio + out_tokens > brain.tpm_limit:
+            # it can't fit in the provider's per-minute limit: don't spend a request finding that out
+            raise TooLarge(f"needs about {int(est_in * brain.token_ratio + out_tokens)} tokens; "
+                           f"{brain.name} allows {brain.tpm_limit} a minute")
+        raw_api = getattr(brain.client.chat.completions, "with_raw_response", None)
+        if raw_api is not None:
+            raw = raw_api.create(**kwargs)
+            self._read_limits(brain, raw.headers)
+            resp = raw.parse()
+        else:
+            resp = brain.client.chat.completions.create(**kwargs)
+        usage = getattr(resp, "usage", None)
+        real = getattr(usage, "prompt_tokens", None) if usage is not None else None
+        if isinstance(real, int) and real > 0 and est_in > 200:
+            # learn how far off the estimate is for this model (tokenizers differ), smoothed
+            brain.token_ratio = min(3.0, max(0.6, 0.7 * brain.token_ratio + 0.3 * real / est_in))
         choices = getattr(resp, "choices", None)
         if not choices or getattr(choices[0], "finish_reason", None) == "error":
             raise EmptyResponse("provider returned no usable answer")
@@ -381,7 +515,7 @@ class BrainRouter:
                         continue
                     break
                 pending[_POOL.submit(self._call, brain, build_messages(brain), tools, max_tokens)] = brain
-                hedge_at = time.time() + (self.hedge_after if hedges < 2 else float("inf"))
+                hedge_at = time.time() + (self.hedge_after if hedges < self.max_hedges else float("inf"))
             while True:   # wait for an answer, the time to ask a second brain, or you stopping me
                 timeout = None if hedge_at == float("inf") else max(0.0, hedge_at - time.time())
                 if cancel is not None:
@@ -394,9 +528,11 @@ class BrainRouter:
             if not done:
                 # the current brain is slow: ask another provider at the same time
                 busy = {b.name for b in pending.values()} | {b.group for b in pending.values()}
-                other = self._next(need_vision, skip | busy, avoid_groups=busy, role=role, prefer_not=prefer_not)
+                scarce = {b.name for b in self.brains if b.scarce}   # too few requests to spend on a race
+                other = self._next(need_vision, skip | busy | scarce, avoid_groups=busy, role=role,
+                                   prefer_not=prefer_not)
                 hedges += 1
-                hedge_at = time.time() + self.hedge_after if hedges < 2 else float("inf")
+                hedge_at = time.time() + self.hedge_after if hedges < self.max_hedges else float("inf")
                 if other is not None:
                     log.info("%s is slow; asking %s too", ", ".join(b.name for b in pending.values()), other.name)
                     pending[_POOL.submit(self._call, other, build_messages(other), tools, max_tokens)] = other
@@ -405,7 +541,7 @@ class BrainRouter:
                 brain = pending.pop(fut)
                 try:
                     resp = fut.result()
-                except (openai.APIError, EmptyResponse) as exc:
+                except (openai.APIError, EmptyResponse, TooLarge) as exc:
                     kind, wait, detail = classify(exc)
                     problems.append(f"{brain.name}: {FRIENDLY.get(kind, kind)}")
                     log.info("%s failed: %s (%s)", brain.name, kind, detail[:160])
@@ -466,10 +602,31 @@ class BrainRouter:
                         f"Brain '{brain.name}': {old} stopped working ({reason}); now using {brain.model}.", "warn")
                     return  # retry the same brain with its new model
             skip.add(brain.name)
-        elif kind in ("too_large", "bad_request", "empty"):
+        elif kind == "too_large":
             skip.add(brain.name)  # just for this request
+            # Groq says the real numbers ("Limit 8000, Requested 9512"): learn them, so the next prompt is cut
+            # to fit instead of being refused again
+            m = re.search(r"limit\D{0,3}(\d+)\D{1,12}requested\D{0,3}(\d+)", detail, re.I)
+            if m:
+                limit, asked = int(m.group(1)), int(m.group(2))
+                brain.tpm_limit = brain.tpm_limit or limit
+                est = getattr(brain, "_last_est", 0)
+                if est > 200:
+                    brain.token_ratio = min(3.0, max(brain.token_ratio, asked / est * 1.05))
+        elif kind in ("bad_request", "empty"):
+            skip.add(brain.name)  # just for this request
+        elif kind == "account_daily":
+            # every free model of this provider shares the allowance: they all rest until it resets
+            PROVIDER_REST[brain.base_url] = (time.time() + wait, reason)
+            self._rest(brain, wait, reason)
+            log.info("%s: %s; every %s model rests %s", brain.provider, reason, brain.provider, fmt_seconds(wait))
+            self._save_rests()
         elif kind == "daily_quota":
             self._rest(brain, wait, reason)
+        elif kind == "network":
+            # the laptop's internet dropped - not this model's fault: a short pause, no growing penalty (it used to
+            # rest every model for minutes, so Junior kept refusing after the Wi-Fi was back)
+            self._rest(brain, 6, reason)
         else:
             # Overloaded / slow / limited: a model that keeps failing rests twice as long each time
             # (90 s, 3 min, 6 min ... up to 30 min), so Junior stops wasting time on it. One answer resets it.
@@ -478,6 +635,7 @@ class BrainRouter:
 
     def _after_success(self, brain: Brain, resp, problems: list[str], track: bool = True):
         brain.strikes = 0
+        brain.used += 1
         if track:
             self.active_at = time.time()
             if self.active_name != brain.name:

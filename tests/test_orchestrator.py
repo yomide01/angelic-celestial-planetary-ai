@@ -112,6 +112,7 @@ checker = make_brain("main~h", "gemini", "gemini-4-hydrogen", [
                                                                              {"idx": 2, "status": "done"}]})),
 ])
 router = BrainRouter([main, checker], FakeWatcher())
+router.band = 0          # scripted replies: keep the work on 'main' (load sharing is tested in test_brains_quota)
 mem = Memory(DATA / "orch_mem.db")
 ctx = ToolContext(cfg=cfg, memory=mem, router=router, watcher=FakeWatcher(), confirm=lambda q: False)
 shown = []
@@ -143,6 +144,7 @@ main2 = make_brain("main", "gemini", "gemini-4-helium", [
 checker2 = make_brain("main~h", "gemini", "gemini-4-hydrogen", [
     completion("gemini-4-hydrogen", j({"ok": True, "problems": "", "steps": []}))])
 router2 = BrainRouter([main2, checker2], FakeWatcher())
+router2.band = 0
 asked = []
 ctx2 = ToolContext(cfg=cfg, memory=mem, router=router2, watcher=FakeWatcher(), confirm=lambda q: False)
 ctx2.extra["ask_user"] = lambda q, choices: asked.append(q) or "Tunde"
@@ -173,6 +175,7 @@ main3 = make_brain("main", "gemini", "gemini-4-helium", [
 checker3 = make_brain("main~h", "gemini", "gemini-4-hydrogen", [
     completion("gemini-4-hydrogen", j({"ok": True, "problems": "", "steps": []}))])
 router3 = BrainRouter([main3, checker3], FakeWatcher())
+router3.band = 0
 ctx3 = ToolContext(cfg=cfg, memory=mem, router=router3, watcher=FakeWatcher(), confirm=lambda q: False)
 ctx3.extra["taskdb"] = db3
 agent3 = Agent(cfg, router3, mem, ctx3, FakeWatcher())

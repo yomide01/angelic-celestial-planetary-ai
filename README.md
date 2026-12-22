@@ -184,8 +184,22 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   ~4,500 tokens (all tools + 40 old messages) while Groq's free tier allows 8,000 tokens a minute. Now only the
   core tools are sent (~2,600 tokens), extra tool sets (coding, trading, Google...) only when a request needs
   them, with the last 16 messages; and short per-minute limits are waited out instead of switching.
-- **Speed:** Gemini gets 3.5 seconds; if it hasn't answered, Groq is asked at the same time and the first answer
-  wins (the slow one rests 2 minutes, so the rest of the task stays fast). Speech starts after the first
+- **Quotas last longer (Dec 2026 fixes):**
+  - A second model is asked "as well" only after **15 s**, once, and never an OpenRouter model. It used to be
+    after 4 s, which doubled usage: one answer was thrown away 60 times in a day.
+  - Junior reads each provider's own "requests left today / tokens left this minute" headers and rests a model
+    *before* it fails.
+  - It learns each model's real token count, so prompts are cut to fit Groq's 8,000-tokens-a-minute limit. A
+    prompt that can't fit is never sent; before, 28 requests a day were refused as "too large".
+  - OpenRouter's free tier is **50 requests a day for the whole account**, shared by NVIDIA, GLM, the helper and
+    the Fish voice. When it says the day is used up, every OpenRouter model rests until OpenRouter's own reset time
+    instead of each one wasting a request.
+  - Models that are about equally good share the work by how much allowance each has left. A dropped Wi-Fi
+    connection no longer puts every model on a multi-minute rest.
+  - Ten USD of OpenRouter credit, added once, raises that account to 1,000 free-model requests a day.
+- **Helpers really work now:** when a page, file or listing comes back huge, a helper model (its own allowance)
+  condenses it to what matters for your request before the main brain reads it. Code files are never condensed.
+- **Speed:** the best brain gets 15 seconds before another is asked as well. Speech starts after the first
   sentence is ready, and your words are turned into text by the most accurate Whisper model, told your folder
   names and that you speak Nigerian English.
 - **Never on old models:** with `model: auto`, every day Jarvis lists each provider's models, drops deprecated
@@ -249,13 +263,51 @@ close or change an order. It stays on the chart after restarts.
 Then say things like "XAUUSD, 30 minutes", "analyse this and give me a setup" or "clear your drawings".
 Junior reads the market type on three timeframes, picks the strategy that fits it (trend pullback, range
 reversal, squeeze breakout, or no trade), and draws the plan on your chart. Placing trades is off unless you
-switch it on yourself (`trading: execution` in config.yaml), and even then it asks first. It will never click
-inside the MT5 window.
+switch it on yourself (`trading: execution` in config.yaml), and even then it asks first.
 
-### Code tab
+Junior can also work MT5 **by hand** with the `computer` tool:
+- It opens the terminal, looks at the chart, and changes the timeframe from the Charts menu or the timeframe
+  buttons.
+- It zooms in on the screenshot to read candles and prices, and drags trend lines with the drawing tools.
+- Every click and key press in a trading terminal is checked first. It refuses New Order, Buy/Sell, close or
+  modify, One Click Trading, Algo Trading, Depth of Market, the Toolbox, the Standard toolbar, the chart's
+  top-left corner (the one-click panel), a double-click in Market Watch, Expert Advisors in the Navigator, F9 and
+  Ctrl+E. Drags on a chart are refused while the account has open positions.
+
+### Junior uses your screen like a person
+
+With the `computer` tool Junior *sees* the screen itself:
+- The model that decides gets the screenshot, with a coordinate grid and numbered boxes on the front app's
+  controls, menus and MT5's toolbars.
+- It moves **its own orange pointer** to the target, then clicks, double-clicks, right-clicks, hovers, drags or
+  scrolls, and types at a human pace. After every action it looks again to check.
+- For a click, your real pointer jumps there and straight back to where you left it. If you are moving the mouse,
+  Junior waits for you.
+- While it's in control an orange border and a banner say "AAT Junior is using your computer - press Esc to stop".
+  **Esc** stops it. The border and pointer never appear in Junior's own screenshots.
+- It never types into password boxes.
+
+### Scheduled tasks (cron)
+
+"Every weekday at 8am, check the gold market and give me a report" or "in 2 hours, summarise my unread email":
+Junior saves it (`data/schedule.db`, survives restarts) and at that time **does it** as if you had just asked.
+List and cancel them like reminders. Alarms now ring with a real looping alarm sound (`hud.alarm_sound`) for up
+to 3 minutes, saying what they're for every ~20 seconds, until you say "stop" or press Esc.
+
+### Code tab and the coding engine
 
 The **&lt;/&gt;** button in the chat panel opens Junior's coding workspace. It shows the project Junior is working
 on, its files (click one to read it), and every file write, install and command with its output, live.
+
+Junior's coding engine is **OpenCode** (open source, MIT; `npm install -g opencode-ai`):
+- Junior shows you the plan first, then hands the build to OpenCode inside the project. OpenCode reads the
+  codebase, writes and edits files, runs the tests and fixes until they pass, and every step appears live in
+  the Code tab.
+- Then Junior runs its own `code_check` before saying it works.
+- It uses OpenCode's own free models (no key; their allowance is separate from Junior's brains), then Junior's
+  Gemini or Groq keys.
+- It can only edit inside the project folder. It may not push to git, delete folders recursively or touch
+  Junior's settings.
 
 ---
 
