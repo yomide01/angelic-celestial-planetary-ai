@@ -88,11 +88,11 @@ _WRITE = re.compile(r"^\W*(?:please |junior,? |can you |could you |help me )*(?:
 
 MARKETS = re.compile(r"\b(gold|xau\w*|silver|xag\w*|nasdaq\S*|us ?100|dow|dj30|us ?30|s&p|us ?500|dax|de ?[34]0|ftse|uk ?100|bitcoin|btc\w*|"
                      r"ether\w*|eth\w*|(?:eur|gbp|aud|nzd|usd|cad|chf|jpy)/?(?:eur|gbp|aud|nzd|usd|cad|chf|jpy)|euro|pound|yen|oil)\b", re.I)
-MORE_TO_DO = re.compile(r"\b(report|save|send|e-?mail|whatsapp|compare|then|after that|tradingview|each|markets|both|remind|word|excel)\b", re.I)
+MORE_TO_DO = re.compile(r"\b(report|save|send|e-?mail|whatsapp|compare|then|after that|each|markets|both|remind|word|excel)\b", re.I)
 
 
 CHART_WORK = re.compile(r"\b(analy[sz]\w*|compare|draw|chart|setup|trade|strategy|price|market)\b", re.I)
-NOT_JUST_CHARTS = re.compile(r"\b(report|save|send|e-?mail|whatsapp|tradingview|remind|word|excel|indicator|order|browser)\b", re.I)
+NOT_JUST_CHARTS = re.compile(r"\b(report|save|send|e-?mail|whatsapp|remind|word|excel|indicator|order)\b", re.I)
 
 
 def charts_only(request: str) -> bool:
@@ -189,7 +189,9 @@ GROUP_GUIDES = {
         "into a trade. Every market gets its own thinking: conditions change, so never carry a strategy over from another market "
         "or an earlier hour; run setup again for a fresh look. playbook: your library of professional strategies (question = "
         "names or a topic). scorecard: how your past analyses turned out. `market` mt5_chart shows a symbol and timeframe (\"open XAUUSD, 30 minutes\" = XAUUSD M30); "
-        "chart_picture looks at a chart. Gold = XAUUSD, Nasdaq = NASDAQ-100, Dow = DJ30, S&P = US500, bitcoin = BTCUSD. For "
+        "chart_picture looks at a chart. When they say TradingView: `market` setup with platform=tradingview does the whole job there "
+        "(reads the candles, thinks, draws) on a chart of its own in your browser; the user's own TradingView layouts and drawings "
+        "are theirs: never change or delete them. Gold = XAUUSD, Nasdaq = NASDAQ-100, Dow = DJ30, S&P = US500, bitcoin = BTCUSD. For "
         "anything else in the terminal (scrolling back, indicators, comparing charts, a drawing they describe) work it BY HAND "
         "with the `computer` tool (use_tools computer, window 'Headway'): File > New Chart gives you a chart of your own; "
         "leave the user's charts as they are, one may have an Expert Advisor running. With the chart in front, key enter and "

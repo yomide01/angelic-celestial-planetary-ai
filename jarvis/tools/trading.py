@@ -258,6 +258,85 @@ def setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
             "checked against the real data. Give the user this view in your own words with the exact prices as they are here.)")
 
 
+def tv_setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
+    """The same analysis on TradingView, in Junior's own browser: read the candles off the chart, think, draw by hand."""
+    from .. import browser_pane
+    from ..config import DATA
+    from ..env import tv_hand as tv
+    from . import analyst, market_fit
+    names = analyst.LADDER[entry_tf]
+    name = (symbol or "XAUUSD").strip().upper().rsplit(":", 1)[-1].replace("/", "").replace(" ", "")
+    b = browser_pane.get_browser()
+    if browser_pane.HOST is not None and (b.docked or browser_pane.HOST.dock_wanted()):
+        browser_pane.HOST.undock("float")           # chart work needs room: its own large window
+    b.show()
+    chart = tv.Chart(b, ctx.cancel)
+    prices, shots = tv.Prices(chart, name), []
+    trouble = (tv.TVError, browser_pane.BrowserError)
+    try:
+        for n in dict.fromkeys([*(["D1"] if "D1" not in names else []), *names]):     # the entry timeframe last: it stays open
+            chart.open(symbol or name, n)
+            prices.add(n, chart.candles(200 if n == entry_tf else 130 if n in names else 60))
+            if n in names:
+                shots.append((n, chart.picture()))
+        f = analyst.gather(prices, name, names)
+        market_fit.profile(prices, f)
+    except trouble as e:
+        return f"Error: TradingView: {e}"
+    except RuntimeError as e:
+        return f"Error: {e}"
+    try:
+        view, by, wrong = analyst.think(ctx.router, f, _side_by_side(shots), question, ctx.cancel)
+    except RuntimeError as e:
+        return f"I read {name} on TradingView, but {e}, so I have no opinion of my own to give. Tell the user that; make nothing up."
+    view = analyst.usable(view, wrong)
+    pic, drawn, done, failed = None, "", 0, []
+    try:
+        live = chart.live()
+        if live and view["decision"] != "wait":
+            up = 1 if view["decision"] == "buy" else -1
+            if (live - view["stop"]) * up <= 0 or (view["targets"][0] - live) * up <= 0:
+                view["dropped"] = f"price moved to {live} while I was thinking, past the stop or the first target"
+                view.update(decision="wait", entry=None, stop=None, targets=[])
+        items = [d for d in analyst.marks(view, f) if not d.get("right")]
+        if view["decision"] != "wait":
+            items.append({"kind": "position", "name": "the trade", "side": view["decision"], "entry": view["entry"],
+                          "stop": view["stop"], "target": view["targets"][-1]})
+        chart.settle(analyst.SHOWN + 5)
+        for k, d in enumerate(items):
+            try:
+                chart.draw(d, k)
+                done += 1
+            except tv.TVError as e:
+                log.info("couldn't draw %s on TradingView: %s", d["name"], e)
+                failed.append(d.get("text") or d["name"].removeprefix("Junior "))
+        seen = f["tf"][entry_tf]["rates"][-analyst.SHOWN:]
+        levels = [x for d in items for x in (d.get("p1"), d.get("p2"), d.get("entry"), d.get("stop"), d.get("target")) if x is not None]
+        chart.fit(min([float(seen["low"].min()), *levels]), max([float(seen["high"].max()), *levels]))
+        pic = chart.picture()
+        drawn = f"Drawn by hand on a TradingView chart of {chart.symbol} in my browser: {done} of {len(items)} drawings" + (
+            f" (missing: {', '.join(failed)})" if failed else "") + ". Your own TradingView layout and drawings were not touched."
+    except trouble as e:
+        log.info("drawing on TradingView: %s", e)
+        drawn = f"NOT drawn on the chart: {e}"
+    said = analyst.write_up(view, f)
+    market_fit.remember(f, view, by, feed="TradingView")
+    path = None
+    if pic:
+        folder = DATA / "charts"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"TV_{name}_{entry_tf}_{datetime.datetime.now():%Y%m%d_%H%M%S}.jpg"
+        path.write_bytes(pic)
+        drawn += f" Picture: {path}"
+    ctx.extra["analysis"] = {"symbol": name, "tf": entry_tf, "view": view, "text": said, "picture": pic, "by": by}
+    short = "It's drawn on a TradingView chart in my browser; your own layout there is untouched." if drawn.startswith("Drawn") else \
+        "I couldn't draw it on the chart this time."
+    ctx.extra.setdefault("told", []).append({"symbol": name, "source": said, "say": (
+        f"**{name} {entry_tf} on TradingView**\n\n" + analyst.spoken(view, f, short, str(path or "")))})
+    return (f"{said}\n\n{drawn}\nAnalysis only: no order was placed. (Reasoned by {by}; every price was read off the TradingView "
+            "chart. Give the user this view in your own words with the exact prices as they are here.)")
+
+
 def _tidy_up(hand) -> None:
     """No box or menu of mine stays open in MT5 after something went wrong."""
     try:
@@ -337,7 +416,9 @@ EXEC_ACTIONS = ("order", "close", "modify")
       "analyse: raw indicator numbers per timeframe. playbook: your library of professional trading strategies (question = "
       "names or topic; empty = the list). scorecard: every analysis you made (symbol = only that market) against what "
       "price really did afterwards, right or wrong - use it when asked how good your analyses are. account, quote, symbols, positions, orders, history (days). size: lots "
-      "for risk_percent between entry and sl. chart: TradingView in your browser - ONLY when the user asks for TradingView. "
+      "for risk_percent between entry and sl. platform: 'tradingview' ONLY when the user asks for TradingView: setup then reads and "
+      "draws on a TradingView chart in your browser, by hand (any symbol TradingView knows, e.g. NASDAQ:AAPL). chart: just show a "
+      "market on TradingView and look at it. "
       "open_terminal: show MT5.",
       {"action": {"type": "string", "enum": ["setup", "report", "scorecard", "playbook", "discover", "mt5_chart", "chart_picture",
                                              "clear_drawings", "account", "analyse", "quote", "symbols",
@@ -347,11 +428,11 @@ EXEC_ACTIONS = ("order", "close", "modify")
        "side": {"type": "string", "enum": ["buy", "sell"]},
        "risk_percent": {"type": "number"}, "sl": {"type": "number"},
        "entry": {"type": "number"}, "days": {"type": "integer"},
-       "tv_symbol": {"type": "string"}, "interval": {"type": "string"}, "question": {"type": "string"}},
+       "platform": {"type": "string", "enum": ["mt5", "tradingview"]}, "tv_symbol": {"type": "string"}, "interval": {"type": "string"}, "question": {"type": "string"}},
       ["action"], group="trading")
 def market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15", side: str = "",
            risk_percent: float = 1.0, sl: float = 0, entry: float = 0, days: int = 7, tv_symbol: str = "",
-           interval: str = "60", question: str = "", timeframe: str = ""):
+           interval: str = "", question: str = "", timeframe: str = "", platform: str = ""):
     if action in EXEC_ACTIONS:
         return "Not run: market only analyses. Orders go through trade_execute (if the user has switched it on)."
     if action == "discover":
@@ -363,7 +444,7 @@ def market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15",
         return report(ctx, symbol, timeframe, risk_percent or 1.0, question)
     return _market(ctx, action, symbol=symbol, timeframes=timeframes, side=side, risk_percent=risk_percent, sl=sl,
                    entry=entry, days=days, tv_symbol=tv_symbol, interval=interval, question=question,
-                   timeframe=timeframe)
+                   timeframe=timeframe, platform=platform)
 
 
 def execution_mode(cfg: dict) -> str:
@@ -527,8 +608,8 @@ def _by_hand(ctx, action: str, symbol: str, tf: str, question: str) -> str:
 
 def _market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15", side: str = "", lots: float = 0,
             risk_percent: float = 1.0, sl: float = 0, tp: float = 0, type: str = "market", price: float = 0,
-            entry: float = 0, ticket: int = 0, days: int = 7, tv_symbol: str = "", interval: str = "60",
-            question: str = "", timeframe: str = "", _execute: bool = False):
+            entry: float = 0, ticket: int = 0, days: int = 7, tv_symbol: str = "", interval: str = "",
+            question: str = "", timeframe: str = "", platform: str = "", _execute: bool = False):
     if action in EXEC_ACTIONS and not _execute:
         return "Not run: orders only go through trade_execute."
     import re as _re
@@ -537,18 +618,23 @@ def _market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15"
         (timeframe or "").strip().upper().replace(" ", "")
     tf_in = {"30": "M30", "15": "M15", "5": "M5", "1": "M1", "60": "H1", "4H": "H4", "1H": "H1", "240": "H4",
              "4HOURS": "H4", "1HOUR": "H1", "HOURLY": "H1", "DAILY": "D1", "D": "D1", "WEEKLY": "W1"}.get(tf_in, tf_in)
+    if action == "setup" and (platform == "tradingview" or "tradingview" in f"{question} {symbol}".lower().replace(" ", "")):
+        from .analyst import LADDER
+        return tv_setup(ctx, tv_symbol or symbol, tf_in if tf_in in LADDER else "H1", question)
     if action in ("mt5_chart", "setup", "chart_picture", "clear_drawings"):
         return _by_hand(ctx, action, symbol, tf_in, question)
     if action == "chart":
-        from .browser import browser
-        tv = tv_symbol or symbol
-        browser(ctx, "open", url=f"https://www.tradingview.com/chart/?symbol={tv}&interval={interval}")
-        import time
-        time.sleep(4)  # let the chart draw
-        return browser(ctx, "look", question=question or (
-            f"This is a TradingView chart of {tv} ({interval}). Analyse it like a professional trader: trend, "
-            f"market structure, key support/resistance, patterns, indicators shown, and what a sensible plan "
-            f"would be (entry, stop, target) or whether to stay out."))
+        from ..browser_pane import get_browser
+        from ..env import tv_hand as tv
+        from .browser import _look
+        b = get_browser()
+        b.show()
+        chart = tv.Chart(b, ctx.cancel)
+        chart.open(tv_symbol or symbol or "XAUUSD", tf_in if tf_in in tv.INTERVAL else
+                   next((k for k, v in tv.INTERVAL.items() if v == interval), "H1"))
+        return _look(ctx, b, question or (
+            f"This is a TradingView chart of {chart.symbol} ({chart.tf}). Describe what it shows like a professional trader: trend, "
+            "structure, key levels, patterns."))
     if action == "open_terminal":
         path = _terminal_path(ctx)
         if not path:

@@ -112,7 +112,7 @@ def as_text(f: dict, candles: bool = True) -> str:
     """The raw material, compactly, for the model."""
     p = lambda x: f"{x:.{f['digits']}f}"
     utc = time.gmtime()
-    out = [f"{f['symbol']}: live price {p(f['price'])}, spread {p(f['spread'])}. Chart clock now "
+    out = [f"{f['symbol']}: live price {p(f['price'])}, spread {p(f['spread']) if f['spread'] else 'not shown on this chart'}. Chart clock now "
            f"{when(f['server_time'])}; real time {time.strftime('%a %d %b %Y %H:%M', utc)} UTC.",
            "Reference prices: " + ", ".join(f"{k} {p(v)}" for k, v in f["marks"].items()) + "."]
     if f["others"]:

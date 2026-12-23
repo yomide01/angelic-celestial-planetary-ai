@@ -156,7 +156,8 @@ def profile(mt5, f: dict) -> dict:
             f"before). Last 24 candles: net {moved(c[-25:])}, directness {straight(c[-25:]):.2f}; the 24 before: net "
             f"{moved(c[-49:-24])}, directness {straight(c[-49:-24]):.2f}; the 96 before that: net {moved(c[-145:-48])}, "
             f"{straight(c[-145:-48]):.2f} (0 = back and forth, 1 = straight line).")
-    p["facts"].append(f"The spread is {f['spread'] / E['atr'] * 100:.0f}% of an average {tf} candle.")
+    if f["spread"]:
+        p["facts"].append(f"The spread is {f['spread'] / E['atr'] * 100:.0f}% of an average {tf} candle.")
     day = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_D1, 0, 21)
     if day is not None and len(day) > 10:
         usual = float((day["high"][:-1] - day["low"][:-1]).mean())
@@ -222,9 +223,9 @@ def _save(rows: list[dict]) -> None:
     tmp.replace(_file())
 
 
-def remember(f: dict, view: dict, by: str) -> None:
+def remember(f: dict, view: dict, by: str, feed: str = "MT5") -> None:
     rows = _load()
-    rows.append({"at": int(time.time()), "t": f["server_time"], "symbol": f["symbol"], "tf": f["names"][2], "price": f["price"],
+    rows.append({"feed": feed, "at": int(time.time()), "t": f["server_time"], "symbol": f["symbol"], "tf": f["names"][2], "price": f["price"],
                  "digits": f["digits"], "atr": f["tf"][f["names"][2]]["atr"], "by": by, "spread": f["spread"],
                  "plans": [{k: q[k] for k in ("side", "entry", "stop", "target")} for q in view.get("plans") or []], "kind": (f.get("fit") or {}).get("kind"),
                  **{k: view.get(k) for k in ("decision", "bias", "approach", "order", "entry", "stop", "targets", "confidence", "strategies")}})
@@ -278,16 +279,20 @@ def outcome(row: dict, h, l, c, seconds: float) -> dict:
 def score(mt5, symbol: str = "") -> str:
     """Every analysis Junior made against what price did afterwards."""
     rows, out = _load(), []
+    tick = mt5.symbol_info_tick("BTCUSD")                          # trades day and night: shows how far MT5's clock is ahead
+    ahead = round((tick.time - time.time()) / 1800) * 1800 if tick is not None and tick.time else 0
     for row in rows:
         was = row.get("result") or {}
         if was.get("state") in (None, "open") or any(q["state"] == "open" for q in was.get("plans") or []):
-            r = mt5.copy_rates_range(row["symbol"], mt5.TIMEFRAME_M1, row["t"], int(time.time()) + 86400)
+            since = row["t"] + (ahead if row.get("feed") == "TradingView" else 0)      # TradingView's chart is on world time
+            mt5.symbol_select(row["symbol"], True)
+            r = mt5.copy_rates_range(row["symbol"], mt5.TIMEFRAME_M1, since, int(time.time()) + 86400)
             if r is None or not len(r):
-                r = mt5.copy_rates_range(row["symbol"], mt5.TIMEFRAME_M15, row["t"], int(time.time()) + 86400)
+                r = mt5.copy_rates_range(row["symbol"], mt5.TIMEFRAME_M15, since, int(time.time()) + 86400)
             if r is not None:
-                r = r[r["time"] > row["t"]]
+                r = r[r["time"] > since]
                 row["result"] = outcome(row, *(r[k].astype(float) for k in ("high", "low", "close")),
-                                        seconds=float(r["time"][-1] - row["t"]) if len(r) else 0.0)
+                                        seconds=float(r["time"][-1] - since) if len(r) else 0.0)
                 row["result"]["plans"] = [                                  # what waiting for its own plans would have given
                     {"side": q["side"], **outcome({**row, "decision": q["side"], "order": "stop", "entry": q["entry"], "stop": q["stop"],
                                                    "targets": [q["target"]]},
@@ -301,7 +306,7 @@ def score(mt5, symbol: str = "") -> str:
         d = r["digits"]
         what = "WAIT" if r["decision"] == "wait" else (f"{r['decision'].upper()} {r['entry']:.{d}f}, stop {r['stop']:.{d}f}, "
                                                        f"targets {', '.join(f'{t:.{d}f}' for t in r['targets'])}")
-        out.append(f"- {time.strftime('%d %b %H:%M', time.localtime(r['at']))} {r['symbol']} {r['tf']} "
+        out.append(f"- {time.strftime('%d %b %H:%M', time.localtime(r['at']))} {r['symbol']} {r['tf']}{' (TradingView)' if r.get('feed') == 'TradingView' else ''} "
                    f"({r.get('approach') or 'no approach noted'}): {what} -> {r.get('result', {}).get('say', 'not checked')}")
         out += [f"    its plan to {q['side']}, taken when price reached the entry: {q['say']}" for q in r.get("result", {}).get("plans") or []]
     done = [r["result"] for r in rows if r.get("result", {}).get("state") in ("won", "lost")]
@@ -325,7 +330,7 @@ def record(f: dict) -> str:
     if not rows:
         return ""
     r, p = rows[-1], lambda x: f"{x:.{f['digits']}f}"
-    ago = (f["server_time"] - r["t"]) / 3600
+    ago = (time.time() - r["at"]) / 3600
     what = "wait" if r["decision"] == "wait" else f"{r['decision']} at {p(r['entry'])} (stop {p(r['stop'])})"
     out = (f"Your own last view, {ago:.1f} hours ago on {r['tf']}: {what}, leaning {r.get('bias')}, price {p(r['price'])} then and "
            f"{p(f['price'])} now. Look afresh: don't defend it.")

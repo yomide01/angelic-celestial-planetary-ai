@@ -26,6 +26,7 @@ PROFILE = DATA / "junior_browser"
 PORT_FILE = PROFILE / "EBWebView" / "DevToolsActivePort"
 DOWNLOADS = Path(os.path.expanduser("~")) / "Downloads" / "Junior"
 HOME = "https://www.google.com/"
+SLEEP_AFTER = 180                    # seconds hidden and unused before the browser's page sleeps
 
 
 def _rt_sleep(seconds: float):
@@ -287,6 +288,7 @@ class JuniorBrowser:
         self.frames: list = []            # live embedded frames (CoreWebView2Frame)
         self._frame_ids: dict[int, object] = {}
         self.last_visual, self.last_text_len = 0.0, 0
+        self.used, self.asleep = time.time(), False      # hidden and unused for a while: the page sleeps, its memory is freed
         try:
             from .config import load_config
             bcfg = load_config().get("browser", {}) or {}
@@ -316,8 +318,13 @@ class JuniorBrowser:
         while True:
             _rt_sleep(1.0)
             try:
-                if not self._ui(lambda: self.form.Visible):
+                if not self.visible():
+                    if not self.asleep and time.time() - self.used > SLEEP_AFTER:
+                        self._sleep()
                     continue
+                if self.asleep:
+                    self._wake()
+                self.used = time.time()
                 hit = self.js(SKIP_PROBE_JS, 5)
                 if hit and time.time() - last > 1.5:
                     self._mouse(hit["x"], hit["y"])
@@ -325,6 +332,43 @@ class JuniorBrowser:
                     log.info("skipped a YouTube ad")
             except Exception as e:
                 log.debug("pilot: %s", e)
+
+    def _sleep(self):
+        """Nobody sees or uses the browser: let the page sleep and give its memory back. Sound and downloads keep it awake."""
+        if any(d.get("state") == "downloading" for d in self.downloads):
+            return
+
+        def go():
+            if self.core.IsDocumentPlayingAudio:
+                return None
+            from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel as Level
+            self.view.Visible = False                    # (only a page that isn't shown may sleep)
+            self.core.MemoryUsageTargetLevel = Level.Low
+            return self.core.TrySuspendAsync()
+        task = self._ui(go)
+        if task is None:
+            self.used = time.time()
+            return
+        self.asleep = True
+        if not self._wait(task, 15):
+            self._wake()
+            self.used = time.time()
+            return
+        log.info("browser asleep (memory given back)")
+
+    def _wake(self):
+        if not self.asleep:
+            return
+        self.asleep = False
+
+        def go():
+            from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel as Level
+            if self.core.IsSuspended:
+                self.core.Resume()
+            self.core.MemoryUsageTargetLevel = Level.Normal
+            self.view.Visible = True
+        self._ui(go)
+        log.info("browser awake")
 
     # ── the window (runs on its own UI thread) ──
     def _ui_thread(self, hosted: bool = False):
@@ -557,6 +601,8 @@ class JuniorBrowser:
         return task.Result if hasattr(task, "Result") else None
 
     def js(self, script: str, timeout: float = 30.0):
+        self.used = time.time()
+        self._wake()
         task = self._ui(lambda: self.core.ExecuteScriptAsync(script))
         raw = self._wait(task, timeout)
         return json.loads(str(raw)) if raw is not None else None
@@ -577,6 +623,8 @@ class JuniorBrowser:
         return None
 
     def cdp(self, method: str, params: dict | None = None, timeout: float = 30.0):
+        self.used = time.time()
+        self._wake()
         task = self._ui(lambda: self.core.CallDevToolsProtocolMethodAsync(method, json.dumps(params or {})))
         raw = self._wait(task, timeout)
         return json.loads(str(raw)) if raw else {}
@@ -590,6 +638,8 @@ class JuniorBrowser:
         return bool(ctypes.windll.user32.IsWindowVisible(self.hwnd))
 
     def show(self, activate: bool = False):
+        self.used = time.time()
+        self._wake()
         # Normally the browser lives inside Junior's chat panel (docked); the HUD places it there.
         if HOST is not None and HOST.dock_wanted():
             HOST.dock_browser(focus=activate)
@@ -708,6 +758,8 @@ class JuniorBrowser:
         _rt_sleep(0.6)  # let scripts draw the page
 
     def open(self, text: str):
+        self.used = time.time()
+        self._wake()
         self.show()
         self._ui(lambda: self._navigate_now(text))
         self.wait_loaded()
