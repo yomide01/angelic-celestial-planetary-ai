@@ -336,6 +336,15 @@ _REST_LOCK = threading.Lock()
 LONG_REST = 600.0      # rests longer than this (used-up daily quotas...) are remembered across restarts
 
 
+class _Either:
+    """Set when you stop Junior, or when something else says so."""
+    def __init__(self, cancel, also):
+        self.cancel, self.also = cancel, also
+
+    def is_set(self) -> bool:
+        return (self.cancel is not None and self.cancel.is_set()) or self.also()
+
+
 class BrainRouter:
     def __init__(self, brains: list[Brain], watcher=None, notify: Callable[[str], None] = print):
         self.brains = brains
@@ -359,6 +368,16 @@ class BrainRouter:
         self._switched = ""
         self.pretend_spent = False      # testing
         self._load_rests()
+        net.on_back.append(self._back_online)
+
+    def _back_online(self):
+        """The internet returned: forget everything that was only the line's fault, so the next answer comes at full strength."""
+        for b in self.brains:
+            if b.cooldown_until > time.time() and b.cooldown_reason not in DAILY:
+                b.cooldown_until, b.cooldown_reason, b.strikes = 0.0, "", 0
+            b.avg_seconds = 0.0
+        if self.mode == "no internet":
+            self._set_mode("online")
 
     # ── online <-> offline ──
     def spent_today(self) -> bool:
@@ -396,12 +415,16 @@ class BrainRouter:
             raise AllBrainsBusy(f"{lead}, so I can't think that through right now.")
         from .local_brain import LocalUnavailable
         b = self.local.brain
+        back = _Either(cancel, (lambda: net.state is True) if why == "no internet" else (lambda: False))
         try:
             resp = self.local.complete(build_messages(b), tools(b) if callable(tools) else tools,
-                                       min(max_tokens or b.max_output_tokens, b.max_output_tokens), cancel)
+                                       min(max_tokens or b.max_output_tokens, b.max_output_tokens), back)
         except LocalUnavailable as e:
             if cancel is not None and cancel.is_set():
                 raise AllBrainsBusy("Okay, I stopped.") from e
+            if back.is_set():
+                log.info("internet is back: an online model takes over this answer")
+                return None
             raise AllBrainsBusy(f"{lead}, and {e}.") from e
         self.active_name = b.name
         self._set_mode(why)
@@ -457,7 +480,8 @@ class BrainRouter:
         return [b for b in self.brains if b.disabled is None and b.model]
 
     def _next(self, need_vision: bool, skip: set[str], avoid_groups: set[str] = frozenset(),
-              stick: bool = False, role: str | None = None, prefer_not: frozenset = frozenset()) -> Brain | None:
+              stick: bool = False, role: str | None = None, prefer_not: frozenset = frozenset(),
+              spent_last: bool = False) -> Brain | None:
         """The best ready brain: by capability for the role (core.models), else in config order.
         `prefer_not` (model ids) are only used when nothing else is free, e.g. so the verifier isn't the
         model that did the work."""
@@ -477,6 +501,8 @@ class BrainRouter:
         ranked = models.rank(self.brains, role)
         if role and self.band > 0:
             ranked = self._share(ranked, role, now)
+        if spent_last:
+            ranked = sorted(ranked, key=lambda b: b.cooldown_reason in DAILY)     # (sorting keeps the order otherwise)
         # reserve (helper) models come after every main brain, whatever their role score
         for b in [x for x in ranked if not x.reserve] + [x for x in ranked if x.reserve]:
             if b.name in skip or not b.ready(now):
@@ -595,6 +621,7 @@ class BrainRouter:
         pending: dict[cf.Future, Brain] = {}
         hedge_at = float("inf")
         hedges, fails, rushed = 0, 0, False
+        spent_seen = False                     # a model that ran out earlier today still says so: its sisters go last
         failed_groups: dict[str, int] = {}     # provider slot -> overloads seen during this request
 
         def ask(b: Brain) -> cf.Future:
@@ -617,9 +644,13 @@ class BrainRouter:
                 raise AllBrainsBusy("Okay, I stopped.")
             if not pending:
                 if net.offline():
-                    return self._offline_answer("no internet", build_messages, tools, need_vision, max_tokens, cancel, role)
+                    got = self._offline_answer("no internet", build_messages, tools, need_vision, max_tokens, cancel, role)
+                    if got is None:             # the internet came back while the offline brain was thinking
+                        continue
+                    return got
                 brain = None if self.pretend_spent else self._next(
-                    need_vision, skip, avoid_groups=congested(), stick=stick, role=role, prefer_not=prefer_not)
+                    need_vision, skip, avoid_groups=congested(), stick=stick, role=role, prefer_not=prefer_not,
+                    spent_last=spent_seen)
                 if brain is None and self.local is not None and self.spent_today():
                     return self._offline_answer("all used up", build_messages, tools, need_vision, max_tokens, cancel, role)
                 if brain is None:
@@ -653,7 +684,7 @@ class BrainRouter:
                 busy = {b.name for b in pending.values()} | {b.group for b in pending.values()}
                 scarce = {b.name for b in self.brains if b.scarce}   # too few requests to spend on a race
                 other = self._next(need_vision, skip | busy | scarce, avoid_groups=busy, role=role,
-                                   prefer_not=prefer_not)
+                                   prefer_not=prefer_not, spent_last=spent_seen)
                 hedges += 1
                 hedge_at = time.time() + self.hedge_after if hedges < self.max_hedges else float("inf")
                 if other is not None:
@@ -668,6 +699,9 @@ class BrainRouter:
                     kind, wait, detail = classify(exc)
                     problems.append(f"{brain.name}: {FRIENDLY.get(kind, kind)}")
                     log.info("%s failed: %s (%s)", brain.name, kind, detail[:160])
+                    if getattr(exc, "status_code", None):
+                        net.seen()
+                    spent_seen = spent_seen or kind == "daily_quota"
                     if kind in ("server", "slow"):
                         failed_groups[brain.group] = failed_groups.get(brain.group, 0) + 1
                     if (kind == "rate_limit" and wait <= 8 and not repicks.get("short:" + brain.name)
@@ -812,8 +846,9 @@ class BrainRouter:
             self._rest(brain, min(wait * 2 ** (brain.strikes - 1), 1800.0), reason)
 
     def _after_success(self, brain: Brain, resp, problems: list[str], track: bool = True):
-        brain.strikes = 0
+        brain.strikes, brain.cooldown_reason = 0, ""
         brain.used += 1
+        net.seen()
         self._set_mode("online")
         if track:
             self.active_at = time.time()

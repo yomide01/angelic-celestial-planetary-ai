@@ -13,13 +13,18 @@ import httpx
 log = logging.getLogger("junior.net")
 
 PAGES = ("https://www.gstatic.com/generate_204", "https://cp.cloudflare.com/generate_204")
+QUICK, PATIENT = 5.0, 14.0      # seconds; a busy or weak line can need far more than a moment for its first answer
+LOOK_EVERY = 5.0                # while offline, look again this often, so coming back doesn't wait for the next question
 
 
-def _reaches(url: str) -> bool:
+def _reaches(url: str, patience: float) -> str:
+    """"yes", "no" (refused or no route: really gone) or "slow" (no answer in time: gone, or just a weak line)."""
     try:      # 204 over https: a provider's "buy more data" page can't fake it
-        return httpx.get(url, timeout=4.0).status_code == 204
+        return "yes" if httpx.get(url, timeout=patience).status_code == 204 else "no"
+    except httpx.TimeoutException:
+        return "slow"
     except Exception:
-        return False
+        return "no"
 
 
 class Net:
@@ -27,24 +32,66 @@ class Net:
         self.state: bool | None = None     # None = never needed to look
         self.checked_at = 0.0
         self.forced: bool | None = None    # testing: pretend to be offline / online
+        self.on_back: list = []            # called (no arguments) when the internet returns
         self._lock = threading.Lock()
+        self._watching = False
+
+    def _look(self) -> bool:
+        for patience in (QUICK, PATIENT):
+            pool = cf.ThreadPoolExecutor(len(PAGES), thread_name_prefix="net")
+            said = []
+            try:
+                for f in cf.as_completed([pool.submit(_reaches, u, patience) for u in PAGES]):
+                    said.append(f.result())
+                    if said[-1] == "yes":
+                        return True
+            finally:
+                pool.shutdown(wait=False)
+            if "slow" not in said:
+                return False
+        return False
+
+    def _set(self, ok: bool):
+        was, self.state, self.checked_at = self.state, ok, time.time()
+        if ok == was or (ok and was is None):
+            return
+        log.info("internet: %s", "back" if ok else "gone")
+        if ok:
+            for fn in self.on_back:
+                try:
+                    fn()
+                except Exception:
+                    log.exception("after the internet came back")
+        elif self.forced is None and not self._watching:
+            self._watching = True
+            threading.Thread(target=self._watch, name="net-watch", daemon=True).start()
+
+    def _watch(self):
+        try:
+            while self.state is False and self.forced is None:
+                time.sleep(LOOK_EVERY)
+                self.online(max_age=LOOK_EVERY - 1)
+        finally:
+            self._watching = False
+
+    def seen(self):
+        """A service on the internet just answered: that's proof enough."""
+        if self.forced is None:
+            self._set(True)
 
     def online(self, max_age: float = 10.0) -> bool:
         """The answer may be up to `max_age` seconds old; otherwise it looks again (well under a second when online)."""
         if self.forced is not None:
-            self.state = self.forced
+            self._set(self.forced)
             return self.forced
         with self._lock:
             if self.state is not None and time.time() - self.checked_at <= max_age:
                 return self.state
-            pool = cf.ThreadPoolExecutor(len(PAGES), thread_name_prefix="net")
-            try:
-                ok = any(f.result() for f in cf.as_completed([pool.submit(_reaches, u) for u in PAGES]))
-            finally:
-                pool.shutdown(wait=False)
-            if ok != self.state and not (ok and self.state is None):
-                log.info("internet: %s", "back" if ok else "gone")
-            self.state, self.checked_at = ok, time.time()
+            t0 = time.time()
+            ok = self._look()
+            if not ok and self.state and self.checked_at > t0:      # something answered while I was looking
+                return True
+            self._set(ok)
             return ok
 
     def offline(self) -> bool:

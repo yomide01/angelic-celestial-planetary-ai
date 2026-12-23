@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent.parent
 # memory, logs, caches, browser profile (private, git-ignored). Tests point JUNIOR_DATA at a temporary folder
 # so they never touch the real memory, logs or settings.
+os.environ.setdefault("CT2_USE_MKL", "0")     # the listening model then reserves 200 MB instead of 930, at the same speed
 DATA = Path(os.environ["JUNIOR_DATA"]) if os.environ.get("JUNIOR_DATA") else ROOT / "data"
 SKILLS = ROOT / "skills"      # skills Jarvis wrote for itself (with your approval)
 

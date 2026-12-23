@@ -1757,7 +1757,9 @@ def serve_instance_requests(server: socket.socket, hud: Hud):
                 elif cmd in (b"pretend offline", b"pretend spent", b"pretend off"):   # testing the offline brain
                     from ..net import net
                     net.forced = False if cmd.endswith(b"offline") else None
-                    net.state = None if cmd.endswith(b"off") else net.state
+                    if cmd.endswith(b"off") and net.state is False:      # the way back is the real one
+                        net.state = None
+                        net._set(False)
                     hud.router.pretend_spent = cmd.endswith(b"spent")
                 elif cmd == b"question":   # the clarifying question waiting for an answer, if any (testing)
                     q = hud.question
