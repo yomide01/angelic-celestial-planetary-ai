@@ -256,7 +256,8 @@ def outcome(row: dict, h, l, c, seconds: float) -> dict:
     for i in range(len(c)):
         if not inside:
             if not l[i] <= e <= h[i]:
-                if (h[i] >= goals[0]) if side > 0 else (l[i] <= goals[0]):
+                ahead = (goals[0] - row["price"]) * side > 0       # (a target price was already past says nothing)
+                if ahead and ((h[i] >= goals[0]) if side > 0 else (l[i] <= goals[0])):
                     return {"state": "missed", "say": "price reached the target without ever giving the entry"}
                 continue
             inside = True
