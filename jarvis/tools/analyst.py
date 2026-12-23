@@ -448,9 +448,11 @@ def misread(v: dict, f: dict) -> list[str]:
     words = " ".join(str(v.get(k) or "") for k in ("story", "why_entry", "why_stop", "against")) + " " + " ".join(
         map(str, v["timeframes"].values()))
     out = []
-    for how, kind, num in re.findall(r"\b(higher|lower)[\s\u2011-]+(high|low)\b[^.;,\d]{0,14}(\d[\d,]*\.?\d*)", words, re.I):
-        x = _num(num.rstrip(".,"))
-        was = next((o for (k, p), o in real.items() if k == kind.lower() and x and abs(p - x) < 0.05 * f["tf"][f["names"][2]]["atr"]),
+    for how, kind, num in re.findall(r"\b(higher|lower)[\s\u2011-]+(high|low)\b[^.;,\d]{0,14}(\d[\d,]*\.?\d*k?)", words, re.I):
+        rough = num.lower().endswith("k")        # "46.7k"
+        x = _num(num.lower().rstrip("k.,"))
+        x = x * 1000 if x and rough else x
+        was = next((o for (k, p), o in real.items() if k == kind.lower() and x and abs(p - x) < (0.15 if rough else 0.05) * f["tf"][f["names"][2]]["atr"]),
                    None)
         if was and how.lower() not in was:
             out.append(f"soft: {num} is a {next(iter(was))} {kind.lower()} than the one before it, not a {how.lower()} {kind.lower()}")

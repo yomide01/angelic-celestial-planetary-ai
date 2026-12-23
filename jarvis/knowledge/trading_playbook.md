@@ -103,14 +103,77 @@ Look for: first return, how far and fast price left, nothing important in betwee
 Exit: stop beyond the zone; target the opposite zone.
 Evidence: thin; the "unfilled orders" story can't be seen on a chart.
 
-## Smart money and liquidity concepts (order blocks, sweeps, fair value gaps)
-Who: Michael Huddleston (ICT) and followers
-Idea: price is drawn to where stops rest, sweeps them, then leaves the other way; imbalances may be revisited.
-Suits: ranges with obvious equal highs or lows, London and New York opens, gold and major pairs.
-Fails: when every candle becomes an order block; in strong one-way trends.
-Look for: sweep of an obvious level, then a real break of structure the other way, then a return.
-Exit: stop beyond the sweep; target the opposite pool of stops.
-Evidence: thin; no verified public record, but the sweep idea overlaps with failed breakouts, which traders have long used.
+## Liquidity sweep (stop hunt)
+Who: Michael Huddleston (ICT) and smart money traders; the same idea as Raschke's and Sperandeo's failed breaks
+Idea: stops rest beyond obvious highs and lows; price runs through them, then leaves the other way.
+Suits: equal highs or lows, yesterday's and the session's extremes, London and New York opens, gold and major pairs.
+Fails: in strong one-way trends, where the "sweep" is simply the trend going on.
+Look for: a quick poke through an obvious level, then a decisive move and close back.
+Exit: stop beyond the sweep's extreme; target the stops on the other side.
+Evidence: mixed as a failed break; the story about who does it can't be proven from a chart.
+
+## Fair value gap (FVG, imbalance)
+Who: ICT and smart money traders; older traders call it a price void or single prints (market profile)
+Idea: three candles where the first and third don't overlap: price left so fast that it may come back to trade there.
+Suits: gaps left by a strong move that broke structure, in the direction of the larger timeframe, revisited for the first time.
+Fails: tiny gaps in quiet markets (they are everywhere); strong trends may never return, reversals run straight through.
+Look for: a gap clearly larger than noise, a reaction inside it (half of it is often watched), structure still intact.
+Exit: stop beyond the gap or the swing that made it; target the extreme the move came from or the next pool of stops.
+Evidence: thin; gaps often fill, which alone is not an edge.
+
+## Order block and breaker block
+Who: ICT and smart money traders
+Idea: the last opposite candle before a strong move marks where big orders were placed; a failed one (breaker) flips its role.
+Suits: a block that caused a real break of structure, first return, on H1 and higher.
+Fails: when any candle is called a block; after several visits.
+Look for: strength of the move away, a sweep before it, a gap beside it.
+Exit: stop beyond the block; target the next opposing level.
+Evidence: thin; close to supply and demand zones.
+
+## Break of structure and change of character (BOS, CHoCH, market structure shift)
+Who: Dow theory in modern words; smart money and price action traders
+Idea: breaking the last swing with the trend confirms it; breaking the swing that protected the trend warns of a turn.
+Suits: deciding which side to look at, on a timeframe big enough to matter.
+Fails: on small timeframes inside a range, where structure "shifts" all day.
+Look for: a close beyond the swing, not a wick, and follow-through.
+Exit: beyond the swing that made the break.
+Evidence: mixed as a trend filter.
+
+## Session model (accumulation, manipulation, distribution; Judas swing; kill zones)
+Who: ICT and session traders of currencies, gold and indices
+Idea: a quiet session builds a range, the next open fakes one side of it, then the day's real move goes the other way.
+Suits: London and New York opens after a tight Asian range.
+Fails: when the first move is the real one; on thin holiday days.
+Look for: the Asian high and low, the first poke through one, then a return inside.
+Exit: stop beyond the poke; target the other side of the range and further.
+Evidence: thin as a pattern, strong that activity is concentrated at the opens.
+
+## Premium and discount, optimal trade entry
+Who: ICT traders; the same idea as buying pullbacks near half or two thirds of the last leg
+Idea: buy in the lower half of the leg you trade, sell in the upper half, for a better reward.
+Suits: trends with clear legs and patient entries.
+Fails: strong trends that never give that much back.
+Look for: the 50 to 79 percent area meeting a real level.
+Exit: beyond the leg's start.
+Evidence: thin for the exact numbers, sound as arithmetic of reward against risk.
+
+## London breakout
+Who: currency day traders
+Idea: trade the break of the Asian session's range as London opens.
+Suits: pounds and euros after a tight night, with the higher timeframe behind it.
+Fails: often as a false first break; when the night already moved a lot.
+Look for: the size of the night's range against normal, a close outside, a retest.
+Exit: the other side or middle of the range; out by the afternoon.
+Evidence: mixed to thin after costs.
+
+## Top-down analysis (several timeframes)
+Who: Alexander Elder (triple screen) and most professional discretionary traders
+Idea: direction from the large timeframe, place from the middle one, timing from the small one.
+Suits: every market.
+Fails: when the timeframes disagree and one is picked to suit the wish.
+Look for: agreement, or a clear reason why the smaller one should turn.
+Exit: from the timeframe the idea was made on.
+Evidence: mixed to good.
 
 ## Wyckoff (accumulation, distribution, effort against result)
 Who: Richard Wyckoff, Hank Pruden, Tom Williams (volume spread analysis)
