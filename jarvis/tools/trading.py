@@ -280,7 +280,7 @@ def _draw(mt5, hand, analyst, chart: int, view: dict, f: dict, tf: str) -> tuple
             log.info("couldn't draw %s: %s", d["name"], e)
             failed.append(d.get("text") or d["name"].removeprefix("Junior "))
             hand.ready()
-    hand.unselect()
+    hand.unselect(frame)
     return done, failed, hand.picture()
 
 

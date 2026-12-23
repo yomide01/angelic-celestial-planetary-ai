@@ -112,10 +112,19 @@ def ready() -> None:
 
 def _click(x: int, y: int, action: str = "click", **kw) -> None:
     runtime.check()
-    pc.require_point(x, y)
-    refusal = trade_guard.check_point(action, x, y)
-    if refusal:
-        raise HandError(refusal)
+    for attempt in range(4):
+        pc.require_point(x, y)
+        refusal = trade_guard.check_point(action, x, y)
+        if not refusal:
+            break
+        top = user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(int(x), int(y))), 2)
+        kind = trade_guard._class(top)
+        log.info("at (%d, %d) on a %s: %s", x, y, kind, refusal[:90])
+        if attempt == 3 or trade_guard._title(top) or kind == "#32770":
+            raise HandError(refusal)
+        if kind == "ComboLBox":                  # a list that dropped open over the field: Esc closes just that
+            _key("esc")
+        time.sleep(0.5)                          # a passing tip or list: never clicked, only waited out
     pc.click(x, y, **kw)
 
 
@@ -123,11 +132,23 @@ def _mid(r) -> tuple[int, int]:
     return (r[0] + r[2]) // 2, (r[1] + r[3]) // 2
 
 
+_seen: dict = {}
+
+
+def _toolbar() -> list:
+    """MT5's menu bar and drawing tools. Finding them takes seconds, so they're remembered until the window moves."""
+    w = terminal()
+    where = (w.hwnd, trade_guard._rect(w.hwnd))
+    if _seen.get("where") != where or time.time() - _seen["at"] > 900:
+        _seen.update(where=where, at=time.time(), marks=pc._trading_marks(w))
+    return _seen["marks"]
+
+
 def menu(*names: str) -> None:
     for i, n in enumerate(names):
         end = time.time() + 2.5
         while True:
-            m = pc.pick(pc._front_marks(200) if i == 0 else pc._menu_marks(), n)
+            m = pc.pick(_toolbar() if i == 0 else pc._menu_marks(), n)
             if m is not None or time.time() > end:
                 break
             time.sleep(0.15)
@@ -443,15 +464,12 @@ class Frame:
 
 
 # ── drawing ────────────────────────────────────────────────────────────────────────────────────────────────
-_seen: dict = {}
 TOOLS = {"line": "Horizontal Line", "trend": "Trend Line", "box": "Shapes menu"}
 
 
 def _tool(kind: str) -> None:
     """Pick the drawing tool: its button on the Line Studies toolbar, or the Insert menu when that isn't showing."""
-    if "tools" not in _seen or time.time() - _seen["at"] > 60:
-        _seen["tools"], _seen["at"] = pc._trading_marks(terminal()), time.time()
-    b = next((m for m in _seen["tools"] if m.name.startswith(f"Line Studies: drawing tool: {TOOLS[kind]}")), None)
+    b = next((m for m in _toolbar() if m.name.startswith(f"Line Studies: drawing tool: {TOOLS[kind]}")), None)
     if b is not None and kind != "box":
         _click(*_mid(b.rect))
         time.sleep(0.15)
@@ -484,6 +502,7 @@ def _properties(points: list[tuple[int, int]], what: str) -> Dialog:
             m = next((m for m in pc._menu_marks() if m.name.startswith("Properties of") and what in m.name
                       and "Junior" not in m.name), None)
             if m is not None:
+                _seen["last"] = (x, y)
                 _click(*_mid(m.rect))
                 return Dialog()
             _key("esc")
@@ -514,8 +533,20 @@ def draw(frame: Frame, d: dict, digits: int) -> str:
         points = [(x2, round(y1 + (y2 - y1) * k)) if kind == "box" else
                   (round(x1 + (x2 - x1) * k), round(y1 + (y2 - y1) * k)) for k in at]
     time.sleep(0.3)
-    box = _properties(points, what)
-    box.write(10022, d["name"])
+    for attempt in range(3):
+        try:
+            _fill_in(_properties(points, what), d, kind, p1, p2, digits)
+            return d["name"]
+        except HandError as e:
+            log.info("%s, try %d: %s", d["name"], attempt + 1, e)
+            ready()                              # closes a box that stayed open
+            if attempt == 2:
+                _remove(points, what)
+                raise
+    return ""
+
+
+def _fill_in(box: Dialog, d: dict, kind: str, p1: float, p2: float, digits: int) -> None:
     if d.get("text"):
         box.next_to(10216)
         box.write(10216, d["text"][:60])
@@ -523,6 +554,7 @@ def draw(frame: Frame, d: dict, digits: int) -> str:
     box.write(100, d.get("colour", "DodgerBlue"), inside=10217)
     if kind == "box":
         box.tick(10275, True)                    # behind the candles
+    box.write(10022, d["name"])                  # its name last: until then it's recognisable as unfinished
     box.tab(10280)
     values = {10280: p1}
     if kind != "line":                           # which end comes first depends on how it was dragged: keep MT5's order
@@ -535,7 +567,23 @@ def draw(frame: Frame, d: dict, digits: int) -> str:
         box.tick(10285, bool(d.get("fill")))
     box.ok()
     time.sleep(0.2)
-    return d["name"]
+
+
+def _remove(points: list[tuple[int, int]], what: str) -> None:
+    """Take an unfinished drawing off the chart again (only one that has no name of Junior's yet)."""
+    try:
+        for x, y in points:
+            _click(x, y, "right_click", button="right")
+            time.sleep(0.35)
+            marks = pc._menu_marks()
+            if any(m.name.startswith("Properties of") and what in m.name and "Junior" not in m.name for m in marks):
+                m = next((m for m in marks if m.name.strip() == "Delete"), None)
+                if m is not None:
+                    _click(*_mid(m.rect))
+                    return
+            _key("esc")
+    except HandError as e:
+        log.info("an unfinished drawing stayed on the chart: %s", e)
 
 
 def _number(s: str) -> float:
@@ -545,11 +593,11 @@ def _number(s: str) -> float:
         return float("nan")
 
 
-def unselect() -> None:
-    """Leave no handles showing on the drawings."""
-    v = trade_guard._rect(active())
-    x, y = v[2] - 90, v[3] - 45                  # an empty spot at the bottom right of the chart
-    _click(x, y, "right_click", button="right")
+def unselect(frame: Frame) -> None:
+    """Leave no handles showing: a drawing's own right-click menu has "Unselect All"."""
+    if "last" not in _seen:
+        return
+    _click(*_seen.pop("last"), "right_click", button="right")
     time.sleep(0.3)
     m = next((m for m in pc._menu_marks() if m.name.startswith("Unselect All")), None)
     if m is not None and "disabled" not in m.state:

@@ -224,6 +224,10 @@ def tidy(v: dict) -> dict:
     for k in ("levels", "zones", "trendlines"):
         v[k] = [x for x in v.get(k) or [] if isinstance(x, dict)] if isinstance(v.get(k), list) else []
     v["timeframes"] = v["timeframes"] if isinstance(v.get("timeframes"), dict) else {}
+    for k, x in v.items():                       # code works out the reward itself; odd dashes don't speak well
+        if isinstance(x, str):
+            v[k] = re.sub(r"[ ]*\(?[~\u2248]?\s*\d+(\.\d+)?\s?R\b\)?", "", x.translate({0x2011: "-", 0x202F: " "})) \
+                if k.startswith("why") else x.translate({0x2011: "-", 0x202F: " "})
     try:
         v["confidence"] = max(1, min(10, int(float(v.get("confidence") or 5))))
     except (TypeError, ValueError):
@@ -321,6 +325,13 @@ def check(v: dict, f: dict) -> list[str]:
                          "earlier to later")
         elif line_breaks(E["rates"], i, j, 0.35 * a) > 0:
             wrong.append(f"trendline {tl['from']}-{tl['to']}: candles closed straight through it, so it isn't respected")
+        else:
+            says = str(tl.get("why") or "").lower()
+            rising = j["price"] > i["price"]
+            if re.search(r"down|descend|fall|lower" if rising else r"up|ascend|ris|higher", says):
+                wrong.append(f"soft: trendline {tl['from']}-{tl['to']} is {'rising' if rising else 'falling'}, but you call it '{says}'")
+                tl["why"] = f"{'rising' if rising else 'falling'} {i['kind']}s"
+    wrong += misread(v, f)
     known = np.concatenate([known_prices(f), np.array([x for x in [v["entry"], v["stop"], *v["targets"],
                             *(x["price"] for x in v["levels"]), *(z["low"] for z in v["zones"]),
                             *(z["high"] for z in v["zones"])] if x is not None])])
@@ -334,6 +345,28 @@ def check(v: dict, f: dict) -> list[str]:
     if odd:
         wrong.append("these prices in your text aren't in the data: " + ", ".join(dict.fromkeys(odd)))
     return wrong
+
+
+def misread(v: dict, f: dict) -> list[str]:
+    """"lower low 3582.33" when that low was higher than the one before it: said wrong about the chart."""
+    real: dict = {}
+    for d in f["tf"].values():
+        last: dict = {}
+        for s in d["turns"]:
+            if s["kind"] in last:
+                real.setdefault((s["kind"], round(s["price"], f["digits"])), set()).add(
+                    "higher" if s["price"] > last[s["kind"]] else "lower")
+            last[s["kind"]] = s["price"]
+    words = " ".join(str(v.get(k) or "") for k in ("story", "why_entry", "why_stop", "against")) + " " + " ".join(
+        map(str, v["timeframes"].values()))
+    out = []
+    for how, kind, num in re.findall(r"\b(higher|lower)[\s\u2011-]+(high|low)\b[^.;,\d]{0,14}(\d[\d,]*\.?\d*)", words, re.I):
+        x = _num(num.rstrip(".,"))
+        was = next((o for (k, p), o in real.items() if k == kind.lower() and x and abs(p - x) < 0.05 * f["tf"][f["names"][2]]["atr"]),
+                   None)
+        if was and how.lower() not in was:
+            out.append(f"soft: {num} is a {next(iter(was))} {kind.lower()} than the one before it, not a {how.lower()} {kind.lower()}")
+    return out
 
 
 def usable(v: dict, wrong: list[str]) -> dict:
@@ -396,6 +429,8 @@ def marks(v: dict, f: dict) -> list[dict]:
                        "p1": a["price"], "p2": b["price"], "t1": a["t"], "t2": b["t"]})
     for i, z in enumerate(v["zones"][:2], 1):
         start = ids.get(str(z.get("from")))
+        if not start or not z["low"] - 0.5 * E["atr"] <= start["price"] <= z["high"] + 0.5 * E["atr"]:     # where it began
+            start = next((s for s in E["turns"] if z["low"] - 0.2 * E["atr"] <= s["price"] <= z["high"] + 0.2 * E["atr"]), None)
         boxes.append({"kind": "box", "name": f"Junior zone {i}", "text": str(z.get("why") or "zone")[:40],
                       "colour": "DarkSlateBlue", "p1": z["high"], "p2": z["low"], "t1": start["t"] if start else None,
                       "fill": True})
