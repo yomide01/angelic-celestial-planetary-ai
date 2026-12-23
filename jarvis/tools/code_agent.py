@@ -259,7 +259,11 @@ def code_agent(ctx, project: str, task: str, model: str = "", **kw):
     timeout = float(cfg.get("agent_timeout", 1200))
     rules = ("\n\nOrder of work: first write a complete working version of everything asked for (every page and feature), then test "
              "it, and only then polish. Don't spend the first minutes on pictures, fonts or research: use simple ones (SVG or CSS) "
-             "until it all works.\nRules: work only inside this project folder. Use the project's own environment (.venv for Python: "
+             "until it all works.\nForms: check the meaning of every box, not only that it's filled. Trim spaces; names, phone numbers, "
+             "postcodes, card numbers, dates and prices each get their own check; a wrong one shows a clear message beside that box and "
+             "stops the form. A back end checks everything again itself. Try each box with nothing, only spaces, letters where numbers "
+             "belong, and good values.\nPictures: look at each one before using it; its name, colour and description must match what it "
+             "shows. Install only packages the code really uses.\nRules: work only inside this project folder. Use the project's own environment (.venv for Python: "
              ".venv\\Scripts\\python.exe; npm for Node). Write ONE file per step and keep files under 300 lines (split bigger "
              "ones): long answers get cut off. Write tests for the logic and run them until they pass. "
              "Don't push to git or delete folders. When finished, reply with: what you built or changed, the files, "
