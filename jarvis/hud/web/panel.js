@@ -265,7 +265,7 @@ window.junior = {
       case 'hide': shown = false; $('panel').classList.add('hidden'); break;
       case 'state': setState(e.state, e.text); break;
       case 'config':
-        Object.assign(info, e); document.body.classList.toggle('opaque', info.transparent === false); placeholder();
+        Object.assign(info, e); if (e.theme) { store.set('theme', e.theme); theme(); } document.body.classList.toggle('opaque', info.transparent === false); placeholder();
         if ($('empty')) { $('empty').remove(); welcome(); }
         break;
       case 'you': addMsg('you', e.text, { voice: !!e.voice }); if (!topCard('question')) { lastAsk = e.text; if (!['thinking', 'asking'].includes(state)) newTurn(); } break;
@@ -367,6 +367,10 @@ document.addEventListener('auxclick', (ev) => { if (ev.target.closest && ev.targ
 for (const t of ['dragover', 'drop']) document.addEventListener(t, (ev) => { if (!/^(INPUT|TEXTAREA)$/.test(ev.target.tagName) || [...ev.dataTransfer.types].includes('Files')) ev.preventDefault(); });
 document.addEventListener('contextmenu', (ev) => { if (!ev.target.closest('input, textarea, .msg, .card, pre, .md')) ev.preventDefault(); });
 
+// light, dark, or as Windows has it
+const windowsDark = matchMedia('(prefers-color-scheme: dark)');
+function theme() { const want = store.get('theme', 'auto'); document.documentElement.dataset.theme = want === 'auto' ? (windowsDark.matches ? 'dark' : 'light') : want; }
+windowsDark.addEventListener('change', theme); theme();
 { const w = store.get('chat', 0); if (w) $('panel').style.setProperty('--chat', `${w}px`); }
 window.addEventListener('pywebviewready', async () => {
   const now = await api().ready();

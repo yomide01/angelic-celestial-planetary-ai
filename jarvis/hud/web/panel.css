@@ -1,19 +1,19 @@
-/* Junior's panel. Neutral surfaces, one green accent, Windows' own fonts. Light and dark follow Windows. */
+/* Junior's panel. Neutral surfaces, one green accent, Windows' own fonts. Light, dark, or as Windows has it (panel.js sets data-theme). */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   --bg: #fbfbfa; --raised: #ffffff; --sunk: #f3f3f1; --hover: #ebebe8; --press: #e2e2de; --bubble: #eeeeeb; --line: #e1e1dd; --line2: #cbcbc6;
   --text: #1d1d1b; --muted: #63635e; --faint: #81817b; --accent: #1c6b57; --accent-soft: #dfece7; --on-accent: #ffffff;
   --bad: #b02f24; --bad-soft: #fbeae7; --warn: #8a5b00; --add: #e0f0e4; --add2: #b5dcc0; --del: #fae5e2; --del2: #f1bdb6; --sel: #bcd9d0;
   --hk: #0b5a9d; --hs: #97401f; --hn: #1b7450; --hc: #727a72; --hf: #7a5a00; --hy: #15717a; --ht: #8d2c2c; --ha: #6b5a12; --hx: #a04b00;
   --ui: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --mono: "Cascadia Mono", Consolas, "Courier New", monospace;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1d1e1e; --raised: #262727; --sunk: #171818; --hover: #2d2f2f; --press: #383a3a; --bubble: #2c2e2e; --line: #333535; --line2: #4a4d4d;
-    --text: #e7e7e3; --muted: #a6a7a2; --faint: #858680; --accent: #6bbfa6; --accent-soft: #233832; --on-accent: #10211c;
-    --bad: #ee8b7f; --bad-soft: #3a2523; --warn: #dab15f; --add: #1e3327; --add2: #2f5a40; --del: #3c2523; --del2: #6d3a35; --sel: #35564c;
-    --hk: #82b7e8; --hs: #dda38a; --hn: #a5cf9c; --hc: #858e85; --hf: #ddd09b; --hy: #74c7bf; --ht: #e39a92; --ha: #cbbf88; --hx: #e0a66b;
-  }
+
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --bg: #1d1e1e; --raised: #262727; --sunk: #171818; --hover: #2d2f2f; --press: #383a3a; --bubble: #2c2e2e; --line: #333535; --line2: #4a4d4d;
+  --text: #e7e7e3; --muted: #a6a7a2; --faint: #858680; --accent: #6bbfa6; --accent-soft: #233832; --on-accent: #10211c;
+  --bad: #ee8b7f; --bad-soft: #3a2523; --warn: #dab15f; --add: #1e3327; --add2: #2f5a40; --del: #3c2523; --del2: #6d3a35; --sel: #35564c;
+  --hk: #82b7e8; --hs: #dda38a; --hn: #a5cf9c; --hc: #858e85; --hf: #ddd09b; --hy: #74c7bf; --ht: #e39a92; --ha: #cbbf88; --hx: #e0a66b;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }

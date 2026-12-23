@@ -545,8 +545,13 @@ class Hud:
         from . import winutil
         return {"name": self.name, "short": self.short, "wake": self.listener.wake_ready,
                 "transparent": self.transparent, "user": self.user,
-                "state": self.state, "docked": self.docked, "coding": self.coding,
+                "state": self.state, "docked": self.docked, "coding": self.coding, "theme": self._state_get("theme") or "auto",
                 "hotkey": winutil.pretty_hotkey(self.hotkey_text) if self.hotkey_ok else ""}
+
+    def set_theme(self, look: str):
+        """The panel's own look: "dark", "light" or "auto" (as Windows has it)."""
+        self._state_set("theme", look)
+        self.config_changed()
 
     def config_changed(self):
         self.emit(type="config", **self.info())

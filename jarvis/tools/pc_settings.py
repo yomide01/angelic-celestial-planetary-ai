@@ -67,8 +67,8 @@ def _key(vk: int):
       "unmute. brightness: get / set / up / down (step default 10). open_settings: page (display, sound, "
       "bluetooth, wifi, network, airplane, night light, battery, power, apps, storage, update, privacy, camera, "
       "microphone, notifications, focus, background, themes, mouse, keyboard, printers, time, language, startup "
-      "apps, about...). media: play_pause / next / previous. Use this instead of clicking for these.",
-      {"what": {"type": "string", "enum": ["volume", "brightness", "open_settings", "media"]},
+      "apps, about...). media: play_pause / next / previous. my_panel: Junior's own chat panel, action dark / light / auto. Use this instead of clicking for these.",
+      {"what": {"type": "string", "enum": ["volume", "brightness", "open_settings", "media", "my_panel"]},
        "action": {"type": "string", "description": "get, set, up, down, mute, unmute; media: play_pause/next/previous"},
        "level": {"type": "integer", "description": "0-100 for set"},
        "step": {"type": "integer", "description": "for up/down, default 10"},
@@ -77,6 +77,16 @@ def _key(vk: int):
 def pc_settings(ctx, what: str, action: str = "get", level: int | None = None, step: int = 10, page: str = ""):
     action = (action or "get").lower().replace(" ", "_")
     step = max(1, min(int(step or 10), 100))
+    if what == "my_panel":
+        hud = ctx.extra.get("hud")
+        look = "dark" if "dark" in action or "black" in action else "light" if "light" in action or "white" in action else \
+            "auto" if action in ("auto", "windows", "system", "default") else ""
+        if not look:
+            return "Error: action must be dark, light or auto (as Windows has it)."
+        if hud is None or not hasattr(hud, "set_theme"):
+            return "Error: my panel isn't open here."
+        hud.set_theme(look)
+        return "My panel now follows Windows (light or dark)." if look == "auto" else f"My panel is {look} now."
     if what == "volume":
         ev = _volume()
         now = round(ev.GetMasterVolumeLevelScalar() * 100)

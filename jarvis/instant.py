@@ -233,7 +233,15 @@ def _alarm(run, m):
     return f"Alarm set {got.group(1)}." if out.startswith("Set:") and got else None
 
 
+def _look(run, m):
+    want = m.group("look").lower()
+    out = run("pc_settings", {"what": "my_panel", "action": {"black": "dark", "white": "light"}.get(want, want)})
+    return out if out.startswith("My panel") else None
+
+
 RULES: list[tuple[str, object]] = [
+    (r"(?:change|turn|make|set|switch|put) (?:this |the |your |my |junior'?s? )*(?:chat )?(?:panel|chat|window|theme) (?:to |into |in )?(?:a |the )?(?P<look>dark|black|light|white|auto|windows)(?: (?:panel|mode|theme|colou?r))?|"
+     r"(?:use |go |switch to |turn on )?(?P<look2>dark|light) (?:panel|mode|theme)(?: for (?:this|the|your) (?:panel|chat))?", _look),
     (r"(?:what(?:'s| is)? (?:the )?time(?: is it)?|what time is it|(?:the )?(?:current )?time|"
      r"what does the clock say)", _time),
     (r"(?:what(?:'s| is)? (?:the |today'?s )?(?:date|day)(?: (?:is it|today|is today))?|what day is (?:it|today)(?: today)?|"
@@ -379,7 +387,14 @@ def answer(text: str, ctx) -> str | None:
     fn, m = hit
 
     def run(name, args):
-        return toolreg.run_tool(name, args, ctx)
+        out = toolreg.run_tool(name, args, ctx)
+        done = ctx.extra.get("on_tool_done")        # the panel ticks the step off
+        if done:
+            try:
+                done(name, args, out)
+            except Exception:
+                pass
+        return out
     run.ctx = ctx
     try:
         out = fn(run, m)
