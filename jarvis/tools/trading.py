@@ -265,6 +265,10 @@ def tv_setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
     from ..env import tv_hand as tv
     from . import analyst, market_fit
     names = analyst.LADDER[entry_tf]
+    done = [x for x in ctx.extra.get("told") or [] if x.get("tv") == ((symbol or "XAUUSD").upper().rsplit(":", 1)[-1], entry_tf)]
+    if done:
+        return ("You already analysed and drew exactly this for this request. Don't do it again: give the user this now.\n\n"
+                + done[-1]["source"])
     name = (symbol or "XAUUSD").strip().upper().rsplit(":", 1)[-1].replace("/", "").replace(" ", "")
     b = browser_pane.get_browser()
     if browser_pane.HOST is not None and (b.docked or browser_pane.HOST.dock_wanted()):
@@ -279,6 +283,7 @@ def tv_setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
             prices.add(n, chart.candles(200 if n == entry_tf else 130 if n in names else 60))
             if n in names:
                 shots.append((n, chart.picture()))
+        late = b.js("(document.body.innerText.match(/(\\d+)\\s*min(?:ute)?s? delayed/i)||[])[1]||''") or ""
         f = analyst.gather(prices, name, names)
         market_fit.profile(prices, f)
     except trouble as e:
@@ -331,7 +336,11 @@ def tv_setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
     ctx.extra["analysis"] = {"symbol": name, "tf": entry_tf, "view": view, "text": said, "picture": pic, "by": by}
     short = "It's drawn on a TradingView chart in my browser; your own layout there is untouched." if drawn.startswith("Drawn") else \
         "I couldn't draw it on the chart this time."
-    ctx.extra.setdefault("told", []).append({"symbol": name, "source": said, "say": (
+    if late:
+        short += f" TradingView shows this market {late} minutes late for free, so check the live price first."
+        drawn += f" These prices are {late} minutes delayed on TradingView's free data: tell the user."
+    ctx.extra.setdefault("told", []).append({"symbol": name, "tv": ((symbol or "XAUUSD").upper().rsplit(":", 1)[-1], entry_tf),
+                                             "source": said, "say": (
         f"**{name} {entry_tf} on TradingView**\n\n" + analyst.spoken(view, f, short, str(path or "")))})
     return (f"{said}\n\n{drawn}\nAnalysis only: no order was placed. (Reasoned by {by}; every price was read off the TradingView "
             "chart. Give the user this view in your own words with the exact prices as they are here.)")

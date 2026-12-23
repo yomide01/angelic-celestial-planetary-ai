@@ -103,7 +103,8 @@ def charts_only(request: str) -> bool:
 
 def one_market(request: str) -> bool:
     """Is this request just the analysis of one market, with nothing else to do afterwards?"""
-    return len({m.lower() for m in MARKETS.findall(request)}) <= 1 and not MORE_TO_DO.search(request)
+    general = re.compile(r"stocks?|shares|crypto\w*|forex|trading ?view|mt5|metatrader", re.I)      # a place or a kind, not a market
+    return len({m.lower() for m in MARKETS.findall(request) if not general.fullmatch(m)}) <= 1 and not MORE_TO_DO.search(request)
 
 
 LOOK_NOW = re.compile(r"\b(analy[sz]\w*|draw|charts?|set-?up|compare|look at|study|check)\b", re.I)
