@@ -231,6 +231,22 @@ def _parsed(text: str):
     return text
 
 
+def _real_home(value):
+    """Small models make up the user's folder name (C:\\Users\\someone\\...): a home that doesn't exist becomes the real one."""
+    import os
+    import re
+    if isinstance(value, dict):
+        return {k: _real_home(v) if k not in ("content", "old", "new", "text", "task") else v for k, v in value.items()}
+    if not isinstance(value, str) or "users" not in value.lower():
+        return value
+    home = os.path.expanduser("~")
+
+    def fix(m):
+        there = os.path.join(m.group(1) + os.sep, "Users", m.group(2))
+        return m.group(0) if os.path.isdir(there) or "$" in m.group(2) or "%" in m.group(2) or "*" in m.group(2) else home
+    return re.sub(r"\b([A-Za-z]:)[\\/]+Users[\\/]+([^\\/\"'<>|\r\n;]+)", fix, value)
+
+
 def request_of(ctx) -> str:
     """What the user asked for in this task, in their own words."""
     db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
@@ -285,6 +301,7 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
             args[k] = _parsed(v)
         elif isinstance(v, str) and kind == "integer" and v.strip().lstrip("-").isdigit():
             args[k] = int(v)
+    args = _real_home(args)
     decision = policy.decide(name, args, ctx.cfg, request_of(ctx))
     if decision.refuse:
         out = f"Refused: {decision.refuse}"
