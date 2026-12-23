@@ -1301,7 +1301,9 @@ class Hud:
                 extra += f" I still have an unfinished job: {self._unfinished[:80]}. Say continue to pick it up."
             text = (f"Good {part}{who}. {self.short} is online.{extra}" if kind == "start"
                     else f"Welcome back{who}.{extra}")
-            self.say(text)
+            mine = self.ctx.extra.get("initiative")
+            self.say(mine.greeting("they just started the laptop" if kind == "start" else "they just came back to the laptop", text)
+                     if mine and self.router.mode == "online" else text)
         threading.Thread(target=run, daemon=True).start()
 
     def on_eyes_event(self, kind: str, away: float = 0):
@@ -1525,6 +1527,13 @@ class Hud:
         self.update_dot()
         threading.Thread(target=self._watch, name="watch", daemon=True).start()
         self.listener.start()
+        try:
+            from ..initiative import Initiative
+            self.initiative = Initiative(self)          # notices things and speaks up by itself
+            self.ctx.extra["initiative"] = self.initiative
+            self.initiative.start()
+        except Exception:
+            log.exception("initiative unavailable")
         if self.hcfg.get("eyes_live", True):
             try:  # live camera: Junior always sees who's at the laptop (offline), and can watch on request
                 from ..tools import eyes

@@ -56,6 +56,12 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   your name (sending, posting) or costs money; trading is off unless you switch it on (and then asks). Deleted files go to
   the Recycle Bin, a file it replaces is kept for two weeks in `data/undo`, and restart/shut down give 15 seconds to say
   "cancel". Windows itself still shows its admin prompt (UAC) where it wants one. Junior never types passwords or card numbers.
+- **Thinks for itself:** Junior keeps a private record of what you work on (window titles, on this laptop only, 7 days: "what
+  have I been doing today?") and notices things: an error message, a finished download, the laptop choking, hours without a
+  break. Its own model decides whether that's worth a word; there are no ready-made lines and silence is normal. "Don't disturb
+  me" keeps it quiet. Settings: `initiative` in `config.yaml` > `hud`.
+- **Knows Windows:** 41 ready skills (`jarvis/tools/windows_skills.py`) for Wi-Fi, Bluetooth, hotspot, power, startup apps, health
+  checks, crashes, searching inside files, the Recycle Bin, printers, reading text in pictures and more.
 - **Plans, asks, checks:** bigger requests get a short plan first (shown in the panel, ticked off as it goes);
   if something is unclear Junior asks you on a card instead of guessing; when it finishes, a second model checks
   the work against what you asked, and anything not done is said plainly. "Continue" picks a task back up after

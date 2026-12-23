@@ -129,9 +129,10 @@ GROUPS = {
                      r"timers?|wake me|countdown|snooze|in \d+ ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)|"
                      r"battery|charg\w+|plugged|process(es)?|task manager|running|cpu|ram|memory usage|slow|"
                      r"freez\w*|hang(s|ing)?|not responding|end task|kill|o'?clock|\d ?(am|pm))\b"),
-    "self": ("about yourself: status, lessons / rules you follow, new skills, forgetting memories, your ears and "
+    "self": ("the user's day (what they did, how long); being quiet; about yourself: status, lessons / rules you follow, new skills, forgetting memories, your ears and "
              "voice learning",
-             r"\b(yourself|your (skills?|status|brains?|memory|voice|ears|lessons?|rules?)|skills?|forget|"
+             r"\b(my day|been (doing|working)|did i do|how long (have|did) i|spent|leave me alone|disturb|interrupt\w*|quiet|"
+             r"yourself|your (skills?|status|brains?|memory|voice|ears|lessons?|rules?)|skills?|forget|"
              r"learn my|listen(ing)?|always|never|from now on|next time|remember (this|that) rule|teach)\b"),
 }
 

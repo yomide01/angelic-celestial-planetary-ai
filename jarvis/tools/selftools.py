@@ -74,3 +74,18 @@ def create_skill(ctx, name: str, description: str, code: str, parameters: str = 
         path.unlink(missing_ok=True)
         return f"Error: the skill didn't load ({e}); nothing was saved."
     return f"Skill '{name}' saved to {path} and ready to use."
+
+
+@tool("your_day", "What the user has been doing on this laptop, from your own record: day = the day in order with times and totals per "
+      "app (date YYYY-MM-DD for an earlier day, up to 7 back). quiet = say nothing on your own for some hours; speak = you may again.",
+      {"action": {"type": "string", "enum": ["day", "quiet", "speak"]}, "date": {"type": "string"}, "hours": {"type": "number"}},
+      ["action"], group="self")
+def your_day(ctx, action: str, date: str = "", hours: float = 3):
+    import time
+    mind = ctx.extra.get("initiative")
+    if mind is None:
+        return "Not available right now."
+    if action == "day":
+        return mind.day.story(date)
+    mind.quiet_until = time.time() + float(hours or 3) * 3600 if action == "quiet" else 0.0
+    return f"I'll keep my thoughts to myself for {hours:g} hours." if action == "quiet" else "I'll speak up again when it's worth it."

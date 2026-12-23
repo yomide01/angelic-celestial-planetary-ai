@@ -401,6 +401,9 @@ class Agent:
                 "them (\"change it to 30 minutes\" right after opening the MT5 terminal = that terminal's chart). "
                 "Work in THAT app: use its own tools (market mt5_chart for MetaTrader), or the `computer` tool "
                 "(see and act like a person). Don't switch to your browser or a website unless they ask for it.")
+        mind = self.ctx.extra.get("initiative")
+        if mind and not small and mind.day.brief():
+            parts.append(mind.day.brief())
         eyes_live = getattr(self.ctx.extra.get("eyes_live"), "status", None)
         if eyes_live:
             parts.append("Camera (live): " + eyes_live())

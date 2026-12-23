@@ -229,6 +229,9 @@ hud:
   # OpenRouter has requests left; otherwise (or if it fails) the Microsoft voice above speaks. 0 = off.
   fish_voice: {model: 'fish-audio/s3-pro:free', voice: default, fish_daily: 0}   # off: its default voice is a woman's, so Junior changed voice
   speak_typed_replies: false    # typed questions get typed answers only
+  initiative: true              # Junior notices things by itself and says something when it's worth it
+  initiative_gap_minutes: 15    # ...with at least this long between remarks (an error on the screen: 90 seconds)
+  own_thought_minutes: 50       # ...and how often it stops to think about what you're doing
   greet_on_start: true          # say hello when Windows starts
   greet_on_unlock: true         # say "Welcome back" after you unlock
   greet_after_minutes: 2        # ...if the laptop was locked at least this long
