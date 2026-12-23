@@ -251,6 +251,9 @@ def setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
         drawn += f" Picture: {path}"
     pc.end()
     ctx.extra["analysis"] = {"symbol": sym, "tf": entry_tf, "view": view, "text": said, "picture": pic, "by": by}
+    short = "It's drawn on my own chart in MT5." if drawn.startswith("Drawn") else "I couldn't draw it on the chart this time."
+    ctx.extra.setdefault("told", []).append({"symbol": sym, "source": said, "say": (
+        f"**{sym} {entry_tf}**\n\n" + analyst.spoken(view, f, short, str(path) if pic else ""))})
     return (f"{said}\n\n{drawn}\nAccount: {account}. Analysis only: no order was placed. (Reasoned by {by}; every price was "
             "checked against the real data. Give the user this view in your own words with the exact prices as they are here.)")
 

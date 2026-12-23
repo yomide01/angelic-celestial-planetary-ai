@@ -178,6 +178,9 @@ Reply with ONE JSON object and nothing else:
  "wait_for": "if waiting: exactly what you want to see, in one or two sentences",
  "plans": [{"side": "buy" | "sell", "when": "what must happen first", "entry": number, "stop": number, "target": number}],
  "confidence": 1-10,
+ "answer": "what you say to the person: 4-8 plain spoken sentences answering exactly what they asked - what you see, the \
+strategy that fits now and why, your trade or what you're waiting for with the exact prices, and what would prove you wrong. \
+No headings, no lists, no jargon they'd have to look up, no promise of profit",
  "levels": [{"price": number, "why": "max 4 words"}],
  "zones": [{"low": number, "high": number, "from": "s4", "why": "max 4 words"}],
  "trendlines": [{"from": "s3", "to": "s7", "why": "max 4 words"}]}
@@ -230,7 +233,7 @@ def think(router, f: dict, charts: bytes | None = None, question: str = "", canc
             avoid.add(brain.model)
             continue
         view = tidy(view)
-        wrong = check(view, f)
+        wrong = check(view, f, again=bool(history))
         log.info("analysis by %s: %s, %d thing(s) to correct %s", brain.name, view["decision"], len(wrong), wrong)
         if best is None or len(wrong) < len(best_wrong):
             best, best_wrong, name = view, wrong, brain.model
@@ -298,7 +301,7 @@ def line_breaks(rates, a: dict, b: dict, room: float) -> int:
     return int(((line - c if a["kind"] == "low" else c - line) > room).sum())
 
 
-def check(v: dict, f: dict) -> list[str]:
+def check(v: dict, f: dict, again: bool = False) -> list[str]:
     """What in this view doesn't agree with the real prices (empty = nothing)."""
     p = lambda x: f"{x:.{f['digits']}f}"
     big, mid, ent = f["names"]
@@ -360,6 +363,7 @@ def check(v: dict, f: dict) -> list[str]:
         wrong.append(f"soft: you lean {'up' if lean > 0 else 'down'}, but {p(at)} in invalid_if is where you'd be RIGHT, not wrong")
     if side == "wait":
         for q in v["plans"]:
+            q["asked"] = again
             q["entry"], q["stop"], q["target"] = _num(q.get("entry")), _num(q.get("stop")), _num(q.get("target"))
             said = plan_trouble(q, f)
             if said:
@@ -395,7 +399,7 @@ def check(v: dict, f: dict) -> list[str]:
                             *(x["price"] for x in v["levels"]), *(z["low"] for z in v["zones"]),
                             *(z["high"] for z in v["zones"])] if x is not None])])
     words = " ".join(str(v.get(k) or "") for k in ("story", "why_entry", "why_stop", "why_targets", "invalid_if", "wait_for",
-                                                   "against")) + " " + " ".join(map(str, v["timeframes"].values()))
+                                                   "against", "answer")) + " " + " ".join(map(str, v["timeframes"].values()))
     odd = []
     for m in re.findall(r"(?<![\w.])\d[\d,]*\.?\d*(?![\w%])", words):
         x = _num(m.rstrip(".,"))
@@ -419,6 +423,11 @@ def plan_trouble(q: dict, f: dict) -> str:
         return f"its stop is only {p(risk)} away, inside normal noise (ATR {p(a)})"
     if gain < 0.98 * risk:
         return f"it pays only {gain / risk:.2f} times the risk"
+    places = np.array([s["price"] for d in f["tf"].values() for s in d["turns"]] + list(f["marks"].values()))
+    if np.abs(places - q["target"]).min() > 1.2 * a:
+        q["projected"] = True
+        if not q.get("asked"):
+            return f"price has never turned near your target {p(q['target'])} (nearest: {p(places[np.abs(places - q['target']).argmin()])}): a slip?"
     return ""
 
 
@@ -426,7 +435,7 @@ def fits(v: dict, f: dict) -> list[str]:
     """Statements about averages and RSI that the numbers contradict. (Which strategy to use is never judged here.)"""
     p, out, small = (lambda x: f"{x:.{f['digits']}f}"), [], f["names"][2]
     said = [(n, str(t)) for n, t in v["timeframes"].items() if n in f["tf"]] + [
-        (small, str(v.get(k) or "")) for k in ("why_entry", "story", "condition")]
+        (small, str(v.get(k) or "")) for k in ("why_entry", "story", "condition", "answer")]
     for n, text in said:
         d = f["tf"][n]
         for how, k in re.findall(r"price[^.;,]{0,30}\b(above|below)\s+(?:both\s+|the\s+|its\s+)*EMA\s?(20|50|200)\b", text, re.I):
@@ -454,7 +463,7 @@ def misread(v: dict, f: dict) -> list[str]:
                 real.setdefault((s["kind"], round(s["price"], f["digits"])), set()).add(
                     "higher" if s["price"] > last[s["kind"]] else "lower")
             last[s["kind"]] = s["price"]
-    words = " ".join(str(v.get(k) or "") for k in ("story", "why_entry", "why_stop", "against")) + " " + " ".join(
+    words = " ".join(str(v.get(k) or "") for k in ("story", "why_entry", "why_stop", "against", "answer")) + " " + " ".join(
         map(str, v["timeframes"].values()))
     out = []
     for how, kind, num in re.findall(r"\b(higher|lower)[\s\u2011-]+(high|low)\b[^.;,\d]{0,14}(\d[\d,]*\.?\d*k?)", words, re.I):
@@ -481,7 +490,43 @@ def usable(v: dict, wrong: list[str]) -> dict:
     if v["decision"] != "wait" and trade:
         v["dropped"] = f"{v['decision']} at {v['entry']}: " + "; ".join(trade)
         v["decision"], v["entry"], v["stop"], v["targets"] = "wait", None, None, []
+        v["answer"] = ""                         # it argued for the trade that was just dropped
+    v["corrections"] = [w.removeprefix("soft: ") for w in wrong if re.match(
+        r"soft: (on |EMA|nothing is|[\d.,k]+ is a )", w)]
     return v
+
+
+def spoken(v: dict, f: dict, drawn: str = "", picture: str = "") -> str:
+    """What the user hears and reads: the analyst's own words, with the numbers added by code. No other model retells it."""
+    p = lambda x: f"{x:.{f['digits']}f}"
+    out = [str(v.get("answer") or "").strip() or " ".join(str(v.get(k) or "") for k in ("story", "why_fits", "wait_for")).strip()]
+    if v["decision"] != "wait":
+        risk = abs(v["entry"] - v["stop"])
+        out.append(f"**{v['decision'].upper()} idea:** entry {p(v['entry'])}, stop {p(v['stop'])}, " + ", ".join(
+            f"target {i} {p(t)} ({abs(t - v['entry']) / risk:.1f} times the risk)" for i, t in enumerate(v["targets"], 1)) + ".")
+    for q in v["plans"]:
+        r = abs(q["target"] - q["entry"]) / abs(q["entry"] - q["stop"])
+        out.append(f"**Plan to {q['side']}, only if {str(q.get('when') or 'it triggers').rstrip('.')}:** entry {p(q['entry'])}, stop "
+                   f"{p(q['stop'])}, target {p(q['target'])} ({r:.1f} times the risk).")
+    if v.get("dropped"):
+        out.append("I dropped a trade idea because its numbers didn't hold up against the real prices.")
+    if v.get("corrections"):
+        out.append("Correction, from the data: " + "; ".join(v["corrections"][:3]) + ".")
+    out.append(f"Confidence {v['confidence']}/10. {drawn} An idea to study, not advice; I placed no order.".replace("  ", " "))
+    if picture:
+        out.append(f"Picture: {picture}")
+    return "\n\n".join(x for x in out if x)
+
+
+def honest(text: str, source: str) -> bool:
+    """Does a retelling only use prices and claims that are in the analyses it's based on?"""
+    nums = lambda s: {x.replace(",", "").rstrip("0").rstrip(".") if "." in x else x.replace(",", "")
+                      for x in re.findall(r"(?<![\w.])\d[\d,]*(?:\.\d+)?", s)}
+    have = nums(source)
+    if any(x not in have for x in nums(text) if len(x.replace(".", "")) >= 4):
+        return False
+    return all(w not in text.lower() or w in source.lower() for w in (
+        "oversold", "overbought", "channel", "rsi", "macd", "ema", "divergence", "order block", "fair value gap", "head and shoulders"))
 
 
 def write_up(v: dict, f: dict) -> str:

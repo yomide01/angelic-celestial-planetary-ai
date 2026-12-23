@@ -86,6 +86,16 @@ _ONLINE = re.compile(r"\b(news|headlines|weather|e-?mails?|gmail|web ?sites?|web
 _WRITE = re.compile(r"^\W*(?:please |junior,? |can you |could you |help me )*(?:write|draft|compose|suggest|translate|summari[sz]e)\b", re.I)
 
 
+MARKETS = re.compile(r"\b(gold|xau\w*|silver|xag\w*|nasdaq\S*|us ?100|dow|dj30|us ?30|s&p|us ?500|dax|de ?[34]0|ftse|uk ?100|bitcoin|btc\w*|"
+                     r"ether\w*|eth\w*|(?:eur|gbp|aud|nzd|usd|cad|chf|jpy)/?(?:eur|gbp|aud|nzd|usd|cad|chf|jpy)|euro|pound|yen|oil)\b", re.I)
+MORE_TO_DO = re.compile(r"\b(report|save|send|e-?mail|whatsapp|compare|then|after that|tradingview|each|markets|both|remind|word|excel)\b", re.I)
+
+
+def one_market(request: str) -> bool:
+    """Is this request just the analysis of one market, with nothing else to do afterwards?"""
+    return len({m.lower() for m in MARKETS.findall(request)}) <= 1 and not MORE_TO_DO.search(request)
+
+
 OFFLINE_SAID = re.compile(r"\boffline mode\b|\bback online\b|\bwithout (an )?internet|\bno internet\b", re.I)
 
 
@@ -648,6 +658,7 @@ class Agent:
             self.task_id = self.db.new_task(user_text, voice=voice)
             base = f"{user_text}\n\n{context}" if context else user_text
         self.ctx.extra["task_id"] = self.task_id
+        self.ctx.extra.pop("told", None)
         # planning needs the panel (to show the plan and ask questions); tests switch it on with plan_without_ui
         can_plan = oc.get("plan", True) and (self.ctx.extra.get("ask_user") is not None
                                              or oc.get("plan_without_ui", False))
@@ -738,6 +749,9 @@ class Agent:
                     fakers.add(brain.model or "")
                 steps.append({"brain": brain.key, "assistant": assistant, "results": results, "calls": log,
                               "image": self.ctx.extra.pop("attach_image", None)})
+                told = self.ctx.extra.get("told")
+                if told and len(log) == 1 and not self.db.steps(self.task_id) and one_market(user_text):
+                    return self._finish(told[-1]["say"], "done")     # the analyst's own words: nobody retells them
                 continue
             text = (msg.content or "").strip()
             if not steps and rounds == 0 and not nudged and BROWSER_ASK.search(original):
@@ -777,6 +791,14 @@ class Agent:
                 text += (f"\n\n(Not confirmed: the code in {', '.join(unchecked)} didn't get a passing check, so I "
                          "can't say it works yet.)")
             # ── verification: did the actions really achieve the request? ──
+            told = self.ctx.extra.get("told")
+            if told:
+                from .tools.analyst import honest
+                source = "\n".join(x["source"] + "\n" + x["say"] for x in told) + "\n" + original + "\n" + "\n".join(
+                    str(r["content"]) for s in steps for r in s["results"])
+                if not honest(text, source):
+                    log_.info("%s added things that aren't in the analysis: the analyst's own words are used", brain.model)
+                    text = "\n\n".join(x["say"] for x in told)
             plan = self.db.steps(self.task_id)
             if oc.get("verify", True) and orch.should_verify(plan, acts) and not self.cancel.is_set():
                 self._status("Checking my work")
