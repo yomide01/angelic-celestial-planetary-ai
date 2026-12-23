@@ -1,8 +1,8 @@
-"""What kind of market is this, and what has been working in it? And: was Junior right?
+"""How is this market behaving NOW, and what has changed? And: was Junior right?
 
-profile()   how THIS market behaves, measured on its own recent history: its busy hours, its cost, how much of a normal day
-            is already used, where price sits in its range, where highs or lows line up (stops gather there), and how four
-            ways of trading would have done on it lately, after the spread. Evidence for the analyst, not orders: it decides.
+profile()   measures the market's own recent behaviour: how wild and how one-directional it is compared with before, what
+            happened lately after breaks, dips and range edges, its busy hours, how much of a normal day is used. Facts
+            only: no strategy is attached to a market here. What to do with them is the analyst's own thinking.
 remember()  keeps every analysis; score() looks later at what price really did, and says which were right and wrong.
 """
 from __future__ import annotations
@@ -17,24 +17,10 @@ from .trading import ema
 
 log = logging.getLogger("junior.market_fit")
 
-# What experience says about each kind of market. The measurements below it outrank it.
-CHARACTER = {
-    "forex": "Major currency pairs spend much of the day in ranges and respect yesterday's and the session's highs and lows; "
-             "breaks in quiet hours often fail, real moves start around the London and New York opens. The cost is small but so "
-             "are the moves: a target must be many times the spread. Big trends come from interest rates and live on H4 and D1.",
-    "metal": "Gold and silver run hard and overshoot: they often sweep an obvious high or low before the real move, so tight "
-             "stops just past equal highs or lows get taken. They need room, react to the dollar, yields and US news, and trend "
-             "well once they leave a range.",
-    "index": "Stock indices drift up over the long run and fall fast; dips in an uptrend get bought, and sharp drops can turn "
-             "in a V. The cash open (New York 09:30, or Frankfurt/London for European ones) sets the day; before it moves are "
-             "thin and often undone. Gaps matter.",
-    "crypto": "Crypto trades all week, moves on momentum and crowded positions: breaks with force tend to travel, long wicks mark "
-              "forced selling or buying, round numbers matter. Weekends are thin. The spread and swings are wide: give it room.",
-    "energy": "Oil and gas move on inventories and headlines, trend for days and jump: respect the weekly report and wide swings.",
-    "share": "Single shares gap on earnings and news and follow their index: only trade them in their exchange's hours.",
-}
-WAYS = {"pullback": "joining a trend on a pullback", "breakout": "going with a break of the recent range",
-        "failed break": "fading a break that failed", "range edge": "fading the edge of a range"}
+BEHAVIOUR = {"breakout": "went beyond the last 24 candles' range, following it",
+             "failed break": "poked beyond that range and closed back inside, going the other way",
+             "pullback": "dipped to its 20 average in a trend, going with the trend",
+             "range edge": "turned at the edge of a sideways range, going back in"}
 
 
 def kind_of(sym: str, info=None) -> str:
@@ -91,8 +77,8 @@ def how_ways_did(rates, spread: float, reward: float = 1.5, hold: int = 48) -> d
     tr = np.maximum(h[1:] - l[1:], np.maximum(np.abs(h[1:] - c[:-1]), np.abs(l[1:] - c[:-1])))
     a = ema(np.concatenate([[h[0] - l[0]], tr]), 27)
     fast, slow = ema(c, 20), ema(c, 50)
-    got: dict[str, list] = {w: [] for w in WAYS}
-    free = dict.fromkeys(WAYS, 0)
+    got: dict[str, list] = {w: [] for w in BEHAVIOUR}
+    free = dict.fromkeys(BEHAVIOUR, 0)
     for i, way, side in _entries(o, h, l, c, a, fast, slow):
         if i < free[way]:                        # one at a time, as a person would
             continue
@@ -114,32 +100,11 @@ def how_ways_did(rates, spread: float, reward: float = 1.5, hold: int = 48) -> d
         got[way].append((i, r - spread / risk))
     out = {}
     for w, rs in got.items():
-        if len(rs) >= 12:
-            v = np.array([x for _, x in rs])
-            half = len(v) // 2
-            out[w] = {"n": len(v), "won": float((v > 0).mean()), "avg": float(v.mean()),
-                      "early": float(v[:half].mean()), "late": float(v[half:].mean()),
-                      "err": float(v.std() / np.sqrt(len(v)))}
+        old, new = ([x for i, x in rs if (i >= len(c) * 0.7) == late] for late in (False, True))
+        if len(old) >= 10 and len(new) >= 6:
+            out[w] = {"old": (len(old), float(np.mean(np.array(old) > 0)), float(np.mean(old))),
+                      "new": (len(new), float(np.mean(np.array(new) > 0)), float(np.mean(new)))}
     return out
-
-
-def way_of(words: str) -> str:
-    """The measured approach a trader's words mean ("" = none of the four)."""
-    w = str(words or "").lower()
-    for pattern, way in (("pull", "pullback"), ("fail", "failed break"), ("sweep", "failed break"), ("fak", "failed break"),
-                         ("break", "breakout"), ("range", "range edge"), ("trend", "pullback")):
-        if pattern in w:
-            return way
-    return ""
-
-
-def verdict(w: dict) -> str:
-    """What a result is worth: most differences this small are luck."""
-    if w["avg"] - 1.6 * w["err"] > 0 and w["early"] > 0 and w["late"] > 0:
-        return "has paid, in both halves"
-    if w["avg"] + 1.6 * w["err"] < 0 and w["early"] < 0 and w["late"] < 0:
-        return "has lost, in both halves"
-    return "unproven: about break-even or luck"
 
 
 def profile(mt5, f: dict) -> dict:
@@ -162,6 +127,15 @@ def profile(mt5, f: dict) -> dict:
             busy = sorted(sorted(by, key=by.get, reverse=True)[:5])
             p["facts"].append(f"Busiest hours (chart clock): {', '.join(f'{x:02d}:00' for x in busy)}. This hour is normally "
                               f"{by.get(now, avg) / avg:.1f}x the average, the next {by.get((now + 1) % 24, avg) / avg:.1f}x.")
+    size, c = (E["rates"]["high"] - E["rates"]["low"]).astype(float), E["rates"]["close"].astype(float)
+    if len(c) > 200:
+        straight = lambda x: abs(x[-1] - x[0]) / max(1e-12, np.abs(np.diff(x)).sum())
+        moved = lambda x: f"{'+' if x[-1] >= x[0] else '-'}{say(abs(x[-1] - x[0]))}"
+        p["facts"].append(
+            f"Candles are now {size[-24:].mean() / size[-200:-24].mean():.1f}x the size they were before (last 24 against the 176 "
+            f"before). Last 24 candles: net {moved(c[-25:])}, directness {straight(c[-25:]):.2f}; the 24 before: net "
+            f"{moved(c[-49:-24])}, directness {straight(c[-49:-24]):.2f}; the 96 before that: net {moved(c[-145:-48])}, "
+            f"{straight(c[-145:-48]):.2f} (0 = back and forth, 1 = straight line).")
     p["facts"].append(f"The spread is {f['spread'] / E['atr'] * 100:.0f}% of an average {tf} candle.")
     day = mt5.copy_rates_from_pos(sym, mt5.TIMEFRAME_D1, 0, 21)
     if day is not None and len(day) > 10:
@@ -172,7 +146,7 @@ def profile(mt5, f: dict) -> dict:
     top, low = float(E["rates"]["high"][-n:].max()), float(E["rates"]["low"][-n:].min())
     p["place"] = (f["price"] - low) / max(1e-12, top - low)
     p["facts"].append(f"In the last {n} {tf} candles price ranged {say(low)}-{say(top)} and is now {p['place'] * 100:.0f}% of the way "
-                      "up it (selling low in a range or buying high in it is a poor location).")
+                      "up it.")
     p["pools"] = []
     for kind in ("high", "low"):
         pts = sorted(s["price"] for s in E["turns"] if s["kind"] == kind)
@@ -185,8 +159,7 @@ def profile(mt5, f: dict) -> dict:
             if x is not None:
                 group.append(x)
     for g in p["pools"]:
-        p["facts"].append(f"{g['n']} {g['kind']}s line up at {say(g['low'])}-{say(g['high'])}: many stops sit just "
-                          f"{'above' if g['kind'] == 'high' else 'below'}, so price often pokes through before turning.")
+        p["facts"].append(f"{g['n']} {g['kind']}s line up at {say(g['low'])}-{say(g['high'])} (other traders see that too).")
     f["fit"] = p
     return p
 
@@ -195,14 +168,14 @@ def as_text(f: dict) -> str:
     p = f.get("fit")
     if not p:
         return ""
-    out = [f"\n== What kind of market this is == {p['kind']}. {CHARACTER[p['kind']]}", *p["facts"]]
+    out = [f"\n== How {f['symbol']} ({p['kind']}) is behaving ==", *p["facts"]]
     if p["ways"]:
-        out.append(f"How simple versions of four approaches did on {f['symbol']} {f['names'][2]} over the last {p['days']:.0f} days, "
-                   "after the spread (average result per trade in R):")
-        out += [f"- {w} ({WAYS[w]}): {x['avg']:+.2f}R over {x['n']} trades, {x['won'] * 100:.0f}% won; first half {x['early']:+.2f}, "
-                f"second half {x['late']:+.2f} -> {verdict(x)}" for w, x in p["ways"].items()]
-        out.append("That is background, not a signal: mechanical, no judgement, and past results.")
-    mine = record(f["symbol"])
+        out.append(f"What followed on {f['names'][2]} when price... (share that then ran 1.5x further than it went against; 40% is what "
+                   f"chance gives) in the {p['days'] * 0.7:.0f} days before -> in the latest {p['days'] * 0.3:.0f} days:")
+        out += [f"- {BEHAVIOUR[w]}: {x['old'][1] * 100:.0f}% of {x['old'][0]} -> {x['new'][1] * 100:.0f}% of {x['new'][0]}"
+                for w, x in p["ways"].items()]
+        out.append("Behaviour shifts and small counts are mostly luck: evidence to weigh, not a rule to follow.")
+    mine = record(f)
     if mine:
         out.append(mine)
     return "\n".join(out)
@@ -310,10 +283,18 @@ def score(mt5, symbol: str = "") -> str:
     return head + "\n" + "\n".join(out)
 
 
-def record(symbol: str) -> str:
-    """One line on how Junior's own earlier ideas on this market went (for the analyst)."""
-    done = [r for r in _load() if r["symbol"] == symbol and r.get("result", {}).get("state") in ("won", "lost")][-6:]
-    if not done:
+def record(f: dict) -> str:
+    """Junior's own last view of this market and what price did since, so it can see what has changed."""
+    rows = [r for r in _load() if r["symbol"] == f["symbol"]]
+    if not rows:
         return ""
-    return "Your own last ideas here: " + "; ".join(
-        f"{r['decision']} ({r.get('approach') or '?'}) {'right' if r['result']['state'] == 'won' else 'wrong'}" for r in done) + "."
+    r, p = rows[-1], lambda x: f"{x:.{f['digits']}f}"
+    ago = (f["server_time"] - r["t"]) / 3600
+    what = "wait" if r["decision"] == "wait" else f"{r['decision']} at {p(r['entry'])} (stop {p(r['stop'])})"
+    out = (f"Your own last view, {ago:.1f} hours ago on {r['tf']}: {what}, leaning {r.get('bias')}, price {p(r['price'])} then and "
+           f"{p(f['price'])} now. Look afresh: don't defend it.")
+    done = [x for x in rows if x.get("result", {}).get("state") in ("won", "lost")][-6:]
+    if done:
+        out += " How your ideas here ended: " + "; ".join(
+            f"{x['decision']} ({x.get('approach') or '?'}) {'right' if x['result']['state'] == 'won' else 'wrong'}" for x in done) + "."
+    return out

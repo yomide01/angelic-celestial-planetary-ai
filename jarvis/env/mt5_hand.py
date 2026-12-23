@@ -312,11 +312,13 @@ class Dialog:
 
     def tab(self, has: int) -> None:
         """Go through the tabs until the one with this control shows."""
-        for _ in range(6):
-            if self.control(has):
-                return
+        for i in range(12):
+            end = time.time() + (0.3 if i < 6 else 0.8)          # a busy laptop shows the next tab late
+            while time.time() < end:
+                if self.control(has):
+                    return
+                time.sleep(0.04)
             _key("ctrl+tab")
-            time.sleep(0.2)
         raise HandError(f"'{self.title}' doesn't have the setting I need")
 
     def tick(self, cid: int, on: bool) -> None:
