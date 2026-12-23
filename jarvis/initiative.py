@@ -226,7 +226,7 @@ class Initiative:
         free = psutil.disk_usage("C:\\").free
         if free < 5e9:
             self.notice("disk", f"Drive C has only {free / 1e9:.1f} GB left.", 2, 86400)
-        from . import net
+        from .net import net
         if net.offline():
             self.offline_since = self.offline_since or time.time()
         elif self.offline_since:

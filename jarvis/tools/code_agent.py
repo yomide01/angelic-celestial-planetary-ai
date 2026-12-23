@@ -27,8 +27,8 @@ from pathlib import Path
 
 from . import gate, tool
 
-DEFAULT_MODELS = ["opencode/deepseek-v4.1-flash-free", "opencode/glm-5.3-flash-free", "opencode/big-pickle",
-                  "opencode/nemotron-3.5-super-vl-free", "google/gemini-3.8-flash", "groq/openai/gpt-oss-120b"]
+DEFAULT_MODELS = ["opencode/mimo-v2.6-flash-free", "opencode/big-pickle", "opencode/deepseek-v4.1-flash-free",
+                  "opencode/hy4-flash-free", "google/gemini-3.8-flash", "groq/openai/gpt-oss-120b"]   # measured 23 Dec 2026, fastest first
 DENY = ["git push*", "git reset --hard*", "rm -rf*", "rm -r *", "rmdir /s*", "rd /s*", "del /s*", "del /q /s*",
         "Remove-Item*-Recurse*", "format *", "shutdown*", "Restart-Computer*", "Stop-Computer*", "reg delete*",
         "*config.yaml*", "*AI BOT*", "*\\.junior\\*", "curl*| *sh*", "iwr*|*iex*"]
