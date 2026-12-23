@@ -2,10 +2,10 @@
 // The window is small (a faint dot) when idle and grows into the full face while Junior listens,
 // thinks or speaks. Everything outside the orb is transparent.
 const PALETTES = {
-  idle:      [[76, 201, 255], [124, 92, 255], [40, 255, 214]],
-  listening: [[64, 156, 255], [0, 229, 255], [150, 105, 255]],
-  thinking:  [[168, 110, 255], [255, 84, 205], [80, 140, 255]],
-  speaking:  [[40, 235, 210], [60, 170, 255], [190, 120, 255]],
+  idle:      [[76, 180, 200], [70, 120, 190], [60, 200, 170]],
+  listening: [[64, 156, 235], [40, 205, 225], [90, 125, 230]],
+  thinking:  [[80, 190, 160], [70, 140, 210], [150, 210, 130]],
+  speaking:  [[50, 215, 185], [60, 165, 230], [130, 225, 170]],
   asking:    [[255, 184, 77], [255, 122, 84], [255, 222, 128]],
   error:     [[255, 99, 88], [255, 60, 128], [255, 150, 90]],
 };
@@ -26,7 +26,7 @@ function size() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   if (!rpx) rpx = S * 0.26;
 }
-window.addEventListener('resize', size);
+window.addEventListener('resize', () => { size(); wake(); });
 size();
 
 window.junior = {
@@ -45,11 +45,12 @@ window.junior = {
     } else if (e.type === 'appear') {
       vis = 0;  // fade in gently instead of popping up
     }
+    wake();
   },
 };
 
-cv.addEventListener('mouseenter', () => { hover = true; });
-cv.addEventListener('mouseleave', () => { hover = false; });
+cv.addEventListener('mouseenter', () => { hover = true; wake(); });
+cv.addEventListener('mouseleave', () => { hover = false; wake(); });
 let downAt = null;
 cv.addEventListener('mousedown', (e) => { downAt = [e.screenX, e.screenY]; });
 cv.addEventListener('click', (e) => {
@@ -60,15 +61,15 @@ document.addEventListener('contextmenu', (e) => e.preventDefault());
 
 const rgba = (c, a) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${Math.max(0, a)})`;
 
-// battery: the orb only needs 60 fps while it's doing something; resting it draws 10 fps, and hidden almost never
-let lastDraw = 0;
+// battery: it moves only while Junior is doing something or you point at it. At rest the last picture simply stays (no work at all).
+let running = false, flow = 0;
+function wake() { if (!running) { running = true; last = performance.now(); requestAnimationFrame(frame); } }
+const near = (a, b, by) => Math.abs(a - b) < by;
+const settled = (glowTo, rTo) => state === 'idle' && !hover && vis > 0.99 && near(glow, glowTo, 0.01) && near(rpx, rTo, 0.3) && lvl < 0.01 &&
+  pal.every((c, k) => c.every((v, i) => near(v, PALETTES.idle[k][i], 2)));
 function frame(now) {
-  const resting = state === 'idle' && !hover && !panelOpen;
-  const gap = document.hidden ? 1000 : resting ? 100 : 0;
-  if (now - lastDraw < gap) { requestAnimationFrame(frame); return; }
-  lastDraw = now;
   const dt = Math.min(0.08, (now - last) / 1000); last = now;
-  const t = now / 1000;
+  const t = flow += dt;
   const target = PALETTES[state] || PALETTES.idle;
   for (let k = 0; k < 3; k++) for (let i = 0; i < 3; i++) pal[k][i] += (target[k][i] - pal[k][i]) * Math.min(1, dt * 5);
   lvl += (level - lvl) * Math.min(1, dt * 16);
@@ -171,9 +172,9 @@ function frame(now) {
   ctx.lineWidth = 1;
   ctx.beginPath(); ctx.arc(cx, cy, r, 0, 6.283); ctx.stroke();
 
-  requestAnimationFrame(frame);
+  if (settled(wantGlow, wantR)) running = false; else requestAnimationFrame(frame);
 }
-requestAnimationFrame(frame);
+wake();
 
 window.addEventListener('pywebviewready', async () => {
   const info = await api().ready();

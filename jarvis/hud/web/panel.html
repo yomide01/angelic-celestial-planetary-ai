@@ -1,56 +1,51 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <title>AAT Junior Panel</title>
+<!-- only Junior's own files run here ('unsafe-eval': pywebview builds its bridge with it); pages in a frame: this laptop only -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src http://localhost:* http://127.0.0.1:* https://localhost:* https://127.0.0.1:*; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
 <link rel="stylesheet" href="panel.css">
+<link rel="stylesheet" href="code.css">
 </head>
 <body>
 <div id="panel" class="hidden">
-  <section id="dock">
+  <section id="dock" aria-label="Junior's browser">
     <div id="dockbar">
-      <span class="dpip"></span>
-      <span class="dtitle">Junior's Browser</span>
+      <span class="dtitle">Junior's browser</span>
       <span id="dockhint"></span>
-      <button id="dsize" type="button" title="Bigger / smaller">&#x2922;</button>
-      <button id="dpop" type="button" title="Pop out into its own window">&#x29C9;</button>
-      <button id="dclose" type="button" title="Put the browser away (it keeps its pages)">&times;</button>
     </div>
-    <div id="slot"><span>Opening the page...</span></div>
-    <div id="grip" title="Drag to resize"></div>
+    <div id="slot"><span>Opening the page</span></div>
   </section>
-  <div id="chat">
-    <header>
-      <span class="pip"></span>
+  <section id="work" aria-label="Code"></section>
+  <div id="chatsash" class="sash v" role="separator" aria-orientation="vertical"></div>
+  <main id="chat">
+    <header id="head">
       <span class="name">Junior</span>
-      <span id="status">Ready</span>
-      <button id="codebtn" type="button" title="Junior's coding workspace">&lt;/&gt;<i id="codedot"></i></button>
-      <button id="close" type="button" title="Hide (Esc)">&times;</button>
+      <span id="status" role="status"></span>
     </header>
-    <div id="log"><div class="hint" id="empty">Type anything. Or just say "Junior" followed by your request; you don't need to open this.</div></div>
-    <div id="code">
-      <div id="codehead"><span id="codeproj">No project yet</span><button id="codeback" type="button">Back to chat</button></div>
-      <div id="codebody">
-        <ul id="codefiles"></ul>
-        <div id="codemain">
-          <div id="codeview" class="hidden"><div id="codevname"></div><pre id="codevtext"></pre></div>
-          <div id="codelog"><div class="hint">Ask Junior to build something: every file it writes and every command it runs shows up here, live.</div></div>
-        </div>
-      </div>
-    </div>
-    <div id="card" class="hidden"></div>
-    <div id="toast" class="hidden"></div>
+    <div id="log" tabindex="-1"><div id="thread"></div></div>
+    <button id="latest" type="button" hidden></button>
+    <div id="cards"></div>
+    <div id="toast" role="status" hidden></div>
     <form id="bar" autocomplete="off">
-      <button id="mic" type="button" title="Speak instead">
-        <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>
-      </button>
-      <input id="input" placeholder="Message Junior..." spellcheck="true">
-      <button id="send" type="submit" title="Send (Enter)">
-        <svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M3 20.5 21 12 3 3.5 3 10l12 2-12 2z"/></svg>
-      </button>
+      <textarea id="input" rows="1" placeholder="Message Junior" aria-label="Message Junior" spellcheck="true"></textarea>
+      <div id="tools">
+        <button id="mic" class="ib" type="button" title="Speak instead" aria-label="Speak instead"></button>
+        <span id="hint"></span>
+        <button id="stop" class="ib" type="button" title="Stop (Esc)" aria-label="Stop" hidden></button>
+        <button id="send" type="submit" title="Send (Enter)" aria-label="Send" disabled></button>
+      </div>
     </form>
-  </div>
+  </main>
+  <div id="grip" title="Drag to resize"></div><div id="gripx"></div><div id="gripy"></div>
 </div>
+<script src="icons.js"></script>
+<script src="highlight.js"></script>
+<script src="markdown.js"></script>
+<script src="editor.js"></script>
+<script src="code.js"></script>
 <script src="panel.js"></script>
 </body>
 </html>

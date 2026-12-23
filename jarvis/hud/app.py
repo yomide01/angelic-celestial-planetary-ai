@@ -9,17 +9,20 @@ from __future__ import annotations
 
 import ctypes
 import datetime
+import hmac
 import json
 import logging
 import os
 import queue
 import re
+import secrets
 import socket
 import subprocess
 import sys
 import threading
 import time
 import uuid
+import urllib.parse
 import webbrowser
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -31,8 +34,10 @@ DOT_TITLE, PANEL_TITLE = "AAT Junior", "AAT Junior Panel"
 DOT = 56                       # the face when idle: a small, faint orb (px)
 FACE_BIG = 210                 # the full face while Junior listens, thinks or speaks (px)
 ACTIVE = ("listening", "thinking", "speaking", "asking")
-PANEL_W, PANEL_H = 372, 480
+PANEL_W, PANEL_H = 430, 620     # the chat on its own, until you drag it to another size
+CHAT_MIN = (340, 380)
 DOCK_DEFAULT, DOCK_MIN = (1000, 600), (700, 420)   # the panel while Junior's browser is inside it
+CODE_DEFAULT, CODE_MIN = (1180, 690), (420, 420)   # the panel while the Code view is open
 PORT = 47391
 STATE_FILE = DATA / "hud_state.json"
 GREY = (240, 240, 240)
@@ -63,6 +68,7 @@ TOOL_LABELS = {
     "play_music": "Finding the music", "plan": "Planning", "step": "Next step", "use_tools": "Getting the right tools",
     "ask_user": "Asking you", "code_project": "Setting up the project", "code_run": "Running the code",
     "code_agent": "Coding", "subagents": "Putting my team on it", "windows_skills": "Working in Windows", "video": "Working on the video", "blender": "Working in 3D", "code_check": "Testing the code", "code_proposal": "Planning the build",
+    "edit_file": "Editing a file",
     "ide": "Working in VS Code", "install": "Installing", "listening": "Adjusting my ears",
     "learn_my_voice": "Learning your voice", "voice_status": "Checking my ears",
 }
@@ -199,6 +205,29 @@ SNOOZE = re.compile(_LEAD + rf"(?:snooze(?: (?:it|that|am|the alarm))?(?: (?:for
                     rf"remind me (?:again )?(?:in {_SPAN}|later)|remind me again)\W*(?:(?:{_SOFT})\b\W*)*$", re.I)
 
 
+def safe_link(url) -> str:
+    """A link from a reply or a web page, if it's one the browser may open: a web address or an email address, nothing else."""
+    url = str(url or "").strip()
+    if len(url) > 2000 or re.search(r"[\x00-\x20\x7f<>\"`\\^{}|]", url):
+        return ""
+    try:
+        u = urllib.parse.urlsplit(url)
+        if u.scheme.lower() in ("http", "https") and u.hostname and not u.username and not u.password:
+            return url
+        if u.scheme.lower() == "mailto" and re.fullmatch(r"[^@/?]+@[\w.-]+", urllib.parse.unquote(u.path)):
+            return f"mailto:{u.path}"          # just the address: no ready-made text, no attachments
+    except ValueError:
+        pass
+    return ""
+
+
+def local_link(url) -> str:
+    """The same for the code preview: only a site running on this laptop."""
+    url = safe_link(url)
+    host = (urllib.parse.urlsplit(url).hostname or "").lower() if url else ""
+    return url if host in ("localhost", "127.0.0.1", "::1") else ""
+
+
 class Bridge:
     """Functions the dot and panel (JavaScript) can call."""
 
@@ -235,9 +264,66 @@ class Bridge:
     def code_file(self, rel):
         return self._hud.code_file(str(rel))
 
+    # the Code view (hud/workbench.py): a project is always a name in Documents\\Code, a path is always inside it
     def code_state(self):
-        proj = self._hud.ctx.extra.get("last_project") or ""
-        return {"project": proj, "files": self._hud.project_files(proj)}
+        return self._hud.bench.state()
+
+    def code_choose(self, project):
+        return self._hud.bench.choose(project)
+
+    def code_tree(self, project):
+        return self._hud.bench.tree(project)
+
+    def code_read(self, project, rel):
+        return self._hud.bench.read(project, rel)
+
+    def code_save(self, project, rel, text, known, encoding, eol, force):
+        return self._hud.bench.save(project, rel, text, known, encoding, eol, force is True)
+
+    def code_new(self, project, rel):
+        return self._hud.bench.new_file(project, rel)
+
+    def code_search(self, project, query, case, word):
+        return self._hud.bench.search(project, query, bool(case), bool(word))
+
+    def code_changes(self, project):
+        return self._hud.bench.changes(project)
+
+    def code_diff(self, project, rel, base):
+        return self._hud.bench.diff(project, rel, "junior" if base == "junior" else "git")
+
+    def code_commit(self, project, message):
+        return self._hud.bench.commit(project, message)
+
+    def code_problems(self, project, rel):
+        return self._hud.bench.problems(project, rel)
+
+    def code_run(self, project, command):
+        return self._hud.bench.run(project, command)
+
+    def code_stop(self, rid):
+        return self._hud.bench.stop(rid)
+
+    def code_vscode(self, project):
+        return self._hud.open_in_vscode(project)
+
+    def code_browse(self, url):
+        return self._hud.preview_in_browser(url)
+
+    def code_mode(self, on):
+        threading.Thread(target=self._hud.set_code_mode, args=(bool(on),), daemon=True).start()
+        return True
+
+    def panel_resize(self, grow_w, grow_h):
+        threading.Thread(target=self._hud.resize_panel, args=(float(grow_w), float(grow_h)), daemon=True).start()
+        return True
+
+    def panel_max(self):
+        threading.Thread(target=self._hud.toggle_max, daemon=True).start()
+        return True
+
+    def history(self):
+        return self._hud.past_messages()
 
     hide = hide_panel
 
@@ -253,9 +339,10 @@ class Bridge:
         return self._hud.save_keys(keys if isinstance(keys, dict) else {})
 
     def open_url(self, url):
-        if url in KEY_PAGES.values():
+        url = safe_link(url)
+        if url:
             webbrowser.open(url)
-        return True
+        return bool(url)
 
     # Junior's browser inside the panel
     def dock_slot(self, x, y, w, h, inner_w):
@@ -311,6 +398,12 @@ class Hud:
         self.docked = False                               # Junior's browser is showing inside the panel
         self.browser_floating = False                     # you popped it out into its own window
         self.dock_size = tuple(self._state_get("dock_size") or DOCK_DEFAULT)
+        self.chat_size = tuple(self._state_get("chat_size") or (PANEL_W, PANEL_H))
+        self.code_size = tuple(self._state_get("code_size") or CODE_DEFAULT)
+        self.coding = False                               # the Code view is open in the panel
+        self._before_max = None                           # the size to go back to after "maximise"
+        self._tool_no = 0
+        self._tools_open: dict[str, list[tuple[int, str]]] = {}      # actions that have started and not finished: name -> (number, detail)
         self._dock_lock = threading.RLock()
         self._slot = None                                 # where the browser area is inside the panel
         self.stealth = False
@@ -355,7 +448,9 @@ class Hud:
         self.ctx.extra["hud"] = self
         from ..screen_context import ScreenContext
         self.ctx.extra["screen"] = ScreenContext()          # which app/window you're using (no screenshots)
-        self.ctx.extra["on_tool_done"] = self.on_tool_done   # feeds the Code tab
+        self.ctx.extra["on_tool_done"] = self.on_tool_done   # feeds the activity list and the Code view
+        from .workbench import Workbench
+        self.bench = Workbench(self.ctx, self.emit_sure, self.ask_panel)
         from ..brains import build_helpers
         self.ctx.extra["helpers"] = BrainRouter(build_helpers(self.cfg), None, notify=lambda m: None)
 
@@ -421,6 +516,14 @@ class Hud:
         if event["type"] in ("state", "config", "panel"):
             self._js(self.dot, event)
 
+    def emit_sure(self, **event):
+        """For things that mustn't get lost when the display is behind (a command's output): wait for room."""
+        if self.panel:
+            try:
+                self._jsq.put((self.panel, f"window.junior && window.junior.onEvent({json.dumps(event)})"), timeout=5)
+            except queue.Full:
+                pass
+
     def set_state(self, state: str, text: str | None = None):
         self.state = state
         ev = {"type": "state", "state": state}
@@ -441,7 +544,8 @@ class Hud:
     def info(self) -> dict:
         from . import winutil
         return {"name": self.name, "short": self.short, "wake": self.listener.wake_ready,
-                "transparent": self.transparent,
+                "transparent": self.transparent, "user": self.user,
+                "state": self.state, "docked": self.docked, "coding": self.coding,
                 "hotkey": winutil.pretty_hotkey(self.hotkey_text) if self.hotkey_ok else ""}
 
     def config_changed(self):
@@ -530,14 +634,58 @@ class Hud:
                 winutil.hide_window(self.hwnd_dot)
                 self.dot_shown = False
 
-    def _panel_size(self) -> tuple[int, int]:
-        """The chat panel's size: small for chatting, wider and taller while Junior's browser sits inside it."""
+    def _size_kind(self) -> str:
+        return "code" if self.coding else "dock" if self.docked else "chat"
+
+    def _limits(self, kind: str) -> tuple[tuple[int, int], tuple[int, int]]:
         from . import winutil
-        if not self.docked:
-            return PANEL_W, PANEL_H
         wl, wt, wr, wb = winutil.work_area()
-        w, h = self.dock_size
-        return max(DOCK_MIN[0], min(int(w), wr - wl - 12)), max(DOCK_MIN[1], min(int(h), wb - wt - 12))
+        low = max(CODE_MIN, DOCK_MIN) if kind == "code" and self.docked else {"chat": CHAT_MIN, "dock": DOCK_MIN, "code": CODE_MIN}[kind]
+        return low, (wr - wl - 12, wb - wt - 12)
+
+    def _panel_size(self) -> tuple[int, int]:
+        """The panel's size: small for chatting, wider and taller for the Code view or while Junior's browser sits inside it.
+        Each has its own size, remembered from the last time you dragged it."""
+        kind = self._size_kind()
+        (lw, lh), (mw, mh) = self._limits(kind)
+        w, h = getattr(self, f"{kind}_size")
+        return max(min(lw, mw), min(int(w), mw)), max(min(lh, mh), min(int(h), mh))
+
+    def _set_size(self, w: float, h: float):
+        kind = self._size_kind()
+        (lw, lh), (mw, mh) = self._limits(kind)
+        size = (max(min(lw, mw), min(int(w), mw)), max(min(lh, mh), min(int(h), mh)))
+        setattr(self, f"{kind}_size", size)
+        self._state_set(f"{kind}_size", list(size))
+        if self.panel_open:
+            self._relayout_panel()
+
+    def resize_panel(self, grow_w: float, grow_h: float):
+        """You dragged the panel's edge or corner."""
+        w, h = self._panel_size()
+        self._before_max = None
+        self._set_size(w + grow_w, h + grow_h)
+
+    def toggle_max(self):
+        """As big as the screen allows, and back."""
+        kind, size = self._size_kind(), self._panel_size()
+        big = self._limits(kind)[1]
+        if size[0] >= big[0] - 8 and size[1] >= big[1] - 8:
+            back = self._before_max if self._before_max and self._before_max[0] == kind else None
+            self._before_max = None
+            self._set_size(*(back[1] if back else {"chat": (PANEL_W, PANEL_H), "dock": DOCK_DEFAULT, "code": CODE_DEFAULT}[kind]))
+        else:
+            self._before_max = (kind, size)
+            self._set_size(*big)
+
+    def set_code_mode(self, on: bool):
+        """The Code view opened or closed: it needs more room than the chat."""
+        if on == self.coding:
+            return
+        was = self._panel_size()
+        self.coding = on
+        if self.panel_open and self._panel_size() != was:
+            self._relayout_panel()
 
     def _place_panel(self):
         from . import winutil
@@ -575,9 +723,10 @@ class Hud:
     def _relayout_panel(self):
         """Resize/move the open panel (hidden for a blink: WebView2 loses see-through if resized while shown)."""
         from . import winutil
+        mine = winutil.foreground() == self.hwnd_panel
         winutil.hide_window(self.hwnd_panel)
         self._place_panel()
-        self._raw_show(self.hwnd_panel, activate=False)
+        self._raw_show(self.hwnd_panel, activate=mine)       # (you keep typing where you were)
 
     def dock_browser(self, focus: bool = False):
         """Show Junior's browser inside the chat panel (whenever Junior uses its browser)."""
@@ -639,15 +788,8 @@ class Hud:
 
     def resize_dock(self, grow_w: float, grow_h: float):
         """You dragged the panel's corner: grow (or shrink) the panel and the browser inside it."""
-        from . import winutil
-        if not self.docked:
-            return
-        wl, wt, wr, wb = winutil.work_area()
-        w = max(DOCK_MIN[0], min(int(self._panel_size()[0] + grow_w), wr - wl - 12))
-        h = max(DOCK_MIN[1], min(int(self._panel_size()[1] + grow_h), wb - wt - 12))
-        self.dock_size = (w, h)
-        self._state_set("dock_size", [w, h])
-        self._relayout_panel()
+        if self.docked:
+            self.resize_panel(grow_w, grow_h)
 
     def cycle_dock_size(self):
         from . import winutil
@@ -655,10 +797,11 @@ class Hud:
         sizes = [(860, 520), (1040, 640), (wr - wl - 24, wb - wt - 24)]
         cur = self._panel_size()
         nxt = next((s for s in sizes if s[0] > cur[0] + 10), sizes[0])
-        self.dock_size = nxt
-        self._state_set("dock_size", list(nxt))
         if self.docked:
-            self._relayout_panel()
+            self._set_size(*nxt)
+        else:
+            self.dock_size = nxt
+            self._state_set("dock_size", list(nxt))
 
     def show_panel(self, focus: bool = True):
         from . import winutil
@@ -782,6 +925,9 @@ class Hud:
         if self.voice_perm:
             pid = self.voice_perm
             answer = yes_or_no(text)
+            if answer and time.time() - getattr(self, "fed_at", 0) < 60:
+                log.warning("a yes from a played recording doesn't count as yours")
+                return
             if answer is not None:
                 self.answer_permission(pid, answer, "your voice")
             else:
@@ -807,15 +953,18 @@ class Hud:
         self.listener.resume()
         return True
 
-    def _answers_permission(self, text: str, voice: bool) -> bool:
+    def _answers_permission(self, text: str, voice: bool, remote: bool = False) -> bool:
         """You typed "yes" / "no" while a yes/no question is on the panel: that's its answer, not a new request."""
         if voice or not self.permissions or STOP_NOW.match(text):
             return False
         answer = yes_or_no(text)
         if answer is None or len(text.split()) > 8:
             return False
+        if answer and remote:
+            log.warning("a yes through the control socket doesn't count: only you can allow something")
+            return True
         self.memory.add_message("user", text)
-        self.answer_permission(list(self.permissions)[-1], answer, "typing")
+        self.answer_permission(list(self.permissions)[-1], answer, "the control socket" if remote else "typing")
         return True
 
     def on_heard_nothing(self, follow_up: bool):
@@ -894,7 +1043,8 @@ class Hud:
         return False
 
     # ── doing the work ──
-    def submit(self, text: str, voice: bool = False):
+    def submit(self, text: str, voice: bool = False, remote: bool = False):
+        """remote: it came through the control socket, so it can never allow anything."""
         if tells_secret(text):
             # A password / code was said or typed: it goes no further than this line.
             if self.busy:
@@ -908,7 +1058,7 @@ class Hud:
             return
         if getattr(self, "alarm_ringing", False) and self._alarm_reply(text, voice):
             return                    # the alarm first: "snooze" isn't the answer to an open question
-        if self._answers_question(text) or self._answers_permission(text, voice):
+        if self._answers_question(text) or self._answers_permission(text, voice, remote):
             return
         if self._alarm_reply(text, voice):
             return
@@ -1107,6 +1257,7 @@ class Hud:
                     self.set_state("idle")
 
     def _answer(self, text: str, voice: bool, context: str = "") -> bool:
+        self._tools_open.clear()
         self.set_state("thinking")
         failed = False
         try:
@@ -1156,7 +1307,7 @@ class Hud:
             # a scheduled job (cron): do it now, as if you had just asked (it waits for any task that's running)
             rep = f", repeats {item['repeat']}" if item.get("repeat", "none") != "none" else ""
             log.info("scheduled task %s due: %s", item["id"], item["text"][:80])
-            self.emit(type="reply", text=f"🗓 Scheduled task #{item['id']}{rep}: {item['text']}{late}")
+            self.emit(type="reply", kind="task", text=f"{item['text']}{late} (task #{item['id']}{rep})")
             threading.Thread(target=windows_notification, args=("AAT Junior - Scheduled task", item["text"] + late),
                              daemon=True).start()
             self.jobs.put({"kind": "ask", "voice": not self.locked, "text": item["text"],
@@ -1165,8 +1316,8 @@ class Hud:
             return
         self.memory.add_message("assistant", f"[{label.lower()}] {item['text']}{late}")
         ring = item["kind"] in ("alarm", "timer") and not missed
-        self.emit(type="reply", text=f"⏰ {label}: {item['text']}{late}" +
-                  ("\n(Say or type \"stop\", or \"snooze\".)" if ring else ""))
+        self.emit(type="reply", kind=item["kind"], text=f"{item['text']}{late}" +
+                  ("\n\nSay or type \"stop\", or \"snooze\"." if ring else ""))
         threading.Thread(target=windows_notification, args=(f"AAT Junior - {label}", item["text"] + late),
                          daemon=True).start()
         if ring:
@@ -1179,7 +1330,7 @@ class Hud:
         text = {"low": f"Battery is at {percent}%. Plug in the charger soon.",
                 "critical": f"Battery is very low: {percent}%. Plug in now or save your work.",
                 "full": f"Battery is full ({percent}%). You can unplug the charger."}[level]
-        self.emit(type="reply", text="🔋 " + text)
+        self.emit(type="reply", kind="battery", text=text)
         threading.Thread(target=windows_notification, args=("AAT Junior - Battery", text), daemon=True).start()
         if not self.locked or level == "critical":
             self._announce(text)
@@ -1291,7 +1442,18 @@ class Hud:
             label = f"{'Opening' if name == 'open_app' else 'Closing'} {args['name']}"
         if name in ("power", "updates") and args.get("action"):
             label = f"{label}: {str(args['action']).replace('_', ' ')}"
-        self.emit(type="tool", label=label)
+        try:
+            self.bench.before_tool(name, args or {})      # how the files were, so the Code view can show what changed
+        except Exception:
+            log.exception("couldn't note the files")
+        detail = self._detail(name, args or {})
+        with self._dock_lock:
+            self._tool_no += 1
+            no = self._tool_no
+            self._tools_open.setdefault(name, []).append((no, detail))
+        self.emit(type="tool", label=label, name=name, id=no, detail=detail)
+        if name in self.CODE_TOOLS and name != "read_file":
+            self.emit(type="code_start", id=no, title=self._code_title(name, args or {}))
         if self.hcfg.get("hide_while_working", True) and name in HIDE_TOOLS:
             self.enter_stealth()
 
@@ -1299,48 +1461,86 @@ class Hud:
     CODE_TOOLS = {"code_project", "code_run", "install", "write_file", "edit_file", "read_file", "code_check",
                   "code_proposal", "ide", "code_agent"}
 
+    @staticmethod
+    def _detail(name: str, args: dict) -> str:
+        """What exactly an action is about, in one line (the command, the file, the address), without secrets."""
+        from ..core.redact import redact
+        if name in ("ask_user", "remember", "forget"):
+            return ""
+        what = next((str(args[k]) for k in ("command", "path", "source", "url", "query", "package", "target", "name", "project", "question", "task")
+                     if isinstance(args.get(k), (str, int)) and str(args[k]).strip()), "")
+        act = str(args.get("action") or "")
+        line = f"{act.replace('_', ' ')} {what}".strip() if act and name not in ("open_app", "close_app") else what
+        return redact(re.sub(r"\s+", " ", line))[:180]
+
+    @staticmethod
+    def _code_title(name: str, args: dict) -> str:
+        if name in ("write_file", "edit_file", "read_file"):
+            return f"{name.replace('_', ' ')}: {Path(str(args.get('path', ''))).name}"
+        if name == "code_run":
+            return f"$ {args.get('command', '')}"[:200]
+        if name == "install":
+            return f"install {args.get('package', '')} ({args.get('manager', '')})"
+        what = {"code_project": "project", "code_check": "checks", "code_agent": "coding", "ide": "VS Code", "code_proposal": "plan"}.get(name, name)
+        return " ".join(str(x) for x in (what, args.get("action"), args.get("name") or args.get("project")) if x)[:200]
+
     def on_tool_done(self, name: str, args: dict, out: str):
+        from ..core.redact import redact
+        args, out = args or {}, str(out)
+        ok = not re.match(r"\W*(error|refused|not run|failed|the user said no)", out, re.I)
+        detail = self._detail(name, args)
+        with self._dock_lock:
+            waiting = self._tools_open.get(name) or []     # lookups run side by side and end in any order
+            mine = next((w for w in waiting if w[1] == detail), waiting[-1] if waiting else None)
+            if mine:
+                waiting.remove(mine)
+        no = mine[0] if mine else 0                        # (refused before it began: there's no row to finish)
+        self.emit(type="tool_done", id=no, name=name, ok=ok, label=TOOL_LABELS.get(name, "Working"), detail=detail,
+                  out=redact(out[:1500]) if name not in ("ask_user", "recall", "remember") else "")
         if name not in self.CODE_TOOLS:
             return
         proj = self.ctx.extra.get("last_project") or ""
-        if name in ("write_file", "edit_file", "read_file"):
-            title = f"{name.replace('_', ' ')}: {Path(str(args.get('path', ''))).name}"
-        elif name == "code_run":
-            title = f"$ {args.get('command', '')}"
-        elif name == "install":
-            title = f"install {args.get('package', '')} ({args.get('manager', '')})"
-        else:
-            what = {"code_project": "project", "code_check": "checks", "code_agent": "coding", "ide": "VS Code",
-                    "code_proposal": "plan"}.get(name, name)
-            title = " ".join(str(x) for x in (what, args.get("action"), args.get("name") or args.get("project")) if x)
-        self.emit(type="code", title=title[:200], out=str(out)[-4000:], project=proj,
-                  files=self.project_files(proj), ok=not str(out).lower().startswith(("error", "refused")))
+        self.emit(type="code", id=no, title=self._code_title(name, args), out=out[-4000:], project=proj, files=self.project_files(proj), ok=ok)
 
     @staticmethod
     def project_files(proj: str) -> list[str]:
+        from .workbench import walk
         root = Path(proj) if proj else None
-        if not root or not root.is_dir():
-            return []
-        skip = {".venv", ".git", "__pycache__", "node_modules", ".pytest_cache", "dist", "build", ".next"}
-        found = []
-        for p in sorted(root.rglob("*")):
-            rel = p.relative_to(root)
-            if any(part in skip for part in rel.parts) or not p.is_file():
-                continue
-            found.append(str(rel).replace("\\", "/"))
-            if len(found) >= 80:
-                break
-        return found
+        return walk(root, 80)[0] if root and root.is_dir() else []
 
     def code_file(self, rel: str) -> str:
-        root = Path(self.ctx.extra.get("last_project") or "")
-        p = (root / rel).resolve()
-        if not root.is_dir() or root.resolve() not in p.parents or not p.is_file():
-            return "(can't open that file)"
+        """A file of the project being worked on (plain text, for older pages)."""
+        r = self.bench.read(Path(self.ctx.extra.get("last_project") or "").name, rel)
+        return str(r.get("text", ""))[:60000] if r["ok"] else "(can't open that file)"
+
+    def open_in_vscode(self, project) -> dict:
+        from ..tools.coding import code_project
+        from .workbench import Outside, root_of
         try:
-            return p.read_text(encoding="utf-8", errors="replace")[:60000]
-        except OSError as e:
-            return f"(can't read it: {e})"
+            said = code_project(self.ctx, "open", root_of(project).name)
+        except (Outside, OSError) as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": not said.startswith("Error"), "error": said}
+
+    def preview_in_browser(self, url) -> dict:
+        """The project's page in Junior's own browser, next to the code. Only a site running on this laptop."""
+        url = local_link(url)
+        if not url:
+            return {"ok": False, "error": "Only a page running on this laptop (localhost) opens here."}
+
+        def go():
+            try:
+                from ..browser_pane import get_browser
+                get_browser().open(url)
+            except Exception:
+                log.exception("couldn't open the preview")
+        threading.Thread(target=go, name="preview", daemon=True).start()
+        return {"ok": True}
+
+    def past_messages(self, limit: int = 40) -> list[dict]:
+        """The end of the last conversation, for "Show earlier messages"."""
+        rows = [m for m in self.memory.recent_messages(limit) if str(m.get("content") or "").strip()]
+        return [{"role": "you" if m["role"] == "user" else "junior", "text": str(m["content"])[:6000]} for m in rows]
 
     # ── permissions (buttons in the panel, or say yes/no) ──
     def request_permission(self, question: str) -> bool:
@@ -1376,12 +1576,23 @@ class Hud:
         self.voice_perm = None
         self.listener.cancel()
         self.permissions.pop(pid, None)
-        self.emit(type="permission_done")
+        self.emit(type="permission_done", id=pid)
         if by_voice and not was_open:
             self.hide_panel()
         if restealth:
             self.enter_stealth()
         self.set_state("thinking")
+        return answered and entry["ok"]
+
+    def ask_panel(self, question: str) -> bool:
+        """The same yes/no card for a command you typed in the Code view's terminal. No voice, and Junior's own work isn't touched."""
+        pid = uuid.uuid4().hex[:10]
+        entry = {"ev": threading.Event(), "ok": False, "question": question}
+        self.permissions[pid] = entry
+        self.emit_sure(type="permission", id=pid, question=question)
+        answered = entry["ev"].wait(180)
+        self.permissions.pop(pid, None)
+        self.emit_sure(type="permission_done", id=pid)
         return answered and entry["ok"]
 
     def answer_permission(self, pid: str, ok: bool, by: str = "?"):
@@ -1601,6 +1812,10 @@ class Hud:
         self.quitting = True
         threading.Timer(3.0, lambda: os._exit(0)).start()      # whatever hangs below, it does close
         self.speaker.stop()
+        try:
+            self.bench.close()        # commands started in the Code view's terminal
+        except Exception:
+            pass
         try:
             self.router.local.stop()
         except Exception:
@@ -1839,6 +2054,38 @@ class Hud:
 
 
 # ── process plumbing ──
+class CleanLog:
+    """A file for crash texts, without keys, passwords or card numbers. Written line by line, so nothing slips through in halves."""
+
+    def __init__(self, path: Path):
+        self._f, self._part, self._lock = open(path, "a", encoding="utf-8"), "", threading.Lock()
+
+    def write(self, text: str) -> int:
+        from ..core.redact import redact
+        with self._lock:
+            lines = (self._part + text).split("\n")
+            self._part = lines.pop()
+            if len(self._part) > 65536:
+                lines, self._part = [*lines, self._part], ""
+            if lines:
+                try:
+                    clean = redact("\n".join(lines))
+                except Exception:
+                    clean = "[an error text that couldn't be cleaned: not kept]"
+                self._f.write(clean + "\n")
+                self._f.flush()
+        return len(text)
+
+    def flush(self):
+        self._f.flush()
+
+    def fileno(self) -> int:
+        return self._f.fileno()
+
+    def isatty(self) -> bool:
+        return False
+
+
 def setup_logging():
     DATA.mkdir(parents=True, exist_ok=True)
     handler = RotatingFileHandler(DATA / "hud.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
@@ -1849,7 +2096,7 @@ def setup_logging():
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
     if sys.stderr is None:
-        sys.stderr = open(DATA / "hud_errors.log", "a", encoding="utf-8")
+        sys.stderr = CleanLog(DATA / "hud_errors.log")
 
 
 def claim_single_instance():
@@ -1887,7 +2134,7 @@ def _feed_wav(hud: Hud, path: str):
         audio = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)
     silence = np.zeros(FRAME * 12, dtype=np.int16)
     audio = np.concatenate([audio, silence])
-    hud.listener.test_feed = True
+    hud.listener.test_feed, hud.fed_at = True, time.time() + len(audio) / 16000
     try:
         for i in range(0, len(audio) - FRAME + 1, FRAME):
             hud.listener.q.put(audio[i:i + FRAME].copy())
@@ -1896,20 +2143,60 @@ def _feed_wav(hud: Hud, path: str):
         hud.listener.test_feed = False
 
 
-def serve_instance_requests(server: socket.socket, hud: Hud):
+def new_token() -> bytes:
+    """The control socket's secret for this run, in a file only this Windows account can read. Any program can reach the port,
+    and so can a web page; without this they could give me orders."""
+    token = secrets.token_hex(16)
+    try:
+        (DATA / "control.token").write_text(token, encoding="ascii")
+    except OSError:
+        log.exception("couldn't write control.token: the control socket only answers \"show\" this time")
+    return token.encode()
+
+
+def read_command(conn: socket.socket, token: bytes) -> bytes | None:
+    """One line: "<token> <command>". Only the bare "show" (a second start of the app) needs no token. None: ignore it."""
+    got, end = b"", time.monotonic() + 3          # in all, so a slow or silent program can't hold the line
+    while b"\n" not in got and len(got) < 65536:
+        left = end - time.monotonic()
+        if left <= 0:
+            return None
+        conn.settimeout(left)
+        try:
+            part = conn.recv(65536 - len(got))
+        except OSError:
+            return None
+        if not part:
+            break
+        got += part
+    if b" HTTP/1." in got:                         # a web page trying its luck
+        return None
+    cmd = got.split(b"\n", 1)[0].strip()
+    if cmd == b"show":
+        return cmd
+    secret, _, rest = cmd.partition(b" ")
+    if not hmac.compare_digest(secret, token) or not rest.strip():
+        if cmd:
+            log.warning("ignored a program on the control socket that didn't know the token")
+        return None
+    conn.settimeout(10)                            # for the reply
+    return rest.strip()
+
+
+def serve_instance_requests(server: socket.socket, hud: Hud, token: bytes):
     while True:
         try:
             conn, _ = server.accept()
             with conn:
-                cmd = conn.recv(4096).strip()
-                if not hud.hwnd_panel:
+                cmd = read_command(conn, token)
+                if cmd is None or not hud.hwnd_panel:
                     continue
                 if cmd.startswith(b"ask "):  # local automation: same as typing in the panel
                     text = cmd[4:].decode("utf-8", "replace").strip()
                     if text:
                         hud.show_panel(focus=False)
                         hud.emit(type="you", text=text)
-                        hud.submit(text, voice=False)
+                        hud.submit(text, voice=False, remote=True)
                 elif cmd.startswith(b"hear ") and hud.hcfg.get("debug_listen"):
                     # debug only: play a 16 kHz mono WAV into the ears as if it came from the microphone
                     threading.Thread(target=_feed_wav, args=(hud, cmd[5:].decode()), daemon=True).start()
@@ -1939,9 +2226,9 @@ def serve_instance_requests(server: socket.socket, hud: Hud):
                 elif cmd == b"pending":   # the approval questions waiting for an answer (testing)
                     conn.sendall(json.dumps([{"id": k, "question": v.get("question", "")}
                                              for k, v in list(hud.permissions.items())]).encode())
-                elif cmd in (b"answer yes", b"answer no"):   # same as the Allow / Deny buttons
+                elif cmd == b"answer no":   # same as the Deny button. There is no "yes" here: only you can allow something
                     for pid in list(hud.permissions):
-                        hud.answer_permission(pid, cmd.endswith(b"yes"), "the test socket")
+                        hud.answer_permission(pid, False, "the control socket")
                 elif cmd == b"stop":   # same as Esc / saying "stop"
                     hud.stop()
                 elif cmd.startswith(b"tasks"):   # recent tasks with their recorded actions (testing)
@@ -1997,7 +2284,7 @@ def main():
 
     from . import winutil
     hud = Hud()
-    threading.Thread(target=serve_instance_requests, args=(server, hud), daemon=True).start()
+    threading.Thread(target=serve_instance_requests, args=(server, hud, new_token()), daemon=True).start()
     icon = winutil.ensure_icon(WEB / "junior.ico")
     bridge = Bridge(hud)
     wl, wt, wr, wb = winutil.work_area()

@@ -2,7 +2,7 @@
 
 A separate small process (so it can never freeze or crash Junior): a full-screen, transparent, click-through,
 always-on-top window that draws
-  - a glowing border round the screen and a banner "AAT Junior is using your computer - press Esc to stop",
+  - a thin border round the screen and a small banner "AAT Junior is using your computer - press Esc to stop",
   - Junior's own pointer (an orange arrow) that glides to where Junior is about to act, with a ripple on clicks.
 It is excluded from screenshots (SetWindowDisplayAffinity), so Junior's eyes see the apps, not the overlay.
 
@@ -55,17 +55,18 @@ def main():
     except Exception:
         pass
 
-    border = [cv.create_rectangle(2 + i * 3, 2 + i * 3, W - 3 - i * 3, H - 3 - i * 3,
-                                  outline=c, width=3, state="hidden")
-              for i, c in enumerate((ACCENT, "#ffb066", "#ffd2a3"))]
-    bw = 520
-    banner_bg = cv.create_rectangle(W / 2 - bw / 2, 0, W / 2 + bw / 2, 30, fill="#1d1d1f", outline=ACCENT,
-                                    width=2, state="hidden")
-    banner = cv.create_text(W / 2, 15, text="", fill="#ffffff", font=("Segoe UI", 10, "bold"), state="hidden")
+    border = [cv.create_rectangle(1, 1, W - 2, H - 2, outline=ACCENT, width=3, state="hidden")]
+    banner_bg = cv.create_rectangle(0, 0, 0, 0, fill="#1d1e1e", width=0, state="hidden")
+    banner = cv.create_text(W / 2, 17, text="", fill="#ffffff", font=("Segoe UI", 10), state="hidden")
+
+    def say(text: str):
+        cv.itemconfigure(banner, text=text)
+        x0, _, x1, _ = cv.bbox(banner) or (W / 2, 0, W / 2, 0)      # as wide as its words
+        cv.coords(banner_bg, x0 - 16, 3, x1 + 16, 32)
     arrow_shape = [0, 0, 0, 22, 6, 17, 10, 26, 14, 24, 10, 16, 17, 16]
     pos = [W / 2, H / 2]
     arrow = cv.create_polygon(*arrow_shape, fill=ACCENT, outline="#ffffff", width=2, state="hidden")
-    tag = cv.create_text(0, 0, text="Junior", fill=ACCENT, font=("Segoe UI", 8, "bold"), anchor="nw",
+    tag = cv.create_text(0, 0, text="Junior", fill=ACCENT, font=("Segoe UI Semibold", 8), anchor="nw",
                          state="hidden")
     ripples: list = []
     anim = {"from": pos[:], "to": pos[:], "t0": 0.0, "ms": 1.0}
@@ -107,12 +108,11 @@ def main():
                     return
                 if k == "show":
                     visible(True)
-                    if c.get("text"):
-                        cv.itemconfigure(banner, text=c["text"])
+                    say(c.get("text") or cv.itemcget(banner, "text"))
                 elif k == "hide":
                     visible(False)
                 elif k == "text":
-                    cv.itemconfigure(banner, text=c.get("text", ""))
+                    say(c.get("text", ""))
                 elif k == "move":
                     anim.update({"from": pos[:], "to": [float(c["x"]), float(c["y"])], "t0": time.time(),
                                  "ms": max(1.0, float(c.get("ms", 350)))})
