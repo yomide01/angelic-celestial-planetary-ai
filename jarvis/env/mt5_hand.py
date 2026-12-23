@@ -146,6 +146,18 @@ def _toolbar() -> list:
 
 
 def menu(*names: str) -> None:
+    """Choose File > New Chart and the like. A menu sometimes closes itself again as it opens, so it gets a second go."""
+    try:
+        _menu(names)
+    except HandError as e:
+        log.info("%s; once more", e)
+        ready()
+        time.sleep(0.5)
+        _seen.clear()                            # the toolbar's place is looked up afresh
+        _menu(names)
+
+
+def _menu(names: tuple[str, ...]) -> None:
     for i, n in enumerate(names):
         end = time.time() + 2.5
         while True:
@@ -175,6 +187,7 @@ def _new_chart() -> int:
         if new:
             h = new.pop()
             _own[h] = "plain"
+            _remember()                          # at once: a chart of mine must never look like the user's later
             return h
         time.sleep(0.2)
     raise HandError("MT5 didn't open a new chart")

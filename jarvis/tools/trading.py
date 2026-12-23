@@ -195,12 +195,13 @@ def setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
     from ..env import computer as pc
     from ..env import mt5_hand as hand
     from ..env.desktop import DesktopError
-    from . import analyst
+    from . import analyst, market_fit
     names = analyst.LADDER[entry_tf]
     with _lock:
         mt5 = connect(ctx)
         sym = _symbol(mt5, symbol)
         f = analyst.gather(mt5, sym, names)
+        market_fit.profile(mt5, f)
         account = _mode(mt5, mt5.account_info())
     trouble = (hand.HandError, pc.WrongWindow, DesktopError)
     shots, chart, note = [], 0, ""
@@ -228,6 +229,7 @@ def setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
             view["dropped"] = f"price moved to {live.bid} while I was thinking, past the stop or the first target"
             view.update(decision="wait", entry=None, stop=None, targets=[])
     said = analyst.write_up(view, f)
+    market_fit.remember(f, view, by)
     pic, drawn = None, ""
     if chart:
         try:
@@ -316,10 +318,11 @@ EXEC_ACTIONS = ("order", "close", "modify")
       "Documents\\Trading\\Reports. discover: which trading platforms are installed / running and the account type. "
       "mt5_chart: show symbol + timeframe in MT5 (e.g. XAUUSD, M30) on Junior's own chart. chart_picture: look at the MT5 "
       "chart in front (or symbol + timeframe) and answer question about it. clear_drawings: close Junior's analysis charts. "
-      "analyse: raw indicator numbers per timeframe. account, quote, symbols, positions, orders, history (days). size: lots "
+      "analyse: raw indicator numbers per timeframe. scorecard: every analysis you made (symbol = only that market) against what "
+      "price really did afterwards, right or wrong - use it when asked how good your analyses are. account, quote, symbols, positions, orders, history (days). size: lots "
       "for risk_percent between entry and sl. chart: TradingView in your browser - ONLY when the user asks for TradingView. "
       "open_terminal: show MT5.",
-      {"action": {"type": "string", "enum": ["setup", "report", "discover", "mt5_chart", "chart_picture",
+      {"action": {"type": "string", "enum": ["setup", "report", "scorecard", "discover", "mt5_chart", "chart_picture",
                                              "clear_drawings", "account", "analyse", "quote", "symbols",
                                              "positions", "orders", "history", "size", "chart", "open_terminal"]},
        "timeframe": {"type": "string", "description": "M1 M5 M15 M30 H1 H4 D1 W1"},
@@ -537,6 +540,9 @@ def _market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15"
         acc = mt5.account_info()
         cfg = ctx.cfg.get("trading") or {}
         max_risk = float(cfg.get("max_risk_percent", 2.0))
+        if action == "scorecard":
+            from . import market_fit
+            return market_fit.score(mt5, _symbol(mt5, symbol) if symbol else "")
         if action == "account":
             pos = mt5.positions_get() or []
             return (f"{_mode(mt5, acc)} account {acc.login} on {acc.server} ({acc.company}). Balance {acc.balance:.2f} "

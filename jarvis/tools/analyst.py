@@ -17,6 +17,7 @@ import time
 
 import numpy as np
 
+from . import market_fit
 from .trading import atr, ema, rsi
 
 log = logging.getLogger("junior.analyst")
@@ -124,25 +125,30 @@ def as_text(f: dict) -> str:
                    + ", ".join(f"EMA{k} {p(v)}" for k, v in d["ema"].items()))
         before: dict = {}
         turns = []
-        for s in d["turns"]:
+        for s in d["turns"][-(16 if n == ent else 9):]:
             was = before.get(s["kind"])
             order = "" if was is None else "higher " if s["price"] > was else "lower "       # plain fact, so it isn't misread
             before[s["kind"]] = s["price"]
             turns.append(f"{s.get('id', '') + ' ' if s.get('id') else ''}{order}{s['kind']} {p(s['price'])} "
                          f"({when(s['t'], daily)}{', leg still running' if s.get('running') else ''})")
         out.append("Turning points, oldest first (each compared with the one before of its kind): " + "; ".join(turns))
-        k = 36 if n == ent else 18
+        k = 24 if n == ent else 8 if n == mid else 6
         out.append("Last candles, open high low close (the last one is still forming):\n" + "\n".join(
             f"{when(int(b['time']), daily)} {p(b['open'])} {p(b['high'])} {p(b['low'])} {p(b['close'])}"
             for b in d["rates"][-k:]))
-    return "\n".join(out)
+    return "\n".join(out) + market_fit.as_text(f)
 
 
 TASK = """You are an experienced discretionary trader analysing one market for one person. Think for yourself: read \
 what price has actually been doing, who is in control, where traders are likely trapped or waiting, what each \
-timeframe is telling you and whether they agree. Use whatever approach fits THIS market now (trend, pullback, range, \
-breakout, failed breakout, reversal, liquidity sweep, supply and demand...): no fixed recipe, and don't lean on an \
-indicator as the reason. Standing aside is a real answer: take a trade only when you would genuinely take it yourself, \
+timeframe is telling you and whether they agree.
+
+Fit the strategy to the market. First settle what this market is doing now (trending, ranging, breaking out, turning, or \
+just quiet before its busy hours) and what kind of market it is; then pick the approach that suits BOTH. What works on a \
+stock index can be wrong on a currency pair. Weigh the measured results given for this very market: don't use an approach \
+that has lost here unless something specific on the chart makes this case different, and say what; "unproven" decides \
+nothing either way. Mind the location (don't sell the bottom of a range or buy its top unless it's a real break), the \
+hour, and stops that sit where everybody's stops sit. No fixed recipe, and an indicator is never the reason. Standing aside is a real answer: take a trade only when you would genuinely take it yourself, \
 and say "wait" when price is in the middle of nowhere, the timeframes fight, or the reward doesn't pay for the risk.
 
 Rules for the numbers: use only prices from the data. Entry, stop and targets are exact prices. The stop goes where \
@@ -155,18 +161,24 @@ Reply with ONE JSON object and nothing else:
  "bias": "up" | "down" | "sideways",
  "timeframes": {"<tf>": "one sentence on what this timeframe is doing, with its key prices"},
  "story": "3-5 plain sentences: how price got here, what matters now, and why this decision",
+ "regime": "trending" | "ranging" | "breaking out" | "turning" | "quiet",
+ "approach": "pullback" | "breakout" | "failed break" | "range edge" | "reversal" | "other",
+ "why_fits": "why this approach (or standing aside) suits THIS market at this moment, using what was measured",
  "setup": "short name in your own words",
  "order": "market" | "limit" | "stop",
  "entry": number, "stop": number, "targets": [number, number],
  "why_entry": "...", "why_stop": "...", "why_targets": "...",
  "against": "the best argument AGAINST your view",
  "invalid_if": "what would prove it wrong, with a price",
- "wait_for": "if waiting: exactly what you want to see, with prices, for a buy and for a sell",
+ "wait_for": "if waiting: exactly what you want to see, in one or two sentences",
+ "plans": [{"side": "buy" | "sell", "approach": "...", "when": "what must happen first", "entry": number, "stop": number, "target": number}],
  "confidence": 1-10,
  "levels": [{"price": number, "why": "max 4 words"}],
  "zones": [{"low": number, "high": number, "from": "s4", "why": "max 4 words"}],
  "trendlines": [{"from": "s3", "to": "s7", "why": "max 4 words"}]}
-For "wait", leave out setup, order, entry, stop, targets and their reasons. levels: 1-3 that matter most. zones: 0-2. \
+For "wait", leave out setup, order, entry, stop, targets and their reasons, and give 1-2 plans: what you'd do if price \
+does what you're waiting for, each paying at least 1.5 times its risk (no plan is better than a poor one). For a trade, \
+leave out plans and wait_for. levels: 1-3 that matter most. zones: 0-2. \
 trendlines: 0-2, only through turning points of the entry timeframe by their id (two highs or two lows), and only when \
 the line is really respected."""
 
@@ -192,7 +204,7 @@ def think(router, f: dict, charts: bytes | None = None, question: str = "", canc
     best, best_wrong, name = None, None, ""
     avoid: set[str] = set()
     for _ in range(4):
-        brain, resp = router.complete(messages, role="planner", max_tokens=3000 if history else 4000, cancel=cancel, prefer_not=frozenset(avoid))
+        brain, resp = router.complete(messages, role="planner", max_tokens=2600 if history else 3600, cancel=cancel, prefer_not=frozenset(avoid))
         said = resp.choices[0].message.content or ""
         view = _json_from(said)
         if not view or view.get("decision") not in ("buy", "sell", "wait"):
@@ -228,7 +240,9 @@ def tidy(v: dict) -> dict:
         v[k] = _num(v.get(k))
     t = v.get("targets")
     v["targets"] = [x for x in (_num(i) for i in (t if isinstance(t, list) else [t])) if x is not None][:3]
-    for k in ("levels", "zones", "trendlines"):
+    if isinstance(v.get("wait_for"), dict):      # some models split it by side
+        v["wait_for"] = " ".join(f"For a {k}: {x}" for k, x in v["wait_for"].items())
+    for k in ("levels", "zones", "trendlines", "plans"):
         v[k] = [x for x in v.get(k) or [] if isinstance(x, dict)] if isinstance(v.get(k), list) else []
     v["timeframes"] = v["timeframes"] if isinstance(v.get("timeframes"), dict) else {}
     for k, x in v.items():                       # code works out the reward itself; odd dashes don't speak well
@@ -245,7 +259,7 @@ def tidy(v: dict) -> dict:
 def known_prices(f: dict) -> np.ndarray:
     got = [f["price"], *f["marks"].values()]
     for n, d in f["tf"].items():
-        k = 36 if n == f["names"][2] else 18
+        k = 24 if n == f["names"][2] else 8
         got += [s["price"] for s in d["turns"]] + list(d["ema"].values())
         for c in ("open", "high", "low", "close"):
             got += [float(x) for x in d["rates"][c][-k:]]
@@ -314,6 +328,14 @@ def check(v: dict, f: dict) -> list[str]:
             v["order"] = "stop" if gap > 0 else "limit"
     elif not v.get("wait_for"):
         wrong.append("you're waiting, but wait_for doesn't say what for")
+    if side == "wait":
+        for q in v["plans"]:
+            q["entry"], q["stop"], q["target"] = _num(q.get("entry")), _num(q.get("stop")), _num(q.get("target"))
+            said = plan_trouble(q, f)
+            if said:
+                q["bad"] = True
+                wrong.append(f"plan to {q.get('side')}: {said}")
+    wrong += fits(v, f)
     for x in list(v["levels"]):
         x["price"] = _num(x.get("price"))
         if x["price"] is None or np.abs(places - x["price"]).min() > 0.6 * a:
@@ -354,6 +376,61 @@ def check(v: dict, f: dict) -> list[str]:
     return wrong
 
 
+def plan_trouble(q: dict, f: dict) -> str:
+    """Why an "if this happens" plan can't be right (empty = fine)."""
+    p, a = (lambda x: f"{x:.{f['digits']}f}"), f["tf"][f["names"][2]]["atr"]
+    if q.get("side") not in ("buy", "sell") or None in (q["entry"], q["stop"], q["target"]):
+        return "it needs side, entry, stop and target as numbers"
+    up = 1 if q["side"] == "buy" else -1
+    risk, gain = (q["entry"] - q["stop"]) * up, (q["target"] - q["entry"]) * up
+    if risk <= 0 or gain <= 0:
+        return f"entry {p(q['entry'])}, stop {p(q['stop'])}, target {p(q['target'])} are on the wrong sides of each other"
+    if risk < max(3 * f["spread"], 0.4 * a):
+        return f"its stop is only {p(risk)} away, inside normal noise (ATR {p(a)})"
+    if gain / risk < 1.45:
+        return f"it pays only {gain / risk:.2f} times the risk (needs 1.5): find a better one or leave it out"
+    return ""
+
+
+def fits(v: dict, f: dict) -> list[str]:
+    """Does the strategy suit this market, and are entry and stop in a sensible place? Hints: the model decides."""
+    p, fit = (lambda x: f"{x:.{f['digits']}f}"), f.get("fit") or {}
+    E, out = f["tf"][f["names"][2]], []
+    a = E["atr"]
+    trade = v["decision"] in ("buy", "sell")
+    for what, words, reason in ([("your approach", v.get("approach") or v.get("setup"), v.get("why_fits"))] if trade else
+                                [(f"your plan to {q.get('side')}", q.get("approach"), v.get("why_fits")) for q in v["plans"]
+                                 if not q.get("bad")]):
+        way = market_fit.way_of(words)
+        w = (fit.get("ways") or {}).get(way)
+        if w and market_fit.verdict(w).startswith("has lost") and not re.search(
+                r"\blost\b|losing|despite|although|even though|this case|this time", str(reason or ""), re.I):
+            out.append(f"soft: {what} is a {way}, which has lost on {f['symbol']} {f['names'][2]} in both halves of the test "
+                       f"({w['avg']:+.2f}R a trade): choose what suits this market, or say in why_fits what makes this case different")
+    if trade and None not in (v["entry"], v["stop"]):
+        up = 1 if v["decision"] == "buy" else -1
+        n = min(48, len(E["rates"]))
+        top, low = float(E["rates"]["high"][-n:].max()), float(E["rates"]["low"][-n:].min())
+        at = (v["entry"] - low) / max(1e-12, top - low)
+        if (at < 0.2 if up < 0 else at > 0.8) and market_fit.way_of(v.get("approach")) != "breakout":
+            out.append(f"soft: that's {'selling near the bottom' if up < 0 else 'buying near the top'} of the last {n} candles' range "
+                       f"({p(low)}-{p(top)}) without a break: a poor location")
+        for g in fit.get("pools") or []:
+            edge = g["low"] if up > 0 else g["high"]
+            if g["kind"] == ("low" if up > 0 else "high") and 0 <= (edge - v["stop"]) * up < 0.5 * a:
+                out.append(f"soft: the stop {p(v['stop'])} is just {'below' if up > 0 else 'above'} {g['n']} {g['kind']}s at "
+                           f"{p(g['low'])}-{p(g['high'])}, where everybody's stops are and price often pokes through: give it more "
+                           "room (and check the reward still pays) or wait for that poke")
+    said = [(n, str(t)) for n, t in v["timeframes"].items() if n in f["tf"]] + [(f["names"][2], str(v.get("why_entry") or ""))]
+    for n, text in said:
+        for how, k in re.findall(r"(?<!close )(?<!closes )(?<!break )(?<!breaks )\b(above|below)\s+(?:both\s+|the\s+|its\s+)*EMA\s?(20|50|200)\b",
+                                 text, re.I):
+            e = f["tf"][n]["ema"].get(int(k))
+            if e and abs(f["price"] - e) > 0.1 * f["tf"][n]["atr"] and (f["price"] > e) != (how.lower() == "above"):
+                out.append(f"soft: on {n} price {p(f['price'])} is {'above' if f['price'] > e else 'below'} EMA{k} ({p(e)}), not {how.lower()} it")
+    return out
+
+
 def misread(v: dict, f: dict) -> list[str]:
     """"lower low 3582.33" when that low was higher than the one before it: said wrong about the chart."""
     real: dict = {}
@@ -384,7 +461,8 @@ def usable(v: dict, wrong: list[str]) -> dict:
     v["trendlines"] = [x for x in v["trendlines"] if f"trendline {x.get('from')}-{x.get('to')}" not in bad]
     if "zone" in bad:
         v["zones"] = []
-    trade = [w for w in wrong if not w.startswith(("soft:", "level", "trendline", "zone", "a zone", "these prices", "you're waiting"))]
+    v["plans"] = [q for q in v["plans"] if not q.get("bad")][:2] if v["decision"] == "wait" else []
+    trade = [w for w in wrong if not w.startswith(("soft:", "level", "trendline", "zone", "a zone", "these prices", "you're waiting", "plan to"))]
     if v["decision"] != "wait" and trade:
         v["dropped"] = f"{v['decision']} at {v['entry']}: " + "; ".join(trade)
         v["decision"], v["entry"], v["stop"], v["targets"] = "wait", None, None, []
@@ -396,8 +474,19 @@ def write_up(v: dict, f: dict) -> str:
     p = lambda x: f"{x:.{f['digits']}f}"
     out = [f"{f['symbol']} at {p(f['price'])}. My read: {v.get('bias', '?')}. {v.get('story', '')}"]
     out += [f"- {n}: {t}" for n, t in v["timeframes"].items()]
+    fit = f.get("fit") or {}
+    way = market_fit.way_of(v.get("approach") or v.get("setup"))
+    w = (fit.get("ways") or {}).get(way) if v["decision"] != "wait" else None
+    out.append(f"Strategy for this market ({fit.get('kind', '?')}, {v.get('regime') or '?'}): "
+               f"{v.get('approach') or 'none' if v['decision'] != 'wait' else 'stand aside for now'}. {v.get('why_fits') or ''}")
+    if w:
+        out.append(f"Measured: a simple {way} here made {w['avg']:+.2f}R a trade over {w['n']} trades ({market_fit.verdict(w)}).")
     if v["decision"] == "wait":
         out.append(f"Decision: WAIT, no trade now. {v.get('wait_for') or ''}")
+        for q in v["plans"]:
+            r = abs(q["target"] - q["entry"]) / abs(q["entry"] - q["stop"])
+            out.append(f"Plan to {q['side']} ({q.get('approach') or 'plan'}) only if {q.get('when') or 'it triggers'}: entry "
+                       f"{p(q['entry'])}, stop {p(q['stop'])}, target {p(q['target'])} ({r:.1f}R).")
         if v.get("dropped"):
             out.append(f"(I dropped an idea that didn't hold up against the real prices: {v['dropped']}.)")
     else:

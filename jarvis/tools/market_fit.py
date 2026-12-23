@@ -13,7 +13,7 @@ import time
 
 import numpy as np
 
-from .trading import atr, ema
+from .trading import ema
 
 log = logging.getLogger("junior.market_fit")
 
@@ -123,6 +123,16 @@ def how_ways_did(rates, spread: float, reward: float = 1.5, hold: int = 48) -> d
     return out
 
 
+def way_of(words: str) -> str:
+    """The measured approach a trader's words mean ("" = none of the four)."""
+    w = str(words or "").lower()
+    for pattern, way in (("pull", "pullback"), ("fail", "failed break"), ("sweep", "failed break"), ("fak", "failed break"),
+                         ("break", "breakout"), ("range", "range edge"), ("trend", "pullback")):
+        if pattern in w:
+            return way
+    return ""
+
+
 def verdict(w: dict) -> str:
     """What a result is worth: most differences this small are luck."""
     if w["avg"] - 1.6 * w["err"] > 0 and w["early"] > 0 and w["late"] > 0:
@@ -226,7 +236,10 @@ def remember(f: dict, view: dict, by: str) -> None:
     _save(rows)
 
 
-def outcome(row: dict, h, l, c) -> dict:
+TF_SECONDS = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400, "W1": 604800}
+
+
+def outcome(row: dict, h, l, c, seconds: float) -> dict:
     """What happened after an analysis, from the candles since. {"state": open|won|lost|missed|right|wrong|flat, "say"}"""
     p = lambda x: f"{x:.{row['digits']}f}"
     if not len(c):
@@ -234,10 +247,10 @@ def outcome(row: dict, h, l, c) -> dict:
     if row["decision"] == "wait":
         up, down = float(h.max()) - row["price"], row["price"] - float(l.min())
         far = 4 * row["atr"]
-        if len(c) < 24 and max(up, down) < far:
+        if max(up, down) < far and seconds < 12 * TF_SECONDS.get(row["tf"], 3600):       # 12 candles of its own timeframe
             return {"state": "open", "say": "still too early to judge the wait"}
         if max(up, down) < far:
-            return {"state": "right", "say": "price went nowhere much: waiting was right"}
+            return {"state": "right", "say": "price went nowhere much: nothing was missed"}
         return {"state": "flat", "say": f"price then moved {p(max(up, down))} {'up' if up > down else 'down'}: "
                                         f"{'its bias agreed' if row.get('bias') == ('up' if up > down else 'down') else 'it had not leaned that way'}"}
     side = 1 if row["decision"] == "buy" else -1
@@ -274,7 +287,8 @@ def score(mt5, symbol: str = "") -> str:
                 r = mt5.copy_rates_range(row["symbol"], mt5.TIMEFRAME_M15, row["t"], int(time.time()) + 86400)
             if r is not None:
                 r = r[r["time"] > row["t"]]
-                row["result"] = outcome(row, *(r[k].astype(float) for k in ("high", "low", "close")))
+                row["result"] = outcome(row, *(r[k].astype(float) for k in ("high", "low", "close")),
+                                        seconds=float(r["time"][-1] - row["t"]) if len(r) else 0.0)
     _save(rows)
     rows = [r for r in rows if not symbol or r["symbol"] == symbol]
     if not rows:
