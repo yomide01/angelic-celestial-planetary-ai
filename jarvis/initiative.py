@@ -271,6 +271,12 @@ class Initiative:
             self.seen[kind] = time.time()
             self.events.append((time.time(), kind, what, weight, still))
         log.info("noticed (%s, %d): %s", kind, weight, what[:200])
+        he = self.hud.ctx.extra.get("character")
+        if he:
+            try:
+                he.feel("noticed", kind=kind, what=what)
+            except Exception:
+                log.exception("his feelings about it")
 
     def _run(self):
         from .hud import winutil
@@ -532,11 +538,40 @@ class Initiative:
                 return False
             urgent = max(e[3] for e in fresh) >= 3
             last = max([t for t, _ in self.said[-1:] + self.greeted[-1:]], default=0)
-            today = sum(now - t < 86400 for t, _ in self.said)
+            today = sum(now - t < 86400 for t, _ in self.said) + self._thoughts()
         gap = 90 if urgent else float(self.cfg.get("initiative_gap_minutes", 15)) * 60
         rest = 20 if urgent and not self.fails else max(20, self.wait)
         return (now - last > gap and now - self.last_try > rest and today < (16 if urgent else 10)
                 and self.hud.router.mode == "online" and self._good_moment(idle, urgent))
+
+    # ── the same allowance, for the character's own thoughts ──
+    def _thoughts(self) -> int:
+        """How often the character asked a model in the last day: his thoughts and my remarks come out of one budget."""
+        he = self.hud.ctx.extra.get("character")
+        return sum(time.time() - t < 86400 for t in list(he.thoughts)) if he else 0
+
+    def may_think(self) -> bool:
+        """May the character ask a model now? Never while I'm asking, never soon after a refusal, never beyond the day's ten."""
+        with self.lock:
+            today = sum(time.time() - t < 86400 for t, _ in self.said)
+            return (bool(self.cfg.get("initiative", True)) and not self.thinking and not self.events and self.hud.router.mode == "online"
+                    and time.time() - self.last_try > max(60, self.wait) and today + self._thoughts() < 10 and not self.hud.busy and self.hud.jobs.empty())
+
+    def think_for(self, messages: list) -> dict:
+        """One small background question for the character (what he wants to do and thinks)."""
+        from .core.orchestrator import _json_from
+        with self.lock:
+            self.thinking, self.last_try = True, time.time()
+        try:
+            _, resp = self.hud.ctx.extra["helpers"].complete(lambda b: messages, max_tokens=700, role="fast", background=True)
+            self.fails, self.wait = 0, 300.0
+            return _json_from(resp.choices[0].message.content or "") or {}
+        except Exception:
+            self.fails += 1
+            self.wait = min(3600.0, 300.0 * 2 ** (self.fails - 1))
+            raise
+        finally:
+            self.thinking, self.last_try = False, time.time()
 
     def _seen_now(self) -> str:
         """What's on the screen, without the titles of private pages."""
@@ -549,6 +584,7 @@ class Initiative:
     def ask(self, situation: str, room: int = 260) -> dict:
         """What would a thoughtful friend say here? {"say": text or None, "do": a look-up it wants to make first, or None}"""
         h, now = self.hud, time.time()
+        he = h.ctx.extra.get("character")
         facts = "; ".join(t for _, _, t in h.memory.profile_facts()[:12])
         talk = "\n".join(f"{m['role']}: {m['content'][:180]}" for m in h.memory.recent_messages(6))
         with self.lock:
@@ -577,6 +613,7 @@ class Initiative:
              (f"About them: {facts}\n" if facts else "") + "".join(x + "\n" for x in (self._seen_now(), self.day.brief()) if x) +
              (f"\nLast conversation:\n{talk}\n" if talk else "") +
              (f"\nWhat you already said on your own today: {earlier}\n" if earlier else "") +
+             (f"\n{he.brief()}\n" if he else "") +
              f"\nWhat happened: {situation}"}]
         from .core.orchestrator import _json_from
         for more in (0, 700):              # a model that thinks first can run out of room before its answer

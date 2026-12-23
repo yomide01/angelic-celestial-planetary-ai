@@ -262,11 +262,29 @@ class LiveEyes:
             if now - self.owner_seen > 60:
                 self.owner_since = now
             self.owner_seen = now
+            saw_owner(now)
         if any(d["name"] != "owner" for d in faces):
             self.others_seen = now
 
 
 live: LiveEyes | None = None
+on_owner = None              # called with the seconds since last time whenever a look that was happening anyway recognised the owner
+_owner_at = 0.0
+
+
+def saw_owner(now: float | None = None, again: float = 60.0):
+    """A look recognised the owner's face. Told once a minute at most; the camera is never opened for this."""
+    global _owner_at
+    now = now or time.time()
+    gap, before = now - _owner_at, _owner_at
+    if gap < again:
+        return
+    _owner_at = now
+    if on_owner is not None:
+        try:
+            on_owner(gap if before else 0.0)
+        except Exception:
+            log.exception("couldn't tell him you were seen")
 
 
 def grab(frames: int = 1, gap: float = 0.0) -> list:
@@ -540,11 +558,13 @@ def check_owner(ctx) -> bool | None:
         seen = time.time() - live.owner_seen < 3
         if seen:
             ctx.extra["owner_present"] = datetime.datetime.now().strftime("%H:%M")
+            saw_owner()
         return seen
     faces = eng.faces(grab(2, 0.15)[-1])
     seen = any(d["name"] == "owner" for d in faces)
     if seen:
         ctx.extra["owner_present"] = datetime.datetime.now().strftime("%H:%M")
+        saw_owner()
     return seen
 
 
@@ -617,6 +637,7 @@ def eyes(ctx, action: str, question: str = "", name: str = "", seconds: float = 
     faces = eng.faces(img)
     if any(d["name"] == "owner" for d in faces):
         ctx.extra["owner_present"] = datetime.datetime.now().strftime("%H:%M")
+        saw_owner()
     summary = describe_faces(faces)
     if action == "who":
         return summary + ("" if eng.known else " (I haven't learned anyone's face yet: say 'learn my face'.)")

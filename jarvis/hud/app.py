@@ -436,6 +436,7 @@ class Hud:
         self.ctx = ToolContext(cfg=self.cfg, memory=self.memory, router=self.router, watcher=self.watcher,
                                confirm=self.request_permission, notify=self.notice, on_tool=self.on_tool)
         self.taskbar = None
+        self.character = None                             # Junior's own character, and the pixel man he can be (character.py)
         self.speaker = Speaker(self.cfg, on_level=self.level)
         self.listener = Listener(self, self.cfg)
         if self._state_get("ears_off"):
@@ -526,6 +527,7 @@ class Hud:
 
     def set_state(self, state: str, text: str | None = None):
         self.state = state
+        self.him("on_state", state)
         ev = {"type": "state", "state": state}
         if text:
             ev["text"] = text
@@ -536,6 +538,9 @@ class Hud:
         if v > 0 and abs(v - self._last_level) < 0.03:
             return
         self._last_level = v
+        if self.is_man():
+            self.character.body.level(v)                  # his mouth
+            return
         self._js(self.dot, {"type": "level", "v": round(float(v), 3)})
 
     def notice(self, text: str):
@@ -555,6 +560,36 @@ class Hud:
 
     def config_changed(self):
         self.emit(type="config", **self.info())
+
+    # ── the pixel man ──
+    def is_man(self) -> bool:
+        """Is Junior the pixel man right now (and not the orb)?"""
+        return self.character is not None and self.character.body.on
+
+    def him(self, what: str, *a, **k):
+        """Let the character know. Whatever goes wrong in there never reaches the work."""
+        if self.character is not None:
+            try:
+                return getattr(self.character, what)(*a, **k)
+            except Exception:
+                log.exception("character: %s", what)
+        return None
+
+    def _start_character(self):
+        from ..character import Character
+        from ..tools import eyes
+        from . import winutil
+        from .body import Body
+        mind = Character(self)
+        mind.body = Body(on_click=self.toggle_panel, orb_at=lambda: tuple(v - DOT // 2 for v in self.face_anchor) if self.face_anchor else None,
+                         changed=self.update_dot, blocked=lambda: [winutil.get_rect(self.hwnd_panel)] if self.panel_open else [],
+                         private=lambda: bool(mind.last.get("private")), event=lambda kind: self.him("feel", kind), x=self._state_get("man_x"),
+                         keep=lambda x: self._state_set("man_x", round(x)), dark=lambda: {"dark": True, "light": False}.get(self._state_get("theme")))
+        self.character = self.ctx.extra["character"] = mind
+        eyes.on_owner = lambda away: self.him("feel", "seen", away=away)      # only when a look that happens anyway recognises you
+        mind.body.start(mind.form)
+        mind.start()
+        self.update_dot()
 
     # ── window plumbing ──
     def _edges(self, hwnd):
@@ -614,6 +649,12 @@ class Hud:
             return
         with self._face_lock:
             active = self.state in ACTIVE
+            if self.is_man():             # he takes the orb's place; he sees to it himself that he isn't in your way
+                if self.dot_shown:
+                    winutil.hide_window(self.hwnd_dot)
+                    self.dot_shown = False
+                self.character.body.show(not (self.locked or self.stealth or self.user_hid_dot or self.fullscreen and not active))
+                return
             centered = self.centered and not self.panel_open
             out_of_your_way = ((self.fullscreen or self.user_busy) and not active and not self.panel_open
                                and not centered)
@@ -695,7 +736,7 @@ class Hud:
     def _place_panel(self):
         from . import winutil
         pw, ph = self._panel_size()
-        l, t, r, b = winutil.get_rect(self.hwnd_dot)
+        l, t, r, b = (*(v - DOT for v in self.face_anchor), *self.face_anchor) if self.is_man() else winutil.get_rect(self.hwnd_dot)
         wl, wt, wr, wb = winutil.work_area()
         x = min(max(wl + 6, r - pw + 6), wr - pw - 6)
         y = t - ph + 10 if t - ph + 10 >= wt else b - 10
@@ -1067,6 +1108,12 @@ class Hud:
             return
         if self._alarm_reply(text, voice):
             return
+        said = self.him("heard", text)            # about himself: "be still", "turn into the orb", "why did you do that?"
+        if said:
+            self.memory.add_message("user", text)
+            self._quick_reply(said, voice)
+            return
+        self.him("told", text)
         if EARS_OFF.match(text):
             self.memory.add_message("user", text)
             self._quick_reply(self.set_ears(False), voice)
@@ -1264,13 +1311,15 @@ class Hud:
     def _answer(self, text: str, voice: bool, context: str = "") -> bool:
         self._tools_open.clear()
         self.set_state("thinking")
-        failed = False
+        failed, began = False, time.time()
+        self.him("feel", "asked", text=text)
         try:
             reply = self.agent.handle(text, voice=voice, context=context)
         except Exception as e:
             log.exception("agent failed")
             reply, failed = f"Sorry, something went wrong: {e}", True
         stopped = self.agent.cancel.is_set()
+        self.him("job", text, time.time() - began, None if stopped else not failed and self.agent.last_status not in ("failed", "incomplete"))
         self.leave_stealth()
         b = self.agent.last_brain
         if b:
@@ -1336,6 +1385,7 @@ class Hud:
                 "critical": f"Battery is very low: {percent}%. Plug in now or save your work.",
                 "full": f"Battery is full ({percent}%). You can unplug the charger."}[level]
         self.emit(type="reply", kind="battery", text=text)
+        self.him("feel", "battery", level=level, percent=percent)
         threading.Thread(target=windows_notification, args=("AAT Junior - Battery", text), daemon=True).start()
         if not self.locked or level == "critical":
             self._announce(text)
@@ -1457,6 +1507,7 @@ class Hud:
             no = self._tool_no
             self._tools_open.setdefault(name, []).append((no, detail))
         self.emit(type="tool", label=label, name=name, id=no, detail=detail)
+        self.him("on_tool", name)
         if name in self.CODE_TOOLS and name != "read_file":
             self.emit(type="code_start", id=no, title=self._code_title(name, args or {}))
         if self.hcfg.get("hide_while_working", True) and name in HIDE_TOOLS:
@@ -1803,7 +1854,9 @@ class Hud:
             Menu.SEPARATOR,
             Item(f'Listen for "{self.short}"', lambda: self.set_ears(not self.listener.wake_enabled),
                  checked=lambda item: self.listener.wake_enabled),
-            Item("Show the dot", toggle_dot, checked=lambda item: not self.user_hid_dot),
+            Item(f"Show {self.short}", toggle_dot, checked=lambda item: not self.user_hid_dot),
+            Item("As the pixel man", lambda: self.him("heard", "turn into the orb" if self.is_man() else "turn into the pixel man"),
+                 checked=lambda item: self.is_man()),
             Item("Connect / change API keys", self.open_setup),
             Item("Open settings file", lambda: os.startfile(ROOT / "config.yaml")),
             Item(f"Open {self.short}'s folder", lambda: os.startfile(ROOT)),
@@ -1818,6 +1871,7 @@ class Hud:
         self.quitting = True
         threading.Timer(3.0, lambda: os._exit(0)).start()      # whatever hangs below, it does close
         self.speaker.stop()
+        self.him("save")
         try:
             self.bench.close()        # commands started in the Code view's terminal
         except Exception:
@@ -1916,6 +1970,10 @@ class Hud:
             self.initiative.start()
         except Exception:
             log.exception("initiative unavailable")
+        try:
+            self._start_character()
+        except Exception:
+            log.exception("character unavailable: the orb stays")
         if self.hcfg.get("eyes_live", True):
             try:  # live camera: Junior always sees who's at the laptop (offline), and can watch on request
                 from ..tools import eyes

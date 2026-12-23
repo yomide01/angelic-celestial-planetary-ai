@@ -240,6 +240,10 @@ hud:
   initiative: true              # Junior notices things by itself and says something when it's worth it
   initiative_gap_minutes: 15    # ...with at least this long between remarks (an error on the screen: 90 seconds)
   own_thought_minutes: 50       # ...and how often it stops to think about what you're doing
+  character: true               # the pixel man; false = the orb
+  character_thoughts: true      # a few small background thoughts a day (window titles go to the online model, never private ones)
+  remarks: true                 # rare silent bubbles, at most 4 a day
+  quiet_hours: "23:00-07:00"    # no remarks or model thoughts then
   greet_on_start: true          # say hello when Windows starts
   greet_on_unlock: true         # say "Welcome back" after you unlock
   greet_after_minutes: 2        # ...if the laptop was locked at least this long

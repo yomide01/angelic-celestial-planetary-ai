@@ -436,6 +436,9 @@ class Agent:
         mind = self.ctx.extra.get("initiative")
         if mind and not small and mind.day.brief():
             parts.append(mind.day.brief())
+        he = self.ctx.extra.get("character")
+        if he and not small:
+            parts.append(he.brief())
         eyes_live = getattr(self.ctx.extra.get("eyes_live"), "status", None)
         if eyes_live:
             parts.append("Camera (live): " + eyes_live())
