@@ -22,7 +22,8 @@ from . import desktop, ocr, trade_guard
 log = logging.getLogger("junior.mt5")
 user32 = ctypes.windll.user32
 _own: dict[int, str] = {}            # chart windows Junior opened -> "plain", or "SYMBOL" when its analysis is on it
-TITLE = re.compile(r"^([^,\[\]]+),(M\d+|H\d+|D1|W1|MN1?)$")
+TITLE = re.compile(r"^([^,\[\]]+),(M\d+|H\d+|D1|W1|MN1?|Daily|Weekly|Monthly)$")
+NAMES = {"Daily": "D1", "Weekly": "W1", "Monthly": "MN1", "MN": "MN1"}      # how MT5 writes them in a chart's title
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 SECONDS = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400, "W1": 604800,
            "MN1": 2592000}
@@ -60,7 +61,7 @@ def charts() -> dict[int, tuple[str, str]]:
     for h in _children(terminal().hwnd):
         m = TITLE.match(trade_guard._title(h))
         if m and user32.IsWindowVisible(h) and trade_guard._class(h).startswith("Afx:"):
-            out[h] = (m.group(1), m.group(2).replace("MN1", "MN").replace("MN", "MN1"))
+            out[h] = (m.group(1), NAMES.get(m.group(2), m.group(2)))
     return out
 
 

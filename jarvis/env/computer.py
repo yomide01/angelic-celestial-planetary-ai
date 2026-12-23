@@ -731,7 +731,7 @@ def _trading_marks(w) -> list:
 
     def cb(h, _):
         t = tg._title(h)
-        if user32.IsWindowVisible(h) and _re.match(r"^[A-Za-z0-9._#]+,(M|H|D|W|MN)\d*$", t):
+        if user32.IsWindowVisible(h) and _re.match(r"^[A-Za-z0-9._#&+-]+,((M|H|D|W|MN)\d*|Daily|Weekly|Monthly)$", t):
             charts.append((h, t))
         return True
     user32.EnumChildWindows(w.hwnd, P(cb), 0)

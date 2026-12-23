@@ -149,7 +149,7 @@ def check_point(action: str, x: int, y: int) -> str | None:
     if action == "double_click" and any(t.startswith("Market Watch") for t in titles):
         return refuse + ("a double-click in Market Watch opens a new order. Right-click the symbol and choose "
                          "'Chart Window' to open its chart.")
-    if "AfxFrameOrView140su" in classes or any(re.match(r"^[A-Z0-9._#]+,(M|H|D|W|MN)\d*$", t) for t in titles):
+    if "AfxFrameOrView140su" in classes or any(re.match(r"^[A-Za-z0-9._#&+-]+,((M|H|D|W|MN)\d*|Daily|Weekly|Monthly)$", t) for t in titles):
         view = chain[classes.index("AfxFrameOrView140su")] if "AfxFrameOrView140su" in classes else chain[0]
         left, top_y, _, _ = _rect(view)
         if action not in ("scroll", "hover") and x - left < 300 and y - top_y < 100:
