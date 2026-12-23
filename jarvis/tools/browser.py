@@ -107,11 +107,52 @@ def _captcha_gate(ctx, b) -> str:
 def _state_of(b) -> dict:
     """Enough about the page to tell afterwards whether an action did anything."""
     try:
-        return b.js("""(() => ({u: location.href, y: Math.round(scrollY), t: document.body ? document.body.innerText : '',
+        s = b.js("""(() => ({u: location.href, y: Math.round(scrollY), t: document.body ? document.body.innerText : '',
             f: document.activeElement ? document.activeElement.tagName + (document.activeElement.id || '') : '',
-            e: document.querySelectorAll('*').length}))()""") or {}
+            e: document.querySelectorAll('*').length, w: innerWidth, h: innerHeight}))()""") or {}
+        if s:
+            s["pic"] = _eye(b)
+        return s
     except Exception:
         return {}
+
+
+def _eye(b):
+    """A small grey picture of the page, to see changes the text doesn't show (games, drawings, colours, toggles)."""
+    import io
+
+    import numpy as np
+    from PIL import Image
+    im = Image.open(io.BytesIO(b.screenshot())).convert("L").resize((160, 100))
+    return np.asarray(im, dtype=np.int16)
+
+
+def _seen_change(b, was: dict, now: dict) -> str:
+    """Where the picture of the page changed after a click ('' = it looks the same)."""
+    a, z = was.get("pic"), now.get("pic")
+    if a is None or z is None or a.shape != z.shape:
+        return ""
+    import numpy as np
+    diff = np.abs(a - z) > 14
+    if diff.sum() < 5:
+        return ""
+    ys, xs = np.nonzero(diff)
+    where = f"{int(xs.min() / .16)}-{int(xs.max() / .16)} across, {int(ys.min() / .1)}-{int(ys.max() / .1)} down"
+    cur = getattr(b, "_cur", None)
+    near = False
+    if cur and now.get("w"):
+        cx, cy = int(cur[0] / now["w"] * 160), int(cur[1] / now["h"] * 100)
+        near = bool(diff[max(0, cy - 12):cy + 13, max(0, cx - 12):cx + 13].sum() >= 4)
+    return ("right where you clicked" if near else "but not where you clicked") + f" (changed area {where}, on the 0-1000 grid)"
+
+
+def _close_ad(b) -> str:
+    """Google's full-page advert between clicks (#google_vignette) covers everything: one step back closes it, the page stays."""
+    if not str(b.js("location.hash") or "").startswith("#google_vignette"):
+        return ""
+    b.back()
+    b.wait_loaded(4)
+    return "[A full-page advert had opened; I closed it. The page is as it was.]\n"
 
 
 def _moved(b, was: dict) -> str:
@@ -123,11 +164,20 @@ def _moved(b, was: dict) -> str:
         return f"[Page changed: {was.get('u')} -> {now.get('u')}]\n"
     if was.get("t") != now.get("t") or abs(was.get("e", 0) - now.get("e", 0)) > 2:
         return f"[Still at {now.get('u')}; something on the page changed.]\n"
-    canvas = b.js("[...document.querySelectorAll('canvas,video,iframe')].some(e => e.getBoundingClientRect().width > 200)")
-    if canvas:
-        return f"[Still at {now.get('u')}; the text didn't change. It may have changed in the picture: look.]\n"
+    seen = _seen_change(b, was, now)
+    if seen:
+        return f"[Still at {now.get('u')}. The text is the same but the PICTURE of the page changed {seen}.]\n"
     return (f"[NOTHING HAPPENED: still at {now.get('u')}, same content. That wasn't the right thing to click, or it does "
             "nothing. Don't report it as done: pick the right element.]\n")
+
+
+# is what matters here drawn (a game board, a canvas, buttons without any words), so the text can't tell its state?
+DRAWN = r"""(() => { const v = [...document.querySelectorAll('canvas,[onclick],button,[role=button],div,td')].filter(e => {
+  if (/^(DIV|TD)$/.test(e.tagName) && (e.children.length > 1 || getComputedStyle(e).cursor !== 'pointer')) return false;
+  const r = e.getBoundingClientRect(); return r.width > 24 && r.height > 24 && r.y < innerHeight && r.bottom > 0; });
+  const big = v.some(e => e.tagName === 'CANVAS' && e.getBoundingClientRect().width > 200);
+  const dumb = v.filter(e => !(e.innerText || e.getAttribute('aria-label') || e.title || '').trim()).length;
+  return big || dumb >= 4; })()"""
 
 
 def _is_ref(target: str) -> bool:
@@ -300,17 +350,28 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
     if _is_ref(target) and action in ("click", "double_click", "right_click", "hover", "move", "type", "select",
                                       "check", "uncheck"):
         from ..env.web import WebError
+        ad = _close_ad(b)
         was = _state_of(b) if "click" in action else {}
         try:
             out = _ref_action(ctx, b, action, target, text, submit)
         except WebError as e:
             return f"Error: {e}"
-        return (_moved(b, was) if was else "") + out + _captcha_gate(ctx, b)
+        return ad + (_moved(b, was) if was else "") + out + _captcha_gate(ctx, b)
     if action in ("click", "double_click", "right_click"):
+        ad = _close_ad(b)
         was = _state_of(b)
         b.click(target or text, double=action == "double_click", x=x, y=y,
                 button="right" if action == "right_click" else "left")
-        return _moved(b, was) + _page(ctx, b, 3000) + _captcha_gate(ctx, b)
+        time.sleep(0.5)
+        said = ad + _moved(b, was) + _close_ad(b)
+        page = _page(ctx, b, 3000)
+        if ("PICTURE" in said or b.js(DRAWN)) and "attach_image" not in ctx.extra:     # a game or a drawing: only a look tells
+            page += "\n\n" + _look(ctx, b) + (
+                "\n[If this is a game: first write down the board or position exactly as the picture shows it now, whose turn it is and "
+                "the score. Then choose: a move that wins now; else the move that stops the other side from winning next; else the "
+                "strongest one. Is the game over? Then stop and report THIS result: another click starts a new game. Count every "
+                "game you played and say so.]")
+        return said + page + _captcha_gate(ctx, b)
     if action == "move":
         b.move(target or text, x=x, y=y)
         return "Mouse moved."

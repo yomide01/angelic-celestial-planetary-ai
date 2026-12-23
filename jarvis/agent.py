@@ -646,7 +646,8 @@ class Agent:
         # the same call with the same outcome again and again gets nowhere: say so instead of burning steps
         key = (name, json.dumps(args, sort_keys=True, default=str), out[:300])
         self._seen_calls[key] = n = self._seen_calls.get(key, 0) + 1
-        if n >= 3 and name not in ("browser", "computer", "ui_wait"):
+        if n >= 3 and (name not in ("browser", "computer", "ui_wait") or
+                       name == "browser" and args.get("action") in ("snapshot", "read", "tour")):
             out += (f"\n[This is the same call with the same result {n} times. Don't make it again: use what you have, "
                     "or try a different way.]")
         return out
