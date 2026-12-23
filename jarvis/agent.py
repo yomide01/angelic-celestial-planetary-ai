@@ -227,7 +227,7 @@ GROUP_GUIDES = {
         "the timeframe they said or are on). One call per market. \"Wait\" is a real answer: report it as such, never turn it "
         "into a trade. Every market gets its own thinking: conditions change, so never carry a strategy over from another market "
         "or an earlier hour; run setup again for a fresh look. playbook: your library of professional strategies (question = "
-        "names or a topic). scorecard: how your past analyses turned out. `market` mt5_chart shows a symbol and timeframe (\"open XAUUSD, 30 minutes\" = XAUUSD M30); "
+        "names or a topic). scorecard: how your past analyses and odds turned out. risk: size and exposure as arithmetic for an amount the USER names (ask for it). test_ways: do known strategies have an edge on this market? `market` mt5_chart shows a symbol and timeframe (\"open XAUUSD, 30 minutes\" = XAUUSD M30); "
         "chart_picture looks at a chart. When they say TradingView: `market` setup with platform=tradingview does the whole job there "
         "(reads the candles, thinks, draws) on a chart of its own in your browser; the user's own TradingView layouts and drawings "
         "are theirs: never change or delete them. Gold = XAUUSD, Nasdaq = NASDAQ-100, Dow = DJ30, S&P = US500, bitcoin = BTCUSD. For "

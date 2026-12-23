@@ -3,24 +3,24 @@
 profile()   measures the market's own recent behaviour: how wild and how one-directional it is compared with before, what
             happened lately after breaks, dips and range edges, its busy hours, how much of a normal day is used. Facts
             only: no strategy is attached to a market here. What to do with them is the analyst's own thinking.
-remember()  keeps every analysis; score() looks later at what price really did, and says which were right and wrong.
+remember()  keeps every analysis with its odds; settle() looks later at what price really did, and score() says which were
+            right and wrong. What that teaches is worked out in market_learn.
 """
 from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 
 import numpy as np
 
-from .trading import ema
+from . import market_facts, market_learn
+from .market_facts import AHEAD, HOLD
 
 log = logging.getLogger("junior.market_fit")
 
-BEHAVIOUR = {"breakout": "went beyond the last 24 candles' range, following it",
-             "failed break": "poked beyond that range and closed back inside, going the other way",
-             "pullback": "dipped to its 20 average in a trend, going with the trend",
-             "range edge": "turned at the edge of a sideways range, going back in"}
+LATELY = ("breakout", "failed break", "pullback", "range edge")
 
 
 def kind_of(sym: str, info=None) -> str:
@@ -41,69 +41,16 @@ def kind_of(sym: str, info=None) -> str:
 
 
 # ── how four ways of trading did on this market ────────────────────────────────────────────────────────────
-def _entries(o, h, l, c, a, fast, slow, look: int = 24):
-    """(bar, way, direction) signals. Each only uses candles that were already closed at that moment."""
-    out = []
-    for i in range(210, len(c) - 1):
-        top, low = h[i - look:i].max(), l[i - look:i].min()
-        tall = (top - low) / a[i]
-        moved = abs(c[i] - c[i - look]) / max(1e-12, np.abs(np.diff(c[i - look:i + 1])).sum())       # 0 = back and forth, 1 = straight
-        up = fast[i] > slow[i] and slow[i] > slow[i - 12]
-        down = fast[i] < slow[i] and slow[i] < slow[i - 12]
-        if up and l[i] <= fast[i] < c[i] and c[i] > o[i]:
-            out.append((i, "pullback", 1))
-        elif down and h[i] >= fast[i] > c[i] and c[i] < o[i]:
-            out.append((i, "pullback", -1))
-        if c[i] > top and c[i - 1] <= top:
-            out.append((i, "breakout", 1))
-        elif c[i] < low and c[i - 1] >= low:
-            out.append((i, "breakout", -1))
-        if h[i] > top and c[i] < top and c[i] < o[i]:
-            out.append((i, "failed break", -1))
-        elif l[i] < low and c[i] > low and c[i] > o[i]:
-            out.append((i, "failed break", 1))
-        if moved < 0.2 and tall > 3:
-            if c[i] < low + 0.15 * (top - low) and l[i] >= low and c[i] > o[i]:
-                out.append((i, "range edge", 1))
-            elif c[i] > top - 0.15 * (top - low) and h[i] <= top and c[i] < o[i]:
-                out.append((i, "range edge", -1))
-    return out
-
-
-def how_ways_did(rates, spread: float, reward: float = 1.5, hold: int = 48) -> dict[str, dict]:
-    """Per way of trading: how many times, how often it won, and the average result in R (1 = the amount risked). The stop is
-    1.5 average candles away, the target 1.5 times that; when a candle touches both, it counts as a loss."""
-    o, h, l, c = (rates[k].astype(float) for k in ("open", "high", "low", "close"))
-    tr = np.maximum(h[1:] - l[1:], np.maximum(np.abs(h[1:] - c[:-1]), np.abs(l[1:] - c[:-1])))
-    a = ema(np.concatenate([[h[0] - l[0]], tr]), 27)
-    fast, slow = ema(c, 20), ema(c, 50)
-    got: dict[str, list] = {w: [] for w in BEHAVIOUR}
-    free = dict.fromkeys(BEHAVIOUR, 0)
-    for i, way, side in _entries(o, h, l, c, a, fast, slow):
-        if i < free[way]:                        # one at a time, as a person would
-            continue
-        risk = 1.5 * a[i]
-        e = o[i + 1]
-        stop, goal = e - side * risk, e + side * risk * reward
-        end, r = min(len(c) - 1, i + hold), None
-        for j in range(i + 1, end + 1):
-            if (l[j] <= stop) if side > 0 else (h[j] >= stop):
-                r = -1.0
-                break
-            if (h[j] >= goal) if side > 0 else (l[j] <= goal):
-                r = reward
-                break
-        else:
-            j = end
-            r = (c[end] - e) * side / risk
-        free[way] = j
-        got[way].append((i, r - spread / risk))
-    out = {}
-    for w, rs in got.items():
-        old, new = ([x for i, x in rs if (i >= len(c) * 0.7) == late] for late in (False, True))
+def how_ways_did(rates, spread: float) -> dict[str, dict]:
+    """Per way of trading, before and lately: how many times, how often it won, the average result after costs in R (1 = the
+    amount risked), and what entering at random with the same exits gave. (The test itself: market_lab.)"""
+    from . import market_lab as lab
+    sig, res, out, cut = lab.signals(rates), lab.results(rates, spread), {}, int(len(rates) * 0.7)
+    luck = float(np.nanmean(np.concatenate([res[1][0][lab.START:], res[-1][0][lab.START:]])))
+    for w in LATELY:
+        old, new = lab.take(sig[w], res, 0, cut), lab.take(sig[w], res, cut)
         if len(old) >= 10 and len(new) >= 6:
-            out[w] = {"old": (len(old), float(np.mean(np.array(old) > 1)), float(np.mean(old))),
-                      "new": (len(new), float(np.mean(np.array(new) > 1)), float(np.mean(new)))}
+            out[w] = {k: (len(x), float((x > 1).mean()), float(x.mean())) for k, x in (("old", old), ("new", new))} | {"luck": luck}
     return out
 
 
@@ -118,7 +65,7 @@ def pokes(f: dict) -> list[str]:
         for s in turns[-2:]:
             before = [(f"the {kind} of {when(x['t'])}", x["price"]) for x in turns if x["t"] < s["t"]] + [
                 (k, v) for k, v in known if k.endswith(kind)]
-            past = [(n, v) for n, v in before if 0 <= (s["price"] - v) * side < 0.6 * E["atr"]]
+            past = [(n, v) for n, v in before if 0.03 * E["atr"] < (s["price"] - v) * side < 0.6 * E["atr"]]
             if past:
                 n, v = max(past, key=lambda x: x[1] * side)
                 back = (v - f["price"]) * side
@@ -132,11 +79,18 @@ def profile(mt5, f: dict) -> dict:
     sym, tf = f["symbol"], f["names"][2]
     info = mt5.symbol_info(sym)
     p = {"kind": kind_of(sym, info), "ways": {}, "facts": []}
+    f.setdefault("now", time.time())
+    paper = threading.Thread(target=lambda: f.update(news=market_facts.news(sym, p["kind"], f["now"])), name="news-calendar", daemon=True)
+    paper.start()                                 # looked up while the measuring is done
+    f["session"] = market_facts.session(p["kind"], f["now"]) if tf not in ("D1", "W1") else []
+    market_facts.measure(mt5, f)
+    if hasattr(mt5, "copy_rates_range"):          # (a chart read in the browser is on world time anyway)
+        market_facts.clock_ahead(mt5, f["now"], _clock(_load()))
+    market_facts.health(mt5, f, f["now"])
     say = lambda x: f"{x:.{f['digits']}f}"
     E = f["tf"][tf]
-    r = mt5.copy_rates_from_pos(sym, getattr(mt5, "TIMEFRAME_" + tf), 0, 4000)
-    if r is not None and len(r) > 600:
-        r = r[:-1]                                # closed candles only
+    r = f["long"]                                 # closed candles only
+    if r is not None:
         p["ways"] = how_ways_did(r, f["spread"])
         p["days"] = (int(r["time"][-1]) - int(r["time"][0])) / 86400
         if tf in ("M1", "M5", "M15", "M30", "H1"):
@@ -180,9 +134,11 @@ def profile(mt5, f: dict) -> dict:
                 group = []
             if x is not None:
                 group.append(x)
-    for g in p["pools"]:
+    for g in (g for g in p["pools"] if g["n"] > 2):
         p["facts"].append(f"{g['n']} {g['kind']}s line up at {say(g['low'])}-{say(g['high'])} (other traders see that too).")
     f["fit"] = p
+    paper.join(7)
+    f.setdefault("news", {"known": False, "events": []})
     return p
 
 
@@ -192,11 +148,11 @@ def as_text(f: dict) -> str:
         return ""
     out = [f"\n== How {f['symbol']} ({p['kind']}) is behaving ==", *p["facts"]]
     if p["ways"]:
-        out.append(f"What followed on {f['names'][2]} when price... (share that then ran 1.5x further than it went against; chance alone "
-                   f"gives a little under 40%) in the {p['days'] * 0.7:.0f} days before -> in the latest {p['days'] * 0.3:.0f} days:")
-        out += [f"- {BEHAVIOUR[w]}: {x['old'][1] * 100:.0f}% of {x['old'][0]} -> {x['new'][1] * 100:.0f}% of {x['new'][0]}"
-                for w, x in p["ways"].items()]
-        out.append("Behaviour shifts and small counts are mostly luck: evidence to weigh, not a rule to follow.")
+        luck = next(iter(p["ways"].values()))["luck"]
+        out.append(f"What came of it on {f['names'][2]} (stop 1.5 average candles, target 1.5x that, spread paid; average result in risks, random "
+                   f"entries {luck:+.2f}), the {p['days'] * 0.7:.0f} days before -> the latest {p['days'] * 0.3:.0f}:")
+        out += [f"- {w}: {x['old'][2]:+.2f} over {x['old'][0]} -> {x['new'][2]:+.2f} over {x['new'][0]}" for w, x in p["ways"].items()]
+        out.append("Under 100 cases that is mostly luck: evidence to weigh, not a rule to follow.")
     mine = record(f)
     if mine:
         out.append(mine)
@@ -219,7 +175,7 @@ def _load() -> list[dict]:
 
 def _save(rows: list[dict]) -> None:
     tmp = _file().with_suffix(".tmp")
-    tmp.write_text(json.dumps(rows[-400:], indent=1), encoding="utf-8")
+    tmp.write_text(json.dumps(rows[-2000:], indent=1), encoding="utf-8")
     tmp.replace(_file())
 
 
@@ -227,115 +183,212 @@ def remember(f: dict, view: dict, by: str, feed: str = "MT5") -> None:
     rows = _load()
     rows.append({"feed": feed, "at": int(time.time()), "t": f["server_time"], "symbol": f["symbol"], "tf": f["names"][2], "price": f["price"],
                  "digits": f["digits"], "atr": f["tf"][f["names"][2]]["atr"], "by": by, "spread": f["spread"],
-                 "plans": [{k: q[k] for k in ("side", "entry", "stop", "target")} for q in view.get("plans") or []], "kind": (f.get("fit") or {}).get("kind"),
-                 **{k: view.get(k) for k in ("decision", "bias", "approach", "order", "entry", "stop", "targets", "confidence", "strategies")}})
+                 "plans": [{k: q.get(k) for k in ("side", "when", "entry", "stop", "target")} for q in view.get("plans") or []],
+                 "kind": (f.get("fit") or {}).get("kind"), "regime": f.get("regime"), "fresh": (f.get("health") or {}).get("fresh"),
+                 "base": round(f["odds"]["fair"] * 100) if f.get("odds") else None,
+                 **{k: view.get(k) for k in ("decision", "bias", "prob_up", "chance", "approach", "order", "entry", "stop", "targets", "confidence",
+                                             "strategies")}})
     _save(rows)
 
 
-TF_SECONDS = {"M1": 60, "M5": 300, "M15": 900, "M30": 1800, "H1": 3600, "H4": 14400, "D1": 86400, "W1": 604800}
+TF_SECONDS = market_facts.SECONDS
 
 
-def outcome(row: dict, h, l, c, seconds: float) -> dict:
-    """What happened after an analysis, from the candles since. {"state": open|won|lost|missed|right|wrong|flat, "say"}"""
+def outcome(row: dict, h, l, c, seconds: float, o=None, t=None) -> dict:
+    """What happened after an analysis, from the candles since. {"state": open|won|lost|missed|expired|right|flat, "r", "say"}
+    Told the careful way: a market order is filled at the real price of that moment, an equal part leaves at each target and
+    the stop stays where it was, a candle that touches both counts as the stop, a gap past the stop is a bigger loss, and an
+    idea gets HOLD candles, no more."""
     p = lambda x: f"{x:.{row['digits']}f}"
     if not len(c):
         return {"state": "open", "say": "nothing has happened yet"}
     if row["decision"] == "wait":
         up, down = float(h.max()) - row["price"], row["price"] - float(l.min())
         far = 4 * row["atr"]
-        if max(up, down) < far and seconds < 12 * TF_SECONDS.get(row["tf"], 3600):       # 12 candles of its own timeframe
+        if max(up, down) < far and seconds < AHEAD * TF_SECONDS.get(row["tf"], 3600):
             return {"state": "open", "say": "still too early to judge the wait"}
         if max(up, down) < far:
             return {"state": "right", "say": "price went nowhere much: nothing was missed"}
         return {"state": "flat", "say": f"price then moved {p(max(up, down))} {'up' if up > down else 'down'}: "
                                         f"{'its bias agreed' if row.get('bias') == ('up' if up > down else 'down') else 'it had not leaned that way'}"}
     side = 1 if row["decision"] == "buy" else -1
-    if side < 0:                                 # candles show the bid; a sell is closed at the ask
-        h, l, c = (x + float(row.get("spread") or 0) for x in (h, l, c))
-    e, s, goals = row["entry"], row["stop"], row["targets"]
-    risk, inside, best = abs(e - s), row.get("order") == "market", 0
+    cost = float(row.get("spread") or 0)
+    opens, o = o is not None, c if o is None else o
+    ask = lambda x: x + cost                     # candles show the bid: a buy enters at the ask, a sell leaves at the ask
+    iH, iL, iO = (ask(x) if side > 0 else x for x in (h, l, o))
+    H, L, O, C = (x if side > 0 else ask(x) for x in (h, l, o, c))
+    e, s, goals = float(row["entry"]), float(row["stop"]), row["targets"]
+    now = ask(row["price"]) if side > 0 else row["price"]
+    inside = row.get("order") == "market"
+    e = now if inside else e
+    breaks = (e - now) * side > 0                # a stop order: price has to go on that way first (else a limit)
+    risk, best, banked, first, over = abs(e - s), 0, 0.0, -1, False
+    if (e - s) * side <= 0:
+        return {"state": "missed", "say": "price was already past the stop when it was given"}
+    part = 1 / len(goals)
     for i in range(len(c)):
+        if t is not None and t[i] - row["t"] > HOLD * TF_SECONDS.get(row["tf"], 3600):
+            over = True
+            break
         if not inside:
-            if not l[i] <= e <= h[i]:
-                ahead = (goals[0] - row["price"]) * side > 0       # (a target price was already past says nothing)
-                if ahead and ((h[i] >= goals[0]) if side > 0 else (l[i] <= goals[0])):
+            if not ((iH[i] >= e) if (side > 0) == breaks else (iL[i] <= e)):
+                ahead = not breaks and (goals[0] - row["price"]) * side > 0       # (a target price was already past says nothing)
+                if ahead and ((H[i] >= goals[0]) if side > 0 else (L[i] <= goals[0])):
                     return {"state": "missed", "say": "price reached the target without ever giving the entry"}
                 continue
-            inside = True
-        if (l[i] <= s) if side > 0 else (h[i] >= s):
+            inside, first = True, i
+            if breaks and opens:                 # it opened beyond the order: filled there, worse
+                e = max(e, float(iO[i])) if side > 0 else min(e, float(iO[i]))
+                risk = abs(e - s)
+        if (L[i] <= s) if side > 0 else (H[i] >= s):
+            out = float(O[i]) if opens and i > max(first, 0) and (O[i] - s) * side < 0 else s
+            r = banked + (len(goals) - best) * part * (out - e) * side / risk
             if best:
-                return {"state": "won", "r": abs(goals[best - 1] - e) / risk, "say": f"target {best} was hit, then it came back to the stop"}
-            return {"state": "lost", "r": -1.0, "say": f"the stop {p(s)} was hit: wrong"}
-        while best < len(goals) and ((h[i] >= goals[best]) if side > 0 else (l[i] <= goals[best])):
+                return {"state": "won" if r > 0 else "lost", "r": r, "say": f"target {best} was hit, then it came back to the stop ({r:+.1f}R in all)"}
+            return {"state": "lost", "r": r, "say": f"the stop {p(s)} was hit: wrong"}
+        if i == first and not breaks:            # a limit: whether the target came before or after the fill can't be seen
+            continue
+        while best < len(goals) and ((H[i] >= goals[best]) if side > 0 else (L[i] <= goals[best])):
+            banked += part * abs(goals[best] - e) / risk
             best += 1
         if best == len(goals):
-            return {"state": "won", "r": abs(goals[-1] - e) / risk, "say": f"every target was hit, up to {p(goals[-1])}: right"}
+            return {"state": "won", "r": banked, "say": f"every target was hit, up to {p(goals[-1])}: right"}
     if not inside:
-        return {"state": "open", "say": f"the entry {p(e)} hasn't been reached yet"}
-    now = (float(c[-1]) - e) * side / risk
-    return {"state": "open", "say": f"{'target ' + str(best) + ' hit, ' if best else ''}still running, {now:+.1f}R now"}
+        return {"state": "expired", "say": f"the entry {p(e)} was never reached in time"} if over else {
+            "state": "open", "say": f"the entry {p(e)} hasn't been reached yet"}
+    last = float(C[i - 1 if over else -1])
+    run = banked + (len(goals) - best) * part * (last - e) * side / risk
+    if over:
+        return {"state": "won" if run > 0 else "lost", "r": run, "say": f"its time was up at {run:+.1f}R"}
+    return {"state": "open", "say": f"{'target ' + str(best) + ' hit, ' if best else ''}still running, {run:+.1f}R now"}
+
+
+def direction(row: dict, t, c, base: float) -> dict:
+    """Was price higher AHEAD candles later? {} while that time isn't over."""
+    due = row["t"] + AHEAD * TF_SECONDS.get(row["tf"], 3600)
+    if not len(t) or t[-1] < due:
+        return {}
+    then = float(c[max(0, int(np.searchsorted(t, due)) - 1)])
+    got = {"up": 1.0 if then > base else 0.0 if then < base else 0.5, "then": then}
+    if row.get("prob_up") is not None:
+        got["brier"] = round((row["prob_up"] / 100 - got["up"]) ** 2, 4)
+    return got
+
+
+def _since(mt5, sym: str, since: int):
+    """Candles after that moment, the finest that reach back to it."""
+    if not hasattr(mt5, "copy_rates_range"):     # read off a chart: only what was read
+        got = [r for r in (mt5.copy_rates_from_pos(sym, tf, 0, 400) for tf in ("M1", "M5", "M15", "M30", "H1")) if r is not None and len(r)]
+        return next((r[r["time"] > since] for r in got if r["time"][0] <= since), None)
+    mt5.symbol_select(sym, True)
+    for tf in ("TIMEFRAME_M1", "TIMEFRAME_M15", "TIMEFRAME_H1"):
+        r = mt5.copy_rates_range(sym, getattr(mt5, tf), since, int(time.time()) + 86400)
+        if r is not None and len(r) and r["time"][0] - since < 5 * 86400:
+            return r[r["time"] > since]
+    return None
+
+
+def _clock(rows: list[dict]) -> int | None:
+    """How far MT5's clock was ahead of world time at the last analyses made on live prices."""
+    got = [round((r["t"] - r["at"]) / 1800) * 1800 for r in rows if r.get("feed") != "TradingView" and r.get("fresh") is not False][-20:]
+    return max(got) if got else None
+
+
+def _judged(row: dict) -> bool:
+    was = row.get("result") or {}
+    return was.get("v") == 2 and was.get("state") not in (None, "open") and was.get("up") is not None and \
+        not any(q["state"] == "open" for q in was.get("plans") or [])
+
+
+def settle(mt5, symbol: str = "", most: int = 40) -> int:
+    """Look at what price did after every analysis that isn't fully judged yet. How many were looked at."""
+    rows, n = _load(), 0
+    ahead = market_facts.clock_ahead(mt5, None, _clock(rows)) if hasattr(mt5, "copy_rates_range") else 0
+    for row in rows:
+        if _judged(row) or (symbol and row["symbol"] != symbol) or n >= most:
+            continue
+        tv = row.get("feed") == "TradingView"
+        if tv and ahead is None:
+            continue                                                 # can't line the two clocks up now
+        since = row["t"] + (ahead if tv else 0)                      # TradingView's chart is on world time
+        try:
+            r = _since(mt5, row["symbol"], since)
+        except Exception as e:
+            log.info("couldn't look back at %s: %s", row["symbol"], e)
+            continue
+        if r is None or not len(r):
+            continue
+        n += 1
+        o, h, l, c = (r[k].astype(float) for k in ("open", "high", "low", "close"))
+        t, seen = r["time"].astype(np.int64), {**row, "t": since}
+        if tv and hasattr(mt5, "copy_rates_range"):                  # another feed: the same idea at this feed's prices
+            off = o[0] - row["price"]
+            if abs(off) > 3 * row["atr"]:
+                continue
+            move = lambda x, off=off: None if x is None else x + off
+            seen.update(price=row["price"] + off, entry=move(row.get("entry")), stop=move(row.get("stop")),
+                        targets=[x + off for x in row.get("targets") or []],
+                        plans=[{**q, **{k: q[k] + off for k in ("entry", "stop", "target")}} for q in row.get("plans") or []])
+        long = float(t[-1] - since)
+        got = {"v": 2, **outcome(seen, h, l, c, long, o, t), **direction(seen, t, c, seen["price"])}
+        got["plans"] = [{"side": q["side"], **outcome({**seen, "decision": q["side"], "order": "plan", "entry": q["entry"], "stop": q["stop"],
+                                                       "targets": [q["target"]]}, h, l, c, long, o, t)}       # had it waited for its own plans
+                        for q in seen.get("plans") or []]
+        row["result"] = got
+    if n:
+        _save(rows)
+    return n
 
 
 def score(mt5, symbol: str = "") -> str:
     """Every analysis Junior made against what price did afterwards."""
-    rows, out = _load(), []
-    tick = mt5.symbol_info_tick("BTCUSD")                          # trades day and night: shows how far MT5's clock is ahead
-    ahead = round((tick.time - time.time()) / 1800) * 1800 if tick is not None and tick.time else 0
-    for row in rows:
-        was = row.get("result") or {}
-        if was.get("state") in (None, "open") or any(q["state"] == "open" for q in was.get("plans") or []):
-            since = row["t"] + (ahead if row.get("feed") == "TradingView" else 0)      # TradingView's chart is on world time
-            mt5.symbol_select(row["symbol"], True)
-            r = mt5.copy_rates_range(row["symbol"], mt5.TIMEFRAME_M1, since, int(time.time()) + 86400)
-            if r is None or not len(r):
-                r = mt5.copy_rates_range(row["symbol"], mt5.TIMEFRAME_M15, since, int(time.time()) + 86400)
-            if r is not None:
-                r = r[r["time"] > since]
-                row["result"] = outcome(row, *(r[k].astype(float) for k in ("high", "low", "close")),
-                                        seconds=float(r["time"][-1] - since) if len(r) else 0.0)
-                row["result"]["plans"] = [                                  # what waiting for its own plans would have given
-                    {"side": q["side"], **outcome({**row, "decision": q["side"], "order": "stop", "entry": q["entry"], "stop": q["stop"],
-                                                   "targets": [q["target"]]},
-                                                  *(r[k].astype(float) for k in ("high", "low", "close")), seconds=0.0)}
-                    for q in row.get("plans") or []]
-    _save(rows)
-    rows = [r for r in rows if not symbol or r["symbol"] == symbol]
+    out = []
+    settle(mt5, most=400)
+    rows = [r for r in _load() if not symbol or r["symbol"] == symbol]
     if not rows:
         return "I haven't kept any analyses" + (f" of {symbol}" if symbol else "") + " yet."
     for r in rows[-25:]:
-        d = r["digits"]
+        d, res = r["digits"], r.get("result") or {}
         what = "WAIT" if r["decision"] == "wait" else (f"{r['decision'].upper()} {r['entry']:.{d}f}, stop {r['stop']:.{d}f}, "
                                                        f"targets {', '.join(f'{t:.{d}f}' for t in r['targets'])}")
+        lean = f", {r['prob_up']:.0f}% for higher" if r.get("prob_up") is not None else f", leaning {r['bias']}" if r.get("bias") else ""
+        after = "" if res.get("up") is None else f"; {AHEAD} candles later price was {'higher' if res['up'] == 1 else 'lower' if res['up'] == 0 else 'the same'}"
         out.append(f"- {time.strftime('%d %b %H:%M', time.localtime(r['at']))} {r['symbol']} {r['tf']}{' (TradingView)' if r.get('feed') == 'TradingView' else ''} "
-                   f"({r.get('approach') or 'no approach noted'}): {what} -> {r.get('result', {}).get('say', 'not checked')}")
-        out += [f"    its plan to {q['side']}, taken when price reached the entry: {q['say']}" for q in r.get("result", {}).get("plans") or []]
-    done = [r["result"] for r in rows if r.get("result", {}).get("state") in ("won", "lost")]
-    ideas = [q for r in rows for q in r.get("result", {}).get("plans") or [] if q["state"] in ("won", "lost")]
+                   f"({r.get('approach') or 'no approach noted'}): {what}{lean} -> {res.get('say', 'not checked')}{after}")
+        out += [f"    its plan to {q['side']}, taken when price reached the entry: {q['say']}" for q in res.get("plans") or []]
+    done = [r["result"] for r in rows if (r.get("result") or {}).get("state") in ("won", "lost")]
+    ideas = [q for r in rows for q in (r.get("result") or {}).get("plans") or [] if q["state"] in ("won", "lost")]
     head = f"{len(rows)} analyses kept" + (f" of {symbol}" if symbol else "") + "; "
     if done:
         won = sum(x["state"] == "won" for x in done)
         head += (f"{len(done)} trades finished: {won} right, {len(done) - won} wrong, {sum(x['r'] for x in done):+.1f}R in total."
-                 + (" Too few to mean anything yet." if len(done) < 30 else ""))
+                 + (" Too few to mean anything yet." if len(done) < market_learn.ENOUGH else ""))
     else:
         head += "none of the trade ideas has finished yet."
     if ideas:
         head += f" Plans it was waiting for that triggered and finished: {sum(q['state'] == 'won' for q in ideas)} right, " \
                 f"{sum(q['state'] == 'lost' for q in ideas)} wrong."
-    return head + "\n" + "\n".join(out)
+    learnt = market_learn.report(rows)
+    return head + ("\n" + learnt if learnt else "") + "\n" + "\n".join(out)
 
 
 def record(f: dict) -> str:
     """Junior's own last view of this market and what price did since, so it can see what has changed."""
-    rows = [r for r in _load() if r["symbol"] == f["symbol"]]
+    kept = _load()
+    learnt = market_learn.evidence(kept, f["symbol"], (f.get("fit") or {}).get("kind") or "", f.get("regime") or "")
+    rows = [r for r in kept if r["symbol"] == f["symbol"]]
     if not rows:
-        return ""
+        return learnt
     r, p = rows[-1], lambda x: f"{x:.{f['digits']}f}"
     ago = (time.time() - r["at"]) / 3600
     what = "wait" if r["decision"] == "wait" else f"{r['decision']} at {p(r['entry'])} (stop {p(r['stop'])})"
     out = (f"Your own last view, {ago:.1f} hours ago on {r['tf']}: {what}, leaning {r.get('bias')}, price {p(r['price'])} then and "
            f"{p(f['price'])} now. Look afresh: don't defend it.")
-    done = [x for x in rows if x.get("result", {}).get("state") in ("won", "lost")][-6:]
+    then = (r.get("result") or {}).get("up")
+    if then is not None and r.get("bias") in ("up", "down"):
+        out += f" That lean was {'right' if (then == 1) == (r['bias'] == 'up') else 'wrong'}."
+    done = [x for x in rows if (x.get("result") or {}).get("state") in ("won", "lost")][-6:]
     if done:
-        out += " How your ideas here ended: " + "; ".join(
+        out += " How your last ideas here ended (a few cases teach little): " + "; ".join(
             f"{x['decision']} ({x.get('approach') or '?'}) {'right' if x['result']['state'] == 'won' else 'wrong'}" for x in done) + "."
-    return out
+    return "\n".join(x for x in (out, learnt) if x)

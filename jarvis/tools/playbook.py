@@ -1,7 +1,7 @@
 """Junior's library of trading strategies (knowledge/trading_playbook.md): looked up like a book, never obeyed like a rule.
 
-The analyst first reads the market, then picks which entries are worth consulting for what it saw (choose), and gets those
-pages (pages) while it makes up its own mind: use one, mix some, or reject them all."""
+relevant() opens it at the pages whose own words fit the market's measured condition, and one that argues the other way; the
+analyst uses one, mixes some, or rejects them all while it makes up its own mind."""
 from __future__ import annotations
 
 import functools
@@ -58,27 +58,36 @@ def answer(question: str) -> str:
     return f"My playbook has {len(library())} entries: " + "; ".join(library()) + "."
 
 
-CHOOSE = """You are a trader about to analyse a market. First read its condition from the facts below. Then say which entries of \
-your library are worth looking up for a market in THIS condition: 3 at most, including one that argues against the obvious \
-idea. Reply with one JSON object only: {"reading": "the condition in one or two sentences", "consult": ["exact names"]}
+# what a measured condition is called in the library's own words
+WORDS = {"trending": "trend trends trending directional pullbacks corrections swings", "sideways": "range ranges ranging flat sideways edges balance",
+         "mixed": "range trend reversal tired", "calm": "quiet tight small squeeze contraction", "wild": "stretched extreme exhaustion volatility violent sharp",
+         "forex": "currency currencies pairs", "metal": "gold metals", "index": "indices index", "share": "shares", "crypto": "crypto",
+         "energy": "markets", "open": "opens open session london york", "poke": "obvious poke equal extremes sweep", "news": "news reports banks",
+         "edge": "edge edges touched top bottom", "level": "level swing defended"}
+ALWAYS = ("Risk first", "Standing aside", "Grid and martingale (know it to avoid it)")      # in the analyst's instructions already
 
-Library: """
+
+def condition(f: dict) -> set[str]:
+    """What was measured, as keys of WORDS."""
+    out, fit = set((f.get("regime") or "mixed").split()), f.get("fit") or {}
+    out |= {fit.get("kind") or "", "news" if (f.get("news") or {}).get("events") else ""}
+    out.add("edge" if not 0.15 < fit.get("place", 0.5) < 0.85 else "level")
+    if any("past" in x for x in fit.get("facts", ())) or fit.get("pools"):
+        out.add("poke")
+    if any(re.search(r"opens in \d+ minutes", x) for x in f.get("session") or []):
+        out.add("open")
+    return out & set(WORDS)
 
 
-def choose(router, facts: str, cancel=None) -> tuple[str, list[str]]:
-    """(its first reading of the market, the entries it wants to consult). Never fails: ("", []) when no model answers."""
-    from ..core.orchestrator import _json_from
-    msgs = [{"role": "system", "content": CHOOSE + "; ".join(library())}, {"role": "user", "content": facts}]
-    try:
-        brain, resp = router.complete(lambda _b: msgs, role="fast", max_tokens=1200, cancel=cancel)
-        got = _json_from(resp.choices[0].message.content or "") or {}
-    except Exception as e:                       # the library is a help, not a condition
-        log.info("couldn't choose from the playbook: %s", e)
-        return "", []
-    names = []
-    for x in got.get("consult") or []:
-        hit = next((n for n in library() if n.lower() == str(x).strip().lower()), None) or next(iter(find(str(x))), None)
-        if hit and hit not in names:
-            names.append(hit)
-    log.info("%s reads: %s; looks up %s", brain.name, got.get("reading"), names)
-    return str(got.get("reading") or ""), names[:3]
+def relevant(f: dict, n: int = 3) -> list[str]:
+    """The n entries that suit this condition best by their own description, and the one that most plainly warns against it."""
+    now = condition(f)
+    # what the market is doing weighs more than which market it is
+    want = [(3 if k in ("trending", "sideways", "mixed", "wild", "calm") else 2 if k in ("poke", "edge") else 1, set(WORDS[k].split()))
+            for k in sorted(now)]                 # each fact counts once, however many of its words a page uses
+    has = lambda e, key: sum(v for v, words in want if words & set(_plain(e.get(key, "")).split()))
+    fit = {name: has({"title": name}, "title") + has(e, "suits") + 0.5 * has(e, "look for") - has(e, "fails")
+           for name, e in library().items() if name not in ALWAYS}
+    best = sorted(fit, key=lambda k: -fit[k])[:n]
+    other = min((k for k in fit if k not in best), key=lambda k: has(library()[k], "suits") - 2 * has(library()[k], "fails"))
+    return [*best, other]

@@ -218,6 +218,10 @@ def setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
     with _lock:
         mt5 = connect(ctx)
         sym = _symbol(mt5, symbol)
+        try:
+            market_fit.settle(mt5)                   # what became of the earlier analyses: evidence for this one
+        except Exception as e:
+            log.info("judging earlier analyses: %s", e)
         f = analyst.gather(mt5, sym, names)
         market_fit.profile(mt5, f)
         account = _mode(mt5, mt5.account_info())
@@ -245,8 +249,8 @@ def setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
     if live and live.bid and view["decision"] != "wait":
         up = 1 if view["decision"] == "buy" else -1
         if (live.bid - view["stop"]) * up <= 0 or (view["targets"][0] - live.bid) * up <= 0:
-            view["dropped"] = f"price moved to {live.bid} while I was thinking, past the stop or the first target"
-            view.update(decision="wait", entry=None, stop=None, targets=[])
+            analyst.drop(view, f"price moved to {live.bid} while I was thinking, past the stop or the first target",
+                         "price moved past my stop or first target while I was thinking")
     said = analyst.write_up(view, f)
     market_fit.remember(f, view, by)
     pic, drawn = None, ""
@@ -303,6 +307,10 @@ def tv_setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
             if n in names:
                 shots.append((n, chart.picture()))
         late = b.js("(document.body.innerText.match(/(\\d+)\\s*min(?:ute)?s? delayed/i)||[])[1]||''") or ""
+        try:
+            market_fit.settle(prices, name)
+        except Exception as e:
+            log.info("judging earlier analyses: %s", e)
         f = analyst.gather(prices, name, names)
         market_fit.profile(prices, f)
     except trouble as e:
@@ -320,8 +328,8 @@ def tv_setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
         if live and view["decision"] != "wait":
             up = 1 if view["decision"] == "buy" else -1
             if (live - view["stop"]) * up <= 0 or (view["targets"][0] - live) * up <= 0:
-                view["dropped"] = f"price moved to {live} while I was thinking, past the stop or the first target"
-                view.update(decision="wait", entry=None, stop=None, targets=[])
+                analyst.drop(view, f"price moved to {live} while I was thinking, past the stop or the first target",
+                             "price moved past my stop or first target while I was thinking")
         _first_read(ctx, name, entry_tf, view)
         items = [d for d in analyst.marks(view, f) if not d.get("right")]
         if view["decision"] != "wait":
@@ -364,6 +372,68 @@ def tv_setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
         f"**{name} {entry_tf} on TradingView**\n\n" + analyst.spoken(view, f, short, str(path or "")))})
     return (f"{said}\n\n{drawn}\nAnalysis only: no order was placed. (Reasoned by {by}; every price was read off the TradingView "
             "chart. Give the user this view in your own words with the exact prices as they are here.)")
+
+
+def risk(ctx, symbol: str, side: str, entry: float, sl: float, tp: float, amount: float, percent: float, others: str = "",
+         lost: float = 0.0) -> str:
+    """Position size and exposure as arithmetic, for an amount the user names. Reads the contract size; orders nothing."""
+    from . import market_facts, market_risk
+    if not (symbol and entry and sl):
+        return "I need the symbol, the entry and the stop (sl): the stop decides the size."
+    side = side if side in ("buy", "sell") else "buy" if sl < entry else "sell"
+    if (entry - sl) * (1 if side == "buy" else -1) <= 0:
+        return f"A {side} has its stop {'below' if side == 'buy' else 'above'} the entry."
+    if not amount:
+        return "Which amount should I work with? Ask the user for it (their own figure; I don't assume it's the account balance)."
+    cap = float((ctx.cfg.get("trading") or {}).get("max_risk_percent", 2.0))
+    with _lock:
+        mt5 = connect(ctx)
+        sym, cur = _symbol(mt5, symbol), mt5.account_info().currency
+        info, tick = mt5.symbol_info(sym), mt5.symbol_info_tick(sym)
+        spread = max(float(tick.ask - tick.bid), 0.0) if tick else 0.0
+        out = [f"{sym} {side} at {entry:g}, stop {sl:g}, amount {amount:,.2f} {cur} (arithmetic to learn from, not advice):",
+               market_risk.size(amount, percent, entry, sl, info.trade_tick_value / info.trade_tick_size if info.trade_tick_size else 0,
+                                info.volume_step, info.volume_min, cur, cap, spread)]
+        if tp:
+            rr, need = market_risk.after_cost(entry, sl, tp, spread)
+            out.append(f"Reward to risk after the spread: {rr:.2f}. It has to work {need * 100:.0f}% of the time just to break even."
+                       if (tp - entry) * (entry - sl) > 0 and rr > 0 else "That target doesn't pay after the spread, or is on the wrong side.")
+        ideas = [{"symbol": sym, "side": side, "percent": min(percent, cap)}]
+        for x in [x.split() for x in others.replace(";", ",").split(",") if x.strip()]:        # "buy XAUUSD 1, sell USDCHF 0.5"
+            if len(x) < 2 or x[0].lower() not in ("buy", "sell"):
+                out.append(f"(I couldn't read the other idea '{' '.join(x)}': write it as 'buy XAUUSD 1'.)")
+                continue
+            try:
+                ideas.append({"symbol": _symbol(mt5, x[1]), "side": x[0].lower(), "percent": float(x[2].rstrip("%")) if len(x) > 2 else 1.0})
+            except (RuntimeError, ValueError) as e:
+                out.append(f"(Left out '{' '.join(x)}': {e})")
+        links = {}
+        for i, a in enumerate(ideas):
+            for b in ideas[i + 1:]:
+                k = market_facts.link(mt5, a["symbol"], b["symbol"])
+                if k is not None:
+                    links[(a["symbol"], b["symbol"])] = k
+    if len(ideas) > 1:
+        out.append(market_risk.exposure(ideas, links))
+    out.append(market_risk.day_limit(lost, sum(x["percent"] for x in ideas)))
+    return "\n".join(out)
+
+
+def test_ways(ctx, symbol: str, tf: str) -> str:
+    """The well-known ways of trading against chance and against doing nothing, on this market's own past. Read-only."""
+    from . import market_facts, market_lab
+    with _lock:
+        mt5 = connect(ctx)
+        sym = _symbol(mt5, symbol)
+        r = mt5.copy_rates_from_pos(sym, getattr(mt5, "TIMEFRAME_" + tf), 0, 12000)
+        tick = mt5.symbol_info_tick(sym)
+    if r is None or len(r) < 1500:
+        return f"Not enough {tf} history for {sym} to test anything honestly ({0 if r is None else len(r)} candles; 1500 is the least)."
+    r = market_facts.clean(r.copy())[0][:-1]
+    spread = max(float(tick.ask - tick.bid), 0.0) if tick else 0.0
+    got = market_lab.examine(r, spread)
+    return market_lab.as_text(sym, tf, got, (int(r["time"][-1]) - int(r["time"][0])) / 86400) + (
+        "" if spread else "\n(No spread was shown just now, so the costs are missing: real results would be worse.)")
 
 
 def _tidy_up(hand) -> None:
@@ -444,14 +514,19 @@ EXEC_ACTIONS = ("order", "close", "modify")
       "chart in front (or symbol + timeframe) and answer question about it. clear_drawings: close Junior's analysis charts. "
       "analyse: raw indicator numbers per timeframe. playbook: your library of professional trading strategies (question = "
       "names or topic; empty = the list). scorecard: every analysis you made (symbol = only that market) against what "
-      "price really did afterwards, right or wrong - use it when asked how good your analyses are. account, quote, symbols, positions, orders, history (days). size: lots "
+      "price really did afterwards, right or wrong, with your odds scored - use it when asked how good your analyses are. risk: position "
+      "size and exposure as arithmetic for an amount the USER gives (symbol, side, entry, sl, tp, amount, risk_percent, others = their other "
+      "ideas like 'buy XAUUSD 1, sell USDCHF 0.5', lost_percent = lost today). test_ways: do the known strategies have an edge on this "
+      "symbol + timeframe? Tested on its past against chance, costs included. account, quote, symbols, positions, orders, history (days). size: lots "
       "for risk_percent between entry and sl. platform: 'tradingview' ONLY when the user asks for TradingView: setup then reads and "
       "draws on a TradingView chart in your browser, by hand (any symbol TradingView knows, e.g. NASDAQ:AAPL). chart: just show a "
       "market on TradingView and look at it. "
       "open_terminal: show MT5.",
       {"action": {"type": "string", "enum": ["setup", "report", "scorecard", "playbook", "discover", "mt5_chart", "chart_picture",
                                              "clear_drawings", "account", "analyse", "quote", "symbols",
-                                             "positions", "orders", "history", "size", "chart", "open_terminal"]},
+                                             "positions", "orders", "history", "size", "chart", "open_terminal", "risk",
+                                             "test_ways"]},
+       "amount": {"type": "number"}, "tp": {"type": "number"}, "others": {"type": "string"}, "lost_percent": {"type": "number"},
        "timeframe": {"type": "string", "description": "M1 M5 M15 M30 H1 H4 D1 W1"},
        "symbol": {"type": "string"}, "timeframes": {"type": "string", "description": "e.g. D1,H4,H1,M15"},
        "side": {"type": "string", "enum": ["buy", "sell"]},
@@ -461,7 +536,8 @@ EXEC_ACTIONS = ("order", "close", "modify")
       ["action"], group="trading")
 def market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15", side: str = "",
            risk_percent: float = 1.0, sl: float = 0, entry: float = 0, days: int = 7, tv_symbol: str = "",
-           interval: str = "", question: str = "", timeframe: str = "", platform: str = ""):
+           interval: str = "", question: str = "", timeframe: str = "", platform: str = "", amount: float = 0, tp: float = 0,
+           others: str = "", lost_percent: float = 0):
     if action in EXEC_ACTIONS:
         return "Not run: market only analyses. Orders go through trade_execute (if the user has switched it on)."
     if action == "discover":
@@ -469,6 +545,11 @@ def market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15",
     if action == "playbook":
         from . import playbook
         return playbook.answer(question or symbol)
+    if action == "risk":
+        return risk(ctx, symbol, side, entry, sl, tp, amount, risk_percent or 1.0, others, lost_percent)
+    if action == "test_ways":
+        tf = timeframe.strip().upper()
+        return test_ways(ctx, symbol or "XAUUSD", tf if tf in TF_NAMES[:7] else "H1")
     if action == "report":
         return report(ctx, symbol, timeframe, risk_percent or 1.0, question)
     return _market(ctx, action, symbol=symbol, timeframes=timeframes, side=side, risk_percent=risk_percent, sl=sl,
