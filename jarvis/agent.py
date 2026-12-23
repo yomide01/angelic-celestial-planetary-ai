@@ -105,6 +105,16 @@ def one_market(request: str) -> bool:
     return len({m.lower() for m in MARKETS.findall(request)}) <= 1 and not MORE_TO_DO.search(request)
 
 
+LOOK_NOW = re.compile(r"\b(analy[sz]\w*|draw|chart|set-?up|compare|look at)\b", re.I)
+OLD_VIEW = "An idea to study, not advice; I placed no order."
+
+
+def must_look(request: str) -> bool:
+    """A question about a market as it is now: it can't be answered from memory."""
+    return bool(MARKETS.search(request) and LOOK_NOW.search(request)) and not re.search(
+        r"\b(what is|what's a|explain|meaning of|how do(?:es)?|teach|why)\b", request, re.I)
+
+
 OFFLINE_SAID = re.compile(r"\boffline mode\b|\bback online\b|\bwithout (an )?internet|\bno internet\b", re.I)
 
 
@@ -473,6 +483,12 @@ class Agent:
         for h in hist:                             # an answer from an offline moment gets copied as if it were still true
             if h["role"] == "assistant" and OFFLINE_SAID.search(h["content"]):
                 h["content"], was_offline = "(I had no internet at that moment, so I couldn't do this then.)", True
+        if must_look(user_text) and not steps:     # old analyses get copied too, old prices and all
+            for h in hist:
+                if h["role"] == "assistant" and OLD_VIEW in h["content"]:
+                    h["content"] = "(I looked at the market with my market tool then and drew it. Those prices are old.)"
+            user_text = ("[This needs a fresh look at the market: call the `market` tool now. Anything about prices from earlier in "
+                         f"this chat is old.]\n\n{user_text}")
         if was_offline:
             user_text = f"[The internet is back: you're online with all your tools. Do the request now.]\n\n{user_text}"
         if note:
@@ -777,7 +793,7 @@ class Agent:
                         else "(I came back with an empty reply. Please try again.)")
             # ── code must be checked (compiles, tests pass) before it's called done ──
             acts = self.db.actions(self.task_id)
-            if orch.made_up(user_text, self.db.steps(self.task_id), acts, text) and not self.cancel.is_set():
+            if orch.made_up(user_text, self.db.steps(self.task_id), acts, text, must_look(user_text)) and not self.cancel.is_set():
                 log_.info("%s reported work that nobody did", brain.model)
                 if len(fakers) < 3 and brain.model not in fakers:
                     fakers.add(brain.model or "")

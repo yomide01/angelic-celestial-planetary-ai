@@ -392,10 +392,21 @@ _ASKED_BACK = re.compile(r"\b(did|have|had|were|was) (you|it|that|we)\b|\bwhat (
                          r"before)\b", re.I)
 
 
-def made_up(request: str, steps: list[dict], actions: list[dict], answer: str) -> bool:
-    """The reply reports work, but no tool did any: some models write the report instead of doing the job."""
-    if any(a["tool"] not in BOOKKEEPING and a["status"] == "ok" for a in actions):
-        return False
+_HANDS = re.compile(r"^\W*(?:(?:please|ok(?:ay)?|now|hey|junior|then|and|can you|could you|go and|go ahead and|i want you to|"
+                    r"help me)\W+)*(?:open|launch|close|click|draw|download|install|rename|delete|minimi[sz]e|maximi[sz]e|"
+                    r"take a screenshot)\b", re.I)
+_NOT_DOING = re.compile(r"\b(can(?:'|\u2019)?t|cannot|couldn(?:'|\u2019)?t|unable|haven(?:'|\u2019)?t|won(?:'|\u2019)?t|not able|"
+                        r"which one|do you (?:want|mean))\b|\?\s*$", re.I)
+
+
+def made_up(request: str, steps: list[dict], actions: list[dict], answer: str, must_look: bool = False) -> bool:
+    """The reply reports work, but no tool did any: some models write the report instead of doing the job.
+    must_look: the answer can only come from looking (a market now), so without a tool it is invented."""
+    if any(a["tool"] not in BOOKKEEPING and a["status"] in ("ok", "error") for a in actions):
+        if any(a["tool"] not in BOOKKEEPING and a["status"] == "ok" for a in actions):
+            return False
+    elif not _ASKED_BACK.search(request or "") and not _NOT_DOING.search(answer or "") and (must_look or _HANDS.search(request or "")):
+        return True
     if steps:                          # a plan with nothing done: whatever the reply says, the job isn't done
         return any(s.get("status") in ("pending", "running", "done") for s in steps)
     return bool(_CLAIM.search(answer or "")) and not _ASKED_BACK.search(request or "")
