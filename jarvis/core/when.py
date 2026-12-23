@@ -20,10 +20,28 @@ DURATION = re.compile(r"(?:\b|(?<=\d))(\d+(?:\.\d+)?(?=\s*[a-z])|(?<![\w-])(?:" 
 CLOCK = re.compile(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?(?=\b|$)", re.I)
 
 
+ONES = {w: i for i, w in enumerate("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+                                   "seventeen eighteen nineteen".split(), 1)}
+TENS = {w: i * 10 for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
+_ONE = "|".join(sorted(ONES, key=len, reverse=True))
+_UNIT = "|".join(sorted(UNITS, key=len, reverse=True))
+
+
+def _digits(t: str) -> str:
+    """Spoken amounts as figures: "forty five minutes" -> "45 minutes", "an hour and a half" -> "1.5 hour"."""
+    t = re.sub(rf"\b({'|'.join(TENS)})(?:[\s-]+({_ONE}))?\b", lambda m: str(TENS[m.group(1)] + ONES.get(m.group(2) or "", 0)), t)
+    t = re.sub(rf"\b({_ONE})\b(?=\s+(?:and a |{_UNIT}\b))", lambda m: str(ONES[m.group(1)]), t)
+    t = re.sub(rf"\ba (?:couple(?: of)?|pair of)\s+(?=(?:{_UNIT})\b)", "2 ", t)
+    t = re.sub(r"\b(?:three|3)[\s-]quarters of an hour\b", "45 minutes", t)
+    t = re.sub(r"\b(?:a )?quarter of an hour\b", "15 minutes", t)
+    t = re.sub(rf"\b(\d+) and a half\s+({_UNIT})\b", r"\1.5 \2", t)
+    return re.sub(rf"\b(an?|\d+)\s+({_UNIT}) and a half\b", lambda m: f"{1 if m.group(1)[0] == 'a' else m.group(1)}.5 {m.group(2)}", t)
+
+
 def duration(text: str) -> float | None:
     """Seconds in "1 hour 30 minutes", "90s", "half an hour" (None if there's no duration)."""
     total, found = 0.0, False
-    for num, unit in DURATION.findall(text.lower()):
+    for num, unit in DURATION.findall(_digits(text.lower())):
         n = WORDS.get(num.lower()) if num.lower() in WORDS else float(num)
         total += float(n) * UNITS[unit.lower()]
         found = True

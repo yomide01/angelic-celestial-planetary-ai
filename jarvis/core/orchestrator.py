@@ -467,6 +467,43 @@ def code_unchecked(actions: list[dict]) -> list[str]:
     return list(dirty.values())
 
 
+LOCAL_URL = re.compile(r"\bhttps?://(localhost|127\.0\.0\.1|\[::1\])(?::(\d{2,5}))?", re.I)
+SAVED = re.compile(r"\b(saved|created|made|wrote|written|exported|rendered|built|put|downloaded|copied)\b", re.I)
+GONE = re.compile(r"\b(delet\w+|remov\w+|moved|renamed|recycl\w+|not|couldn't|didn't|no longer|used to|instead of|will|would|if|can)\b", re.I)
+A_PATH = re.compile(r"[`\"'(]([A-Za-z]:\\[^`\"'<>|*?\n]{3,240})[`\"')]")
+
+
+def answers(host: str, port: int) -> bool:
+    """Is anything really listening there?"""
+    import socket
+    for h in {host.strip("[]"), "127.0.0.1", "::1"}:
+        try:
+            with socket.create_connection((h, port), timeout=1.5):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def false_claims(text: str, steps: list[dict]) -> list[str]:
+    """What the answer says that this laptop itself shows to be untrue. Checked directly: a model can't talk its way past it."""
+    out = []
+    for host, port in dict.fromkeys(LOCAL_URL.findall(text or "")):
+        if not answers(host, int(port or 80)):
+            out.append(f"nothing is running at {host}:{port or 80} (start the server with code_run background=true, use the address it "
+                       "prints, then open that in your browser and look)")
+    for line in re.split(r"(?<=[.!?])\s+|\n", text or ""):
+        if SAVED.search(line) and not GONE.search(line):
+            for p in A_PATH.findall(line):
+                p = p.rstrip(" .,;:")
+                if not os.path.exists(p):
+                    out.append(f"there is nothing at {p}")
+    ticked = [s for s in steps if s.get("status") == "done" and str(s.get("note") or "").startswith("(unproven:")]
+    if ticked:
+        out.append("these steps were ticked without anything being done for them: " + "; ".join(f"{s['idx']}. {s['text'][:90]}" for s in ticked[:4]))
+    return out[:5]
+
+
 def _act_label(a: dict) -> str:
     try:
         args = json.loads(a.get("args") or "{}")

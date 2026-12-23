@@ -30,28 +30,100 @@ READ_TOOLS = {
     "voice_status", "web_search", "read_webpage", "use_tools", "ui_tree", "ui_wait", "ask_user", "plan", "step",
     "code_proposal",
 }
+_GIT = r"\bgit(\s+-c\s+(\"[^\"]*\"|'[^']*'|\S+))*\s+"
+# whole commands, not look-alikes: `docker run --rm`, `del.txt`, the ...\CurrentVersion\Uninstall key (the list of installed
+# apps) and `shutdown /a` (which cancels one) destroy nothing
 SHELL_DESTRUCTIVE = re.compile(
-    r"\b(remove-item|rm|ri|rmdir|del|erase|rd|format-volume|clear-(disk|content|recyclebin)|"
-    r"diskpart|uninstall|uninstall-package|reg\s+delete|"
-    r"remove-itemproperty|rp|bcdedit|cipher\s+/w|vssadmin|takeown|icacls|invoke-expression|iex|"
-    r"restart-computer|stop-computer|shutdown|git\s+(reset\s+--hard|clean\s+-[a-z]*f|push\s+(-f|--force)))\b|"
+    r"(?<!-)\b(rm|ri|rd|rp|rmdir|del|erase)\b(?!\.(?!exe\b)\w)|"
+    r"\b(remove-item|format-volume|clear-(disk|content|recyclebin)|diskpart|(?<!currentversion\\)uninstall(-package)?|"
+    r"reg\s+delete|remove-(itemproperty|partition|localuser|appx\w*)|bcdedit|cipher\s+/w|vssadmin|takeown|icacls|"
+    r"invoke-expression|iex|restart-computer|stop-computer|shutdown(?!(\.exe)?\s+[/-]a\b)|rmtree|rimraf|"
+    r"(wmic|sc(\.exe)?|schtasks)\b.*\bdelete)\b|robocopy\b.*/(mir|purge)\b|\b(os\.(remove|unlink|rmdir)|fs\.(rm|unlink|rmdir)(sync)?)\(|" +
+    _GIT + r"(reset\s+--hard|clean\s+-[a-z]*f|push\s+(.*\s)?(-f\b|--force)|stash\s+(drop|clear)\b)|"
     r"\bformat(\.com)?\s+[a-z]:|\.delete\(|::delete\(|\s-e(nc|ncodedcommand)\b", re.I)
 SHELL_EXTERNAL = re.compile(
-    r"\b(npm\s+publish|twine\s+upload|send-mailmessage|git\s+push|"
-    r"invoke-(webrequest|restmethod)\s+.*-method\s+(post|put|delete)|curl\s+.*-(x\s*post|d\b|-data))", re.I)
-SETTINGS_FILES = re.compile(r"config\.ya?ml|(?<![\w.])\.env\b", re.I)
+    r"\b(((npm|pnpm|yarn)\s+|cargo\s+)publish|twine\s+upload|send-mailmessage|smtplib|smtpclient|docker\s+push|"
+    r"gh\s+(pr|issue|release|gist|repo)\s+(create|comment|edit|merge|close|delete)|(vercel|netlify|firebase)\s+(deploy|--prod))\b|" +
+    _GIT + r"push\b", re.I)
+_LINE = r"(?:[^\n]|[`\\]\r?\n)*?"
+SHELL_POSTS = re.compile(      # sends something to a web address
+    r"\b(invoke-(webrequest|restmethod)|iwr|irm)\b" + _LINE + r"-m\w*\s+['\"]?(post|put|patch|delete)\b|"
+    r"\bcurl(\.exe)?(?=\s)" + _LINE + r"(-x\s*|--request[ =])['\"]?(post|put|patch|delete)\b|"
+    r"\bcurl(\.exe)?(?=\s)" + _LINE + r"\s(--data|--json|--form|--upload-file|(?-i:-[a-zA-Z]*[dFT])\b)|"
+    r"\brequests\.(post|put|patch|delete)\(|\.upload(file|string|data)\(", re.I)
+_CALLS = re.compile(r"\b(invoke-(webrequest|restmethod)|iwr|irm|curl)\b|\brequests\.\w+\(|\.upload\w+\(", re.I)
+_LOCAL = re.compile(r"(?<![\w.@-])(https?://)?(localhost|127\.0\.0\.1|\[::1\])(?=[:/\s'\"]|$)", re.I)
+_AWAY = re.compile(r"https?://(?!(localhost|127\.0\.0\.1|\[::1\])([:/\s'\"]|$))|\b[\w-]+\.(com|net|org|io|dev|ng|co|app|me|ai)\b", re.I)
+_COMMIT_NOTE = re.compile(r"(\bgit\b[^;|&\n]*?\bcommit\b[^;|&\n]*?\s-[a-z]*m\s+)('[^']*'|\"[^\"$`]*\")", re.I)   # words, not commands
+SETTINGS_FILES = re.compile(r"config\.ya?ml|(?<![\w.])\.env\b(?!\.(?:example|sample|template)\b)", re.I)
 SETTINGS_WRITE = re.compile(r"set-content|add-content|out-file|>|copy|move|ren(ame)?\b|del\b|remove-item|"
                             r"\.write|open\(.*['\"][wa]|sed\b|notepad|code\b|-replace|replace\(", re.I)
 # buttons that speak or pay in the user's name, or delete for good (whole words: "display" isn't "pay", "border" isn't "order")
 BROWSER_EXTERNAL = re.compile(
-    r"^\W*(send|post|publish|tweet|reply)\b(?!\s+(code|link|me)\b)|"
-    r"\b(buy|purchase|pay|donate|place (your )?order|order now|(confirm|complete) (your )?(order|payment|purchase|booking|transfer)|"
-    r"transfer|withdraw|deposit|delete|erase|factory reset|reset this pc|remove account|close account)\b", re.I)
-# what a request must say for its own destructive part to need no second yes
-_ENDS = re.compile(r"\b(close|quit|exit|kill|shut|end|stop|clear|free|force)\b", re.I)
-_POWER = re.compile(r"\b(shut ?down|shut (it|the|my)|restart|reboot|sleep|hibernate|sign (me )?out|log ?(me )?(off|out)|turn (it |the |my )?\w* ?off|"
-                    r"power off|switch off)\b", re.I)
-_REMOVES = re.compile(r"\b(uninstall|remove|delete|get rid of|clean)\b", re.I)
+    r"^\W*((click|press|tap|hit|the|blue|green|big) (on )?)*(send|post|publish|tweet|reply)\b"
+    r"(?!\s+(code|link|me|office|graduate|type|views?|settings|details|history|\d+)\b)|"
+    r"\b(send|post|publish|tweet|reply|share) (button|now|all)\b|(\band|&) (send|post|publish|share)\W*$|^\W*share (publicly|post)\b|"
+    r"\bschedule (send|post|tweet)\b|\bsubmit (my |your |the |an? )?(order|payment|application|review|bid|transfer|assignment|feedback|ticket)\b|"
+    r"\b(buy|purchase|pay|donate|order now|(place|make|submit|confirm|complete|authori[sz]e) (an? |the |my |your )?(order|payment|"
+    r"purchase|booking|transfer|bid|bet|donation|deposit|withdrawal)|"
+    r"transfer|withdraw|deposit|delete|erase|empty (the )?(trash|bin|recycle bin|spam)|factory reset|reset this pc|remove account|"
+    r"close account)\b|^\W*(sell\b(?! (on|with|your|online|signals?|setups?|zones?|side)\b)|subscribe now|top[- ]?up|recharge)\b", re.I)
+# the same words where they do nothing: a page's title, a history, a name
+_ARTICLE = re.compile(r"^\W*(how|why|what|when|where|who|which|guide|learn|about|tutorial)\b", re.I)
+_HARMLESS = re.compile(
+    r"\bbest buy\b|\bbuy ?(/|and|&) ?sell\b|\bpay (attention|gap|scale|day|slip)\b|\b(file|bank) transfers?\b|"
+    r"\b(purchase|transfer|deposit|withdraw|pay|order|delete) (history|guide|methods?|options|policy|fees?|limits?|faq|rules|"
+    r"details|rates?|records?|times?|news|market|window|rumou?rs|learning)\b", re.I)
+
+
+# ── what the user's own words already allow ("off the laptop", "uninstall zoom"): that needs no second yes ──
+_NOT = r"\b(?:don'?t|do not|never(?! ?mind)|not|without|no need to)\s+(?:\w+\s+){0,2}"
+_PC = r"(?:(?:the|my|this|your)\s+)?(?:laptop|lappy|computer|pc|system|machine|windows)"
+# the end of the thought: "restart when it's done" is the laptop, "restart the server" isn't
+_END = (r"(?=\W*$|\s*[,.;:!?\n]|\s+(?:it|now|and|then|after|when|once|if|at|in|by|for|please|abeg|tonight|later|again|so|or|to|"
+        r"until|before|o|jare|sha|\w+ly)\b)")
+_LAPTOP = re.compile(r"\b(laptop|lappy|computer|pc|system|machine|windows)\b", re.I)
+_OTHER = re.compile(r"\b(server|app|chrome|edge|browser|router|phone|services?|explorer|website|site|terminal|vs ?code|blender|mt5|"
+                    r"metatrader|bot|wi-?fi|bluetooth|music|video|game|project|light|tv|account|gmail|facebook|whatsapp)\b", re.I)
+_POWER = {
+    "shutdown": rf"(?:shut ?down|power (?:off|down)|(?:turn|switch|put) off|(?<!log )(?<!sign )(?<!get )\boff) {_PC}{_END}|"
+                rf"\b(?:shut|turn|switch|power|put) (?:{_PC}|it) (?:off|down)\b|\b(?:shut ?down|power off|turn off|switch off){_END}",
+    "restart": rf"\b(?:re-?start|reboot)(?: {_PC})?{_END}",
+    "hibernate": rf"\bhibernate\b|\bput (?:{_PC}|it) to sleep\b|\bsleep {_PC}\b",
+    "sign_out": rf"\b(?:sign|log) ?(?:me )?(?:out|off)(?: (?:of |from )?{_PC})?{_END}",
+}
+_POWER["logoff"] = _POWER["sign_out"]
+
+
+def _asks(pattern: str, said: str) -> bool:
+    """Do the user's words ask for this? "Don't restart it" doesn't."""
+    said = re.sub(r"[ \t]+", " ", said.replace("\u2019", "'"))
+    return bool(re.search(pattern, re.sub(f"{_NOT}(?:{pattern})", " ", said, flags=re.I), re.I))
+
+
+def _asked_power(act: str, said: str) -> bool:
+    """"Restart the server" is not a yes for restarting the laptop."""
+    return _asks(_POWER.get(act, r"(?!)"), said) and bool(_LAPTOP.search(said) or not _OTHER.search(said))
+
+
+def _names(name) -> str:
+    """The words a program can be called by: "Zoom.Zoom" and "zoom.exe" are "zoom"."""
+    words = {w for w in re.findall(r"[a-z0-9]{3,}", str(name or "").lower()) if w not in ("exe", "the", "com", "app", "microsoft")}
+    return "|".join(sorted(words)) or r"(?!)"
+
+
+def _asked_removal(name, said: str) -> bool:
+    """"Remove the background" is not a yes for uninstalling something."""
+    return _asks(rf"\b(?:uninstall|(?:remove|delete|get rid of|clean)(?: [\w'-]+){{0,4}}? (?:{_names(name)}|apps?|programs?|software|packages?))\b",
+                 said)
+
+
+def _asked_end(name, said: str) -> bool:
+    """Did the user ask for this (or things in general) to be closed? "The end of the day" and "a free app" don't."""
+    what = rf"(?:{_names(name)}|apps?|tasks?|process(?:es)?|programs?|it|them|that|this|am|all|every\w*|background)"
+    return _asks(rf"\b(?:(?:close|quit|exit|kill|terminate)(?! (?:price|of|to|friends?|family|at|above|below|strategy)\b)|"
+                 rf"force[- ]?(?:close|quit|stop|end)|(?:shut down|end|stop|shut|off|restart|relaunch|clear|force)(?: [\w'-]+){{0,3}}? {what}|"
+                 rf"free (?:up )?(?:\w+ ){{0,3}}(?:ram|memory|space)|hangs?|hanging|hung|frozen|freez\w+|stuck|not responding|unresponsive)\b", said)
 
 
 def local_page() -> bool:
@@ -67,7 +139,16 @@ def local_page() -> bool:
 
 def speaks_or_pays(label: str) -> bool:
     """Would clicking this send, publish, pay or delete something for good?"""
-    return bool(BROWSER_EXTERNAL.search((label or "").strip()))
+    label = (label or "").strip()
+    return not _ARTICLE.search(label) and bool(BROWSER_EXTERNAL.search(_HARMLESS.sub(" ", label)))
+
+
+def _menu_acts(path: str) -> bool:
+    """The same for a menu item ("File > Send"). Edit > Delete only removes what's selected: Ctrl+Z brings it back."""
+    items = [x.strip() for x in re.split(r"\s*(?:->|>|/|\|)\s*", path or "") if x.strip()]
+    if len(items) > 1 and items[0].lower() in ("edit", "object", "objects", "insert", "layer") and items[-1].lower() == "delete":
+        return False
+    return any(speaks_or_pays(x) for x in items)
 
 
 def recyclable(p: Path | None) -> bool:
@@ -132,15 +213,62 @@ def workspace(cfg: dict) -> Path:
     return Path(os.path.expanduser(w)).resolve()
 
 
+def _touches_my_settings(cmd: str) -> bool:
+    """Would this change my OWN config.yaml / .env? A project of the user's has files with those names too: only a full
+    path to somewhere else counts as "not mine"."""
+    from ..config import ROOT
+    cmd = re.sub(r"\d?>\s*\$null|\d>&\d", " ", cmd, flags=re.I)
+    if not (SETTINGS_FILES.search(cmd) and SETTINGS_WRITE.search(cmd)):
+        return False
+    if ROOT.name.lower() in cmd.lower() or re.search(r"~\d|\b(cd|chdir|sl|pushd|set-location|push-location)\b", cmd, re.I):
+        return True
+    for m in SETTINGS_FILES.finditer(cmd):
+        quoted = next((q for q in re.finditer(r"'([^']*)'|\"([^\"]*)\"", cmd) if q.start() < m.start() < q.end()), None)
+        path = (quoted.group(1) or quoted.group(2) or "") if quoted else re.search(r"[^\s'\",;|(){}=]*$", cmd[:m.start()]).group(0) + m.group(0)
+        path = re.sub(r"\$env:(\w+)", r"%\1%", path, flags=re.I)
+        path = os.path.expandvars(os.path.expanduser(re.sub(r"^\$home\b", "~", path, flags=re.I)))
+        if not re.match(r"[a-z]:[\\/]", path, re.I) or re.search(r"[$%*?;|&\n]", path):
+            return True
+        p = Path(path).resolve()
+        if p == ROOT or ROOT in p.parents:
+            return True
+    return False
+
+
+def _sends(cmd: str) -> bool:
+    """Does it publish something, or post to a web address? A site running on this laptop reaches nobody."""
+    if SHELL_EXTERNAL.search(cmd):
+        return True
+    if not SHELL_POSTS.search(cmd):
+        return False
+    starts = [m.end() for m in _CALLS.finditer(cmd)]       # every call must itself name this laptop
+    return bool(_AWAY.search(cmd)) or not starts or not all(
+        _LOCAL.search(re.split(r";\s", cmd[a:b])[0]) for a, b in zip(starts, [*starts[1:], len(cmd)], strict=True))
+
+
 def _shell_tier(cmd: str) -> str:
     from ..tools.shell import is_read_only
     if is_read_only(cmd):
         return "read"
+    cmd = re.sub(r"\bgit\s+rm\s+(-r\s+)?--cached\b", "git untrack", _COMMIT_NOTE.sub(r"\1", cmd), flags=re.I)
     if SHELL_DESTRUCTIVE.search(cmd):
         return "destructive"
-    if SHELL_EXTERNAL.search(cmd):
+    if _sends(cmd):
         return "external"
     return "change"
+
+
+def _asked_in_words(cmd: str, said: str) -> str:
+    """The command without the shutdown / uninstall the user asked for: what's left decides."""
+    if re.search(r"\b(shutdown|restart-computer|stop-computer)\b", cmd, re.I):
+        act = ("restart" if re.search(r"restart-computer|\s[/-]r\b", cmd, re.I) else "sign_out" if re.search(r"\s[/-]l\b", cmd, re.I)
+               else "hibernate" if re.search(r"\s[/-]h\b", cmd, re.I) else "shutdown")
+        if _asked_power(act, said):
+            cmd = re.sub(r"\b(shutdown(\.exe)?|restart-computer|stop-computer)\b", " ", cmd, flags=re.I)
+    m = re.search(r"\b(?:uninstall(?:-package)?|remove-appx\w*)\b(.*)", cmd, re.I)
+    if m and _asked_removal(m.group(1), said):
+        cmd = re.sub(r"\b(uninstall(-package)?|remove-appx\w*)\b", " ", cmd, flags=re.I)
+    return cmd
 
 
 def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
@@ -152,7 +280,7 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
     if (name == "windows" and act == "list") or (name == "ui_act" and act == "read"):
         return Decision("read")
     if name == "close_app":
-        if a.get("force") and not _ENDS.search(said):
+        if a.get("force") and not _asked_end(a.get("name"), said):
             return Decision("destructive", ask=f"Force {a.get('name')} to close? Anything unsaved in it is lost.")
         return Decision("change")
     if name in ("write_file", "move_path", "delete_path", "copy_path", "zip_files", "make_document"):
@@ -171,15 +299,13 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         return Decision("change")
     if name == "run_powershell":
         cmd = str(a.get("command", ""))
-        if SETTINGS_FILES.search(cmd) and SETTINGS_WRITE.search(cmd):
+        if _touches_my_settings(cmd):
             return Decision("destructive", refuse="that would change my own settings or keys (config.yaml / .env). "
                                                   "Only the user edits those.")
         tier = _shell_tier(cmd)
-        if tier == "destructive" and (_POWER.search(said) and re.search(r"shutdown|restart-computer|stop-computer", cmd, re.I)
-                                      or _REMOVES.search(said) and re.search(r"\buninstall", cmd, re.I)
-                                      ) and not re.search(r"\b(remove-item|rm|ri|del|erase|rmdir|rd|format-volume|diskpart|clear-disk|"
-                                                          r"iex|invoke-expression)\b", cmd, re.I):
-            tier = "change"
+        if tier == "destructive":
+            tier = _shell_tier(_asked_in_words(cmd, said))
+            tier = "change" if tier == "read" else tier
         return Decision(tier, ask=f"Run this command?\n  {cmd[:300]}" if tier in ("destructive", "external") else None)
     if name == "code_run":
         cmd = str(a.get("command", ""))
@@ -188,10 +314,13 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
     if name == "install":
         if act == "search":
             return Decision("read")
-        if act == "uninstall" and not _REMOVES.search(said):
+        if act == "uninstall" and not _asked_removal(a.get("package"), said):
             return Decision("destructive", ask=f"Uninstall {a.get('package')}? You didn't ask for that.")
         return Decision("change")
     if name == "google":
+        if act == "calendar_create" and a.get("attendees"):     # Google emails the invitations at once
+            return Decision("external", ask=f"Create '{str(a.get('summary') or 'the event')[:80]}' and send invitations to "
+                                            f"{str(a.get('attendees'))[:120]}?")
         if re.search(r"send|reply|forward|create|add|update|delete|remove|move|share", act):
             tier = "external" if re.search(r"send|reply|forward|share", act) else "change"
             if "delete" in act or "remove" in act:
@@ -205,7 +334,7 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
             return Decision("financial")   # the tool itself builds the detailed question
         return Decision("read")
     if name == "power":
-        if act in ("shutdown", "restart", "sign_out", "logoff", "hibernate") and not _POWER.search(said):
+        if act in ("shutdown", "restart", "sign_out", "logoff", "hibernate") and not _asked_power(act, said):
             return Decision("destructive", ask=f"{act.replace('_', ' ').capitalize()} the laptop now? Unsaved "
                                                 "work in open apps may be lost.")
         return Decision("change")
@@ -214,7 +343,7 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
             return Decision("change")
         return Decision("read" if act.startswith("check") else "change")
     if name == "processes":
-        if act in ("end", "kill", "stop") and not _ENDS.search(said):
+        if act in ("end", "kill", "stop") and not _asked_end(a.get("name"), said):
             return Decision("destructive", ask=f"End the process {a.get('name') or a.get('pid')}?")
         return Decision("read")
     if name == "reminder" or name == "battery_alert":
@@ -226,7 +355,7 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         if act in ("click", "submit", "press") and speaks_or_pays(target) and not local_page():
             return Decision("external", ask=f"In the browser, click \"{a.get('target', '')[:80]}\"? It may "
                                             f"send, buy or submit something.")
-        if act in ("upload",):
+        if act in ("upload",) and not local_page():
             return Decision("external", ask=f"Upload {a.get('path') or a.get('files')} to this website?")
         return Decision("read" if act in ("read", "look", "snapshot", "tabs", "downloads", "wait", "watch")
                         else "change")
@@ -240,15 +369,18 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
                     if d.ask:
                         return d
             return Decision("change")
-        if act == "menu" and BROWSER_EXTERNAL.search(str(a.get("path") or "")):
+        if act == "menu" and _menu_acts(str(a.get("path") or "")):
             return Decision("external", ask=f"Choose {str(a.get('path'))[:80]}? It may send, buy or submit something.")
         if a.get("mark") and act in ("click", "double_click"):
             try:
                 from ..env import computer as pc
                 what = pc.mark(int(a["mark"]))[2]
+                where = str((pc._state.get("target") or ("", "", ""))[2])
             except Exception:
-                what = ""
-            if what and BROWSER_EXTERNAL.search(what):
+                what = where = ""
+            if what.strip().lower() == "delete" and re.search(r"explorer|recycle|program manager", where, re.I):
+                return Decision("change")        # File Explorer's Delete: the Recycle Bin
+            if speaks_or_pays(what):
                 return Decision("external", ask=f"Click {what[:80]}? It may send, buy or submit something.")
         return Decision("change")
     return Decision("change")

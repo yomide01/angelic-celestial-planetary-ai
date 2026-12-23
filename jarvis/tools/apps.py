@@ -144,6 +144,11 @@ def open_target(ctx, target: str):
     from .files import resolve
     t = target.strip().strip('"')
     if t.lower().startswith(("http://", "https://", "mailto:")):
+        from ..core.orchestrator import LOCAL_URL, answers
+        here = LOCAL_URL.match(t)
+        if here and not answers(here.group(1), int(here.group(2) or 80)):
+            return (f"Error: nothing is running at {here.group(0)}, so there's no page to open. Start the server first (code_run with "
+                    "background=true) and use the address it prints.")
         os.startfile(t)
         return f"Opened {t} in the default browser."
     p = resolve(t)

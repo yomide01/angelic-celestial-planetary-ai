@@ -73,7 +73,7 @@ GROUPS = {
               r"edit(ing)? (the |my |a |this )?(video|clip|footage)|montage|watch (this|the|a|it|my)|fast.?forward|rewind)\b"),
     "windows": ("ready Windows skills: Wi-Fi, Bluetooth, hotspot, dark mode, startup apps, health check, crashes, why it slept, "
                 "search inside files, Recycle Bin, printers, read text in a picture",
-                r"\b(wi-?fi|bluetooth|hotspot|internet|network|connect(ion|ed)?|dark mode|light mode|start ?up|health|check.?up|crash\w*|"
+                r"\b(wi-?fi|bluetooth|hotspot|internet|network|connect(ion|ed)?|(dark|light) (mode|theme)|uninstall|(empty|clear) the bin|start ?up|health|check.?up|crash\w*|"
                 r"blue screen|error\w*|virus|malware|defender|antivirus|lid|power plan|battery|sleep|slept|projector|second screen|"
                 r"printers?|print|recycle|restore|undelete|temp(orary)?|clean|slow|shortcut|extensions?|hidden|services?|drivers?|"
                 r"devices?|virtual desktop|desktops?|notif\w+|text (in|from)|contain\w*|recent(ly)?|default (app|browser)|data)\b"),
@@ -82,7 +82,7 @@ GROUPS = {
              r"investigat\w*|compar(e|ison)\w*|in.?depth|thorough\w*|deep dive|find out everything|each of|market analysis|audit)\b"),
     "browser": ("your own web browser: open sites, click, fill forms, sign-ins, downloads",
                 r"\b(browser|browse|website|web ?site|web ?page|webpage|https?|www|url|link|online|youtube|google|"
-                r"facebook|instagram|twitter|tiktok|linkedin|whatsapp web|amazon|jumia|netflix|chrome|edge|firefox|"
+                r"facebook|instagram|twitter|tiktok|linkedin|whats ?app|telegram|messages?|dm|amazon|jumia|netflix|chrome|edge|firefox|"
                 r"log ?in|sign ?in|sign ?up|captcha|book|order|shop|download|upload|post|page|tab|tabs|form|"
                 r"[\w-]+\.(com|org|net|ng|io|co|edu|gov|app|dev))\b"),
     "desktop": ("operate any app's windows and controls by name: buttons, text boxes, menus, dialogs (exact, verified)",
@@ -90,6 +90,7 @@ GROUPS = {
                 r"checkbox|menu|field|text ?box|type|fill|settings|notepad|word|excel|powerpoint|"
                 r"outlook|explorer|control panel|calculator|paint|minimi[sz]e|maximi[sz]e|snap|"
                 r"monitor|save (it|the|as)|dropdown|install(er)?|wizard|preferences|options|"
+                r"whats ?app|telegram|messages?|close (every\w*|all|it|them|that)|uninstall|"
                 r"take over|use my (computer|laptop|pc))\b"),
     "computer": ("use the screen like a person: see it, point, click, drag, type in ANY app (canvases, games, the "
                  "MT5 terminal by hand)",
@@ -98,7 +99,7 @@ GROUPS = {
                  r"open (the |my )?\w+ and|paint|mt5|metatrader|draw|trend ?line|timeframe|play (the|a) game)\b"),
     "files": ("move, rename, copy, zip and delete files and folders; find duplicates and big files",
               r"\b(move|rename|delete|remove|copy|duplicat\w*|organi[sz]e|clean|sort|files?|folders?|recycle|"
-              r"zip|unzip|extract|compress|archive|backup|back up|space|downloads|desktop|documents|pictures)\b"),
+              r"zip|unzip|extract|compress|archive|backup|back up|space|(recycle )?bin|trash|downloads|desktop|documents|pictures)\b"),
     "documents": ("create Word, Excel, PowerPoint and PDF files",
                   r"\b(word|docx?|document|report|letter|cv|resume|essay|proposal|invoice|excel|xlsx?|spreadsheet|"
                   r"csv|table|power ?point|pptx?|slides?|presentation|deck|pdf)\b"),
@@ -106,7 +107,7 @@ GROUPS = {
            "sleep / lock / restart / shut down; Windows and app updates",
            r"\b(volume|louder|quieter|mute|unmute|sound|bright\w*|dim|dimmer|settings|blue ?tooth|wi-?fi|airplane|"
            r"night light|pause|resume|next (song|track)|previous (song|track)|sleep|hibernate|lock|sign out|log ?off|"
-           r"restart|reboot|shut ?down|power off|turn off|updates?|upgrades?|clipboard|copied|wallpaper|screenshot|"
+           r"restart|reboot|shut ?down|power off|turn off|switch off|off (the |my |this )?(laptop|computer|pc|system)|theme|updates?|upgrades?|clipboard|copied|wallpaper|screenshot|"
            r"cancel (the )?(shutdown|restart))\b"),
     "media": ("sing, rap and beatbox with your own voice, make beats, play real songs and music",
               r"\b(sing|singing|rap|beat ?box(?:ing)?|freestyle|melody|afrobeats?|amapiano|hip-?hop|song|songs|music|play|playlist|lyrics?|artist|album|track|beats?)\b"),

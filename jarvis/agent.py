@@ -736,6 +736,7 @@ class Agent:
         nudged = False
         fixes = 0
         code_nudges = 0
+        fact_fixes = 0
         toured = False
         fakers: set[str] = set()   # models that reported work nobody did: others take over for this task
 
@@ -867,6 +868,18 @@ class Agent:
                     log_.info("%s added things that aren't in the analysis: the analyst's own words are used", brain.model)
                     text = "\n\n".join(x["say"] for x in told)
             plan = self.db.steps(self.task_id)
+            untrue = orch.false_claims(text, plan) if not self.cancel.is_set() else []
+            if untrue and fact_fixes < 2:
+                fact_fixes += 1
+                log_.info("claims that aren't true: %s", "; ".join(untrue)[:300])
+                notes.append(f"[You were about to answer: \"{truncate(text, 500)}\". That is NOT true: {'; '.join(untrue)}. Do it now with your "
+                             "tools, see that it worked, then answer again. If a step really was done earlier, prove it with one quick look.]")
+                self._status("Putting that right")
+                continue
+            hard = [u for u in untrue if not u.startswith("these steps")]
+            if hard:
+                return self._finish(text + "\n\nCorrection: that isn't all true. I checked, and " + "; ".join(u.split(" (")[0] for u in hard) + ".",
+                                    "incomplete")
             if oc.get("verify", True) and orch.should_verify(plan, acts) and not self.cancel.is_set():
                 self._status("Checking my work")
                 verdict = orch.verify(self.router, user_text if not resumed else original, plan, acts, text,

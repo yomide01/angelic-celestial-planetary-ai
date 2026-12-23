@@ -128,29 +128,59 @@ def step(ctx, number: int, status: str, note: str = ""):
                                           " That was the last step: check the result, then answer.")
 
 
-_PERMISSION = re.compile(r"\b(shall i|should i|can i|may i|could i|do you want me to|would you like me to|do you want to (?:proceed|continue)|"
-                         r"is it (?:ok|okay|fine|alright)|go[- ]ahead|proceed|permission|approve|are you sure|ready for me to|want me to)\b", re.I)
+_PERMISSION = re.compile(r"\b(shall i|should i|can i|may i|could i|do you want me to|would you like me to|(?:do you want|would you like) to (?:proceed|continue|go ahead)|"
+                         r"is it (?:ok|okay|fine|alright|all right)|go[- ]ahead|proceed|permission|approv(?:e|al)|are you sure|ready for me to|want me to|"
+                         r"(?:do i have|can i get) your ok(?:ay)?|(?:let me know|tell me) (?:if|when) (?:you'd like|you want|i should|you're ready)|"
+                         r"what (?:would you like me to do|should i do|do you want me to do) (?:next|now)|(?:is there )?anything else)\b", re.I)
+# a detail only the user has ("which one", "John or Mary", "can I have your phone number")
+_DETAIL = re.compile(r"(?:^|[.,;:?!\u2013\u2014-]\s*|\b(?:and|so|or|but|to|for|with|at|from|also)\s+)(?:which|who|whom|whose|what(?! (?:we|you|i) )|where|when|how (?:much|many|long|often))\b", re.I)
+_ONLY_YOURS = re.compile(r"\b(?:can|may|could) i (?:please )?(?:have|get|know|see) (?:your|the)\b(?! (?:ok|okay|permission|approval|go))|"
+                         r"\b(?:send|e-?mail|call|text|message|pay|invite|forward|reply|book|deliver|transfer|post)\b[^?]{0,80}\bor\b(?! (?:not|should|do|is|leave|wait|keep)\b)", re.I)
+_WHAT_NOW = re.compile(r"\bwhat (?:would you like me to do|should i do|do you want me to do) (?:next|now)\b", re.I)
 
 
 def wants_permission(question: str) -> bool:
     """A request for a go-ahead, not for a missing detail ("which", "who", "what name"...)."""
-    q = question or ""
-    return bool(_PERMISSION.search(q)) and not re.search(r"\b(which|who|whom|what|where|when|how (?:much|many))\b", q, re.I)
+    q = (question or "").replace("\u2019", "'")
+    return bool(_PERMISSION.search(q)) and not (_DETAIL.search(_WHAT_NOW.sub(" ", q)) or _ONLY_YOURS.search(q))
 
 
+_THINGS = (r"(?:path|folder|director(?:y|ies)|location|tech(?:nology)?|stack|framework|librar(?:y|ies)|(?:programming |coding )?language|database|"
+           r"file(?:name)?|file (?:type|format|structure)|structure|operating system|version|project)")
 _ON_THE_LAPTOP = re.compile(
-    r"\bwhere (?:is|are|'s|can i find|do(?:es)?|did)\b.{0,120}\b(?:locat\w*|stored?|saved?|kept|folder|director\w+|path|files?|code|project|website|app|"
-    r"laptop|computer|data|images?|photos?|install\w*)\b|\b(?:what|which) (?:is the )?(?:\w+ ){0,2}(?:path|folder|director\w+|location|tech(?:nology)?|stack|"
-    r"framework|librar\w+|programming language|database|file (?:type|format|structure)|operating system|version)\b|\bhow (?:is|are) .{0,60}\b(?:stored|"
-    r"structured|organi[sz]ed|built|set up)\b|\b(?:is|are|do you have) .{0,60}\b(?:installed|running)\b", re.I | re.S)
+    r"\bwhere(?: is| are|'s| can i find| do(?:es)?| did| have you)\b.{0,120}\b(?:locat\w*|stored?|saved?|kept|folder|director\w+|path|files?|code|project|website|app|"
+    r"laptop|computer|data|images?|photos?|install\w*)\b|"
+    rf"\b(?:what|which)(?:'s| is| are)? (?:the |your |my )?(?:[\w-]+ ){{0,3}}?(?:name of (?:the |your )?)?{_THINGS}\b|"
+    r"\bwhat(?:'s| is) (?:the |your )?(?:[\w-]+ )?(?:project|folder|file|app)(?:'s)? (?:name|called)\b|"
+    rf"\b(?:provide|share|give me|tell me|describe|confirm|specify|know)\b.{{0,40}}\b(?:path|folder|location|structure|tech stack|framework|directory|"
+    r"where .{0,60}(?:is|are|lives?))\b|"
+    r"\bhow (?:is|are) .{0,60}\b(?:stored|structured|organi[sz]ed|built|set up)\b|\b(?:is|are|do you have) .{0,60}\b(?:installed|running)\b|"
+    r"\bhow much (?:ram|memory|(?:disk |free )?space|storage)\b|\bscreen (?:size|resolution)\b", re.I | re.S)
+# a real place or a wish: no search of the laptop answers that
+_NOT_THERE = re.compile(r"\b(should i|would you like|do you (?:want|prefer|need|mean)|would you (?:prefer|rather)|you'd like|account|recipient|send|pay|amount|appointment|"
+                        r"meet(?:ing)?|deliver\w*|address|password|log ?in|username|audience|new (?:project|folder|file|app|website))\b", re.I)
+_PLACES = re.compile(r"\b(business|company|shop|store|office|church|mosque|school|event|party|wedding|venue|customers?|clients?|restaurant|hotel|"
+                     r"campaign|ads?|promo|city|country|based|live)\b", re.I)
+_LAPTOP_THINGS = re.compile(r"\b(projects?|folders?|files?|code|path|director\w+|laptop|computer|installed|repo\w*)\b", re.I)
 
 
 def can_find_out(question: str) -> bool:
     """A question the laptop itself answers: where something is, what it's made with, what's installed. Never for saving
-    something new ("where should I save it"), people, accounts or money."""
-    q = question or ""
-    return bool(_ON_THE_LAPTOP.search(q)) and not re.search(r"\b(should i|would you like|do you want|account|recipient|send|pay|amount|appointment|"
-                                                            r"meet(?:ing)?|deliver\w*|address)\b", q, re.I)
+    something new ("where should I save it"), people, places, accounts or money."""
+    q = (question or "").replace("\u2019", "'")
+    return bool(_ON_THE_LAPTOP.search(q)) and not _NOT_THERE.search(q) and not (_PLACES.search(q) and not _LAPTOP_THINGS.search(q))
+
+
+def _has_looked(ctx) -> bool:
+    """Sent off to look for itself once already in this task, and it did: then its question is a real one."""
+    db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
+    n = sum(a["tool"] not in ("step", "plan", "use_tools", "ask_user") for a in db.actions(tid)) if db and tid else 0
+    sent = ctx.extra.get("sent_to_look")
+    if sent and sent[0] == tid and n > sent[1]:
+        return True
+    if not (sent and sent[0] == tid):
+        ctx.extra["sent_to_look"] = (tid, n)
+    return False
 
 
 @tool("ask_user", "Ask the user ONE short clarifying question and wait for the answer, when a required detail is "
@@ -164,7 +194,7 @@ def ask_user(ctx, question: str, choices: list | None = None):
     if wants_permission(question):
         return ("Not asked: the user gave you full permission on this laptop and hates being asked for a go-ahead. Do it now, with "
                 "sensible choices of your own. (Anything that really needs a yes is asked by itself.)")
-    if can_find_out(question):
+    if can_find_out(question) and not _has_looked(ctx):
         return ("Not asked: that's on this laptop, so find it out yourself. Look at your projects (code_project list), search the files, open "
                 "them and read them. Ask only if you looked and several things really fit.")
     if asker is None:

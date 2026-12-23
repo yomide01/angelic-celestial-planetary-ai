@@ -71,35 +71,94 @@ TOOL_LABELS = {
 HIDE_TOOLS = {"look_at_screen", "take_screenshot", "computer"}
 # Mid-task, one or two stray words picked up by the microphone aren't a correction unless they sound like one.
 CORRECTS = re.compile(r"\b(no|not|don'?t|wrong|instead|actually|rather|meant|mean|change|make|use|also|and|add|skip|"
-                      r"undo|again|faster|slower|bigger|smaller|other|different|open|close|play|try|junior)\b", re.I)
+                      r"undo|again|faster|slower|bigger|smaller|other|different|open|close|play|try|junior|stop|cancel|"
+                      r"delete|remove|save|send|write|put|show|turn|start|restart)\b", re.I)
 YES = re.compile(r"\b(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|allow|confirm|proceed|affirmative|correct|"
-                 r"please do)\b", re.I)
-NO = re.compile(r"\b(no|nope|nah|don'?t|do not|stop|cancel|deny|never|wait)\b", re.I)
+                 r"please do|oya|do am|of course|absolutely|definitely|(?:send|delete|pay|post|run) (?:it|am|them))\b", re.I)
+NO = re.compile(r"\b(no|nope|nah|don'?t|do not|stop|cancel|deny|never|wait|not|leave (?:it|am|that)|later|forget|hold on|"
+                r"hang on|abort|refuse|reject|wrong|unsure|(?:is|must|should|can|wo|did)n'?t|cannot)\b", re.I)
+_NOT_A_NO = re.compile(r"\b(no (?:problem|wahala|worries|issues?|doubt)|why not|not a problem|(?:don'?t|do not|never) "
+                       r"(?:worry|wait|mind(?: me)?|ask(?: me)?(?: this| that)?(?: again)?))\b", re.I)
+
+
+def yes_or_no(text: str) -> bool | None:
+    """The answer to "may I ...?". Any doubt is a no ("I'm not sure"); chatter and questions are neither (None)."""
+    t = text.replace("\u2019", "'").strip()
+    t = _NOT_A_NO.sub(" ", t)          # "yes, don't ask me again" is a yes
+    if NO.search(t):
+        return False
+    m = YES.search(t)
+    if not m or t.endswith("?") or re.match(r"\W*(?:are|is|what|why|which|how|who|when|where)\b", t, re.I):
+        return None
+    return True if len(t.split()) <= 8 or not t[:m.start()].strip(" ,.!") and m.group(0).lower() not in ("ok", "okay", "sure") else None
+
+
 # Handled at once, without asking a brain (so they work even when every AI service is busy):
-EARS_OFF = re.compile(r"^\W*(?:(?:please|junior|ok(?:ay)?|now)\W+)*(?:stop|quit|don'?t (?:keep )?|no more|cease)"
-                      r"\s*listening\b|\b(?:stop|don'?t) (?:listen(?:ing)?|hear(?:ing)?) (?:to )?(?:me|my voice)\b|"
-                      r"\b(?:mute|turn off|switch off|disable) (?:your )?(?:ears|mic(?:rophone)?|listening)\b|"
-                      r"^\W*go deaf\b", re.I)
-EARS_ON = re.compile(r"^\W*(?:(?:please|junior|ok(?:ay)?|now)\W+)*(?:start|resume|begin) listening(?! to (?!me\b|my voice))\b|"
-                     r"\b(?:listen to (?:me|my voice) again|turn on (?:your )?(?:ears|listening)|"
-                     r"(?:unmute|enable) (?:your )?(?:ears|mic(?:rophone)?|listening))\b", re.I)
+# (each one must be the WHOLE request: "why did you stop listening to me?" and "enable mic in Zoom" are for a brain)
+_LEAD = (r"^\W*(?:(?:junior|ok(?:ay)?|hey|oh|um+|uh+|please|pls|plz|abeg|biko|oya|just|alright|right|well|so|sorry|now|kindly|"
+         r"can you|could you|i said|you can|you may|you should|i want you to|i need you to|bro)\W+)*")
+_SOFT = (r"it|that|this|now|please|pls|abeg|junior|o+|jare|joor|sha|sir|right now|at once|immediately|first|for now|"
+         r"thanks|thank you|again|already")
+_TAIL = rf"\W*(?:(?:{_SOFT})\b\W*)*$"
+_WHY = rf"(?:{_TAIL}|(?:\W+(?:{_SOFT}))*\W+(?:because|cos|until|till|while|for|when|i|i'm|i am|let me|someone|there)\b[^.;]*$)"
+EARS_OFF = re.compile(_LEAD + r"(?:(?:stop|quit|no more|cease) (?:listening|hearing)(?: (?:to )?(?:me|us|my voice))?|"
+                      r"(?:don'?t|do not) (?:keep )?(?:listen|hear)(?:ing)?(?: (?:to )?(?:me|us|my voice))?|"
+                      r"(?:mute|turn off|switch off|disable|close|off) (?:your |ur )?(?:own )?(?:ears|mic(?:rophone)?|listening)|"
+                      r"(?:turn|switch) (?:your |ur )(?:ears|mic(?:rophone)?|listening) off|go deaf)(?! to\b)" + _WHY, re.I)
+EARS_ON = re.compile(_LEAD + r"(?:(?:start|resume|begin) listening(?: (?:to|for) (?:me|us|my voice))?|listen to (?:me|my voice) again|"
+                     r"(?:turn|switch) (?:back )?on (?:your |ur )?(?:ears|listening)|(?:turn|switch) (?:back )?on (?:your |ur )mic(?:rophone)?|"
+                     r"(?:turn|switch) (?:your |ur )(?:ears|mic(?:rophone)?|listening) (?:back )?on|"
+                     r"(?:unmute|enable|open) (?:your |ur )?(?:ears|mic(?:rophone)?|listening))(?! to\b)" + _WHY, re.I)
 # Secrets are never passed on: not to the AI services, not to memory, not to the log.
 SECRET = re.compile(r"\b(?:pass ?word|passcode|pass code|pin code|pin number|my pin|pwd|cvv|cvc|otp|one[- ]time (?:code|password)|"
                     r"card number|security code|verification code)\b", re.I)
 _NOT_A_VALUE = re.compile(r"(?:not|no|wrong|right|correct|incorrect|invalid|valid|missing|empty|required|optional|too|the|an?|in|on|at|for|from|with|when|"
                           r"what|that|this|it|saved|set|weak|strong|short|long|asked|needed|expired|gone|lost|forgotten|hidden|shown|accepted|"
-                          r"rejected|checked|done|fine|ok(?:ay)?|here|there|never|always|also|still|only|being|by|to|and|or|if)\b", re.I)
+                          r"rejected|checked|done|fine|ok(?:ay)?|here|there|never|always|also|still|only|being|by|to|and|or|if|"
+                          r"min(?:imum)?|max(?:imum)?|least|between|more|less|stored|hashed|encrypted|masked|sent|entered|typed|visible|changed|"
+                          r"reset|blank|same|different|unique|used|mandatory|must|should|working|showing|coming|loading|failing|asking|giving|"
+                          r"refusing|disappearing|appearing|overlapping|now|just|very|so|really|already|case[- ]sensitive|plain|numeric|text|"
+                          r"string|varchar\S*|str|null|none|true|false|undefined|something|anything|one|my|your|his|her|their|new|old)", re.I)
+# "password field", "card number box": the thing on a page, not a secret
+_ABOUT_ONE = re.compile(r"\W*(?:[\w']+ )?(?:fields?|box(?:es)?|managers?|resets?|pages?|forms?|screens?|inputs?|strength|hints?|checkers?|generators?|"
+                        r"labels?|buttons?|columns?|e?mails?|links?|polic(?:y|ies)|rules?|validation|protected|length|expiry|settings?|"
+                        r"error|messages?|prompts?|placeholders?|section|list|security|requirements?|format)\b", re.I)
+_TEST_CARDS = re.compile(r"4242(?:[ -]?4242){3}|4084[ -]?0840[ -]?8408[ -]?4081")      # Stripe's and Paystack's, printed in their guides
 
 
 def tells_secret(text: str) -> bool:
     """Is a real password or code being given ("my password is ...", "the otp 482913")? Just talking about one
     ("the checkout accepts abc as a card number") is an ordinary request."""
+    text = _TEST_CARDS.sub("a test card", text)
     for m in SECRET.finditer(text):
-        after = text[m.end():m.end() + 80]
-        v = re.match(r"[^.?!\n]{0,25}?(?:\b(?:is|was)\b|=|:)\s*[\"'`]?(\S{3,})", after, re.I)
-        if v and not _NOT_A_VALUE.match(v.group(1)):
+        after, kind = text[m.end():m.end() + 80], m.group(0).lower()
+        mine = re.search(r"\b(?:my|our|the real)\s+(?:[\w']+\s+){0,3}$", text[:m.start()], re.I) or kind == "my pin"
+        thing = _ABOUT_ONE.match(after)
+        digits = re.match(r"\W{0,3}(?:\w+\W+){0,2}?((?:\d[ -]?){3,19})\b", after)
+        n = len(re.sub(r"\D", "", digits.group(1))) if digits else 0
+        if kind == "card number":               # always a long number: "card number 1234 should show an error" is a test
+            v = re.match(r"[^.?!\n]{0,25}?((?:\d[ -]?){4,19})", after)
+            if v and (mine or len(re.sub(r"\D", "", v.group(1))) >= 12):
+                return True
+            continue
+        v = re.match(r"[^.?!\n]{0,25}?(?:\b(?:is|was|na)\b|=|:)\s*[\"'`]?(\S{3,})", after, re.I)
+        if v:
+            word = v.group(1).strip("\"'`,.;:!?)(")
+            mixed = bool(re.search(r"\d", word)) and not re.fullmatch(r"\d+[-+]\d*|(?:19|20)\d\d", word)
+            if mixed and not (thing and not mine) or not (thing or _NOT_A_VALUE.fullmatch(word)):
+                return True
+        phone = digits and re.match(r"\W*(?:to|from|on|for|at)\W+(?:\+?234|0)[\d -]{9,}", after, re.I)
+        year = digits and n == 4 and re.fullmatch(r"(?:19|20)\d\d\W*", digits.group(1)) and thing
+        if n >= (3 if kind in ("cvv", "cvc", "security code") else 4) and not (phone or year or thing and not mine):
             return True
-        if re.match(r"\W{0,3}(?:\w+\W+){0,2}?(?:\d[ -]?){4,19}\b", after):
+        # "log in with ayo@x.com and password Blue42sky", "change my password to Blue42sky"
+        v = re.match(r"\W{1,3}(?:to\s+[\"'`]?)?(?=\S*\d)(?=\S*[a-z])(\S{6,})", after, re.I)
+        if v and not re.match(r"sha-?\d|md5|base64|argon2|bcrypt|pbkdf2|oauth2|utf|\d+-?(?:char|digit|step|factor)|\S+\.\w{2,4}\b",
+                              v.group(1), re.I):
+            return True
+        v = re.match(r"\s+to\s+[\"'`]?([^\s\"'`.,!?]{4,})[\"'`]?\W*(?:please|abeg)?\W*$", after, re.I)
+        if v and not _NOT_A_VALUE.fullmatch(v.group(1)) and not re.match(r"(?:login|passcode|hidden|strong\w*)$", v.group(1), re.I) and \
+                re.search(r"\b(?:change|set|reset|make|update)\s+(?:my|the|our)\s+(?:[\w-]+\s+){0,2}$", text[:m.start()], re.I):
             return True
     return False
 
@@ -109,20 +168,35 @@ CLOSE_MY_BROWSER = re.compile(  # Junior's OWN browser ("your browser" from wher
     r"(?:close|hide|shut(?: down)?|put away|exit|dismiss|minimi[sz]e)\s+"
     r"(?:(?:your|ur|junior'?s|the junior|the)\s+(?:own\s+)?browser\s+(?:pane|window|panel)|"
     r"(?:your|ur|junior'?s|your own)\s+browser)(?:\s+(?:pane|window|panel|please|now|junior))*\W*$", re.I)
-WAIT_NOW = re.compile(r"^\W*(?:(?:junior|no|ok(?:ay)?|hey|oh|um|uh)\W+)*(?:wait|hold on|hang on|hold it|pause|"
-                      r"one (?:sec(?:ond)?|moment|minute)|just a (?:sec(?:ond)?|moment|minute)|"
-                      r"give me a (?:sec(?:ond)?|moment|minute))\W*(?:(?:a (?:sec(?:ond)?|moment|minute)|"
-                      r"that|it|please|junior|now)\W*)*$", re.I)
-GO_ON = re.compile(r"^\W*(?:(?:junior|ok(?:ay)?|alright|right|yes|yeah)\W+)*(?:go on|carry on|continue|resume|"
-                   r"keep going|go ahead|you can (?:continue|go on|carry on)|unpause)\W*(?:(?:now|please|junior)\W*)*$",
-                   re.I)
-STOP_NOW = re.compile(r"^\W*(?:(?:junior|no|ok(?:ay)?|hey)\W+)*(?:stop|cancel|abort|halt|never ?mind|forget (?:it|that)|"
-                      r"leave it|that'?s enough|enough)\W*(?:(?:it|that|now|please|junior|everything)\W*)*$", re.I)
-ALARM_OFF = re.compile(r"^\W*(?:(?:junior|ok(?:ay)?|hey|alright)\W+)*(?:(?:turn|switch|shut)\s+(?:it|that|the alarm)\s+"
-                       r"off|(?:stop|silence|dismiss|cancel|turn off)\s+(?:the |that |my )?(?:alarm|timer|ringing|noise)|"
-                       r"i'?m (?:up|awake)|ok(?:ay)?|thanks?(?: you)?|got it)\W*(?:junior|please|now)?\W*$", re.I)
-SNOOZE = re.compile(r"^\W*(?:(?:junior|ok(?:ay)?|hey)\W+)*(?:snooze|five more minutes|5 more minutes|"
-                    r"remind me (?:again )?(?:in|later))\b", re.I)
+_UNIT = r"(?:sec(?:ond)?s?|moment|minutes?|mins?|bit)"
+WAIT_NOW = re.compile(_LEAD.replace("junior|", "junior|no|", 1) + rf"(?:wait|hold (?:on|it|up)|hang on|pause|one {_UNIT}|just a {_UNIT}|"
+                      rf"give me (?:a|one|some|two|a few) (?:{_UNIT}|time))\W*(?:(?:for me|(?:a|one|small|little|a little|a few) ?{_UNIT}?|"
+                      rf"(?:the |your |this )?(?:task|job|work)|{_SOFT})\b\W*)*$", re.I)
+GO_ON = re.compile(r"^\W*(?:(?:junior|ok(?:ay)?|alright|right|yes|yeah|oya|please|abeg|now|you (?:can|may|fit|should))\W+)*(?:go on|carry on|"
+                   r"continue|resume|keep going|go ahead|proceed|unpause|let'?s (?:go|continue)|i'?m (?:back|ready)|yes|yeah|ok(?:ay)?|"
+                   rf"alright|oya)\W*(?:(?:with|the|your|task|job|work|na|working|{_SOFT})\b\W*)*$", re.I)
+STOP_NOW = re.compile(_LEAD.replace("junior|", "junior|no|wait|", 1) + r"(?:(?:stop|cancel|abort|halt)(?:\W+(?:stop|cancel))*"
+                      r"(?: (?:talking|singing|speaking|rapping|reading|working|(?:doing )?what you(?:'re| are) doing|"
+                      r"doing (?:it|that|this)|(?:the|this|that|your|my) (?:(?:current|whole) )?(?:task|job|work|request)))?|"
+                      r"never ?mind|forget (?:about )?(?:it|that)|leave (?:it|that|am)(?: alone)?|(?:that|it)'?s enough|enough|shut up|"
+                      r"don'?t (?:bother|do (?:it|that|am)))"
+                      rf"\W*(?:(?:everything|all|am|wait|{_SOFT})\b\W*)*$", re.I)
+# mid-task: asking how it goes, or a kind word. The work carries on.
+HOW_FAR = re.compile(_LEAD + r"(?:how far(?: (?:have you gone|with .{1,40}))?|(?:are you|you) (?:done|finished|still (?:working|there|on it)|there)|"
+                     r"(?:have you|you don|you've) (?:finish(?:ed)?|done it)|is it (?:done|ready|finished)|(?:any|what'?s the|what is the) "
+                     r"(?:progress|status|update)|progress|status|what(?:'s| is) (?:happening|going on)|what are you doing|how(?:'s| is) it "
+                     r"(?:going|coming(?: along)?))(?:\W+(?:yet|so far|now|junior|abeg|please|o+))*\W*$", re.I)
+KIND_WORD = re.compile(r"^\W*(?:(?:junior|ok(?:ay)?|oh|alright)\W+)*(?:thanks?(?: you)?|good(?: job| work)?|nice(?: one| work)?|great|cool|ok(?:ay)?|"
+                       r"alright|well ?done|perfect|you do well|take your time|no (?:problem|wahala|rush|worries)|hmm+|lol|wow)"
+                       r"\W*(?:(?:junior|so much|very much|bro|sir|o+|thanks|thank you)\b\W*)*$", re.I)
+ALARM_OFF = re.compile(_LEAD + r"(?:(?:turn|switch|shut|off)\s+(?:it|that|(?:the|my) (?:alarm|timer))\s+off|off (?:it|the (?:alarm|timer))|"
+                       r"(?:stop|silence|dismiss|cancel|end|turn off|switch off|mute)\s+(?:the |that |my |this )?(?:it|alarm|timer|ringing|noise|sound)|"
+                       r"i'?m (?:up|awake)|i (?:have |don |'ve )?(?:woken up|wake(?: up)?|heard(?: you| it)?|hear)|ok(?:ay)?|thanks?(?: you)?|got it|"
+                       rf"alright|yes|quiet|be quiet)\W*(?:(?:{_SOFT})\b\W*)*$", re.I)
+_SPAN = r"(?:\d+|an?|one|two|three|five|ten|fifteen|twenty|thirty|half an) ?(?:more )?(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)"
+# "remind me in 10 minutes to call mum" is a new reminder, not a snooze
+SNOOZE = re.compile(_LEAD + rf"(?:snooze(?: (?:it|that|am|the alarm))?(?: (?:for|till|until|in|another|by)\b[\w :.]{{1,30}}| {_SPAN})?|(?:give me )?{_SPAN}|"
+                    rf"remind me (?:again )?(?:in {_SPAN}|later)|remind me again)\W*(?:(?:{_SOFT})\b\W*)*$", re.I)
 
 
 class Bridge:
@@ -707,10 +781,9 @@ class Hud:
         log.info("heard: %s", "[contains a password or code: not logged]" if SECRET.search(text) else text)
         if self.voice_perm:
             pid = self.voice_perm
-            if NO.search(text):
-                self.answer_permission(pid, False, "your voice")
-            elif YES.search(text):
-                self.answer_permission(pid, True, "your voice")
+            answer = yes_or_no(text)
+            if answer is not None:
+                self.answer_permission(pid, answer, "your voice")
             else:
                 self.set_state("asking", "Say yes or no, or use the buttons")
             return
@@ -721,11 +794,28 @@ class Hud:
         """While a clarifying question is open, what you type or say is its answer ("stop" still stops)."""
         if not self.question:
             return False
-        if STOP_NOW.match(text):
+        said, q = text.strip(" .!").lower(), self.question
+        offered = said not in ("stop", "cancel", "abort") and (        # "Delete it or leave it?" - "leave it" is an answer
+            said in [str(c).strip(" .!").lower() for c in q.get("choices") or []] or
+            said.startswith("leave") and said in str(q.get("question") or "").lower())
+        if STOP_NOW.match(text) and not offered:
             self.stop()
+        elif WAIT_NOW.match(text) and not offered:
+            self.emit(type="reply", text="Okay, take your time. The question stays open.")
         else:
             self.answer_question(text)
         self.listener.resume()
+        return True
+
+    def _answers_permission(self, text: str, voice: bool) -> bool:
+        """You typed "yes" / "no" while a yes/no question is on the panel: that's its answer, not a new request."""
+        if voice or not self.permissions or STOP_NOW.match(text):
+            return False
+        answer = yes_or_no(text)
+        if answer is None or len(text.split()) > 8:
+            return False
+        self.memory.add_message("user", text)
+        self.answer_permission(list(self.permissions)[-1], answer, "typing")
         return True
 
     def on_heard_nothing(self, follow_up: bool):
@@ -816,24 +906,34 @@ class Hud:
                 "page and you type the password yourself (my browser stays signed in after that). Say \"show your "
                 "browser\" if it's hidden.", voice)
             return
-        if self._answers_question(text):
+        if getattr(self, "alarm_ringing", False) and self._alarm_reply(text, voice):
+            return                    # the alarm first: "snooze" isn't the answer to an open question
+        if self._answers_question(text) or self._answers_permission(text, voice):
             return
         if self._alarm_reply(text, voice):
             return
-        if EARS_OFF.search(text):
+        if EARS_OFF.match(text):
             self.memory.add_message("user", text)
             self._quick_reply(self.set_ears(False), voice)
             return
-        if EARS_ON.search(text):
+        if EARS_ON.match(text):
             self.memory.add_message("user", text)
             self._quick_reply(self.set_ears(True), voice)
             return
         if CLOSE_MY_BROWSER.search(text) and not self.busy:
-            self.memory.add_message("user", text)
-            self._quick_reply(self.close_own_browser(), voice)
-            return
+            said = self.close_own_browser()
+            if "isn't open" not in said or re.search(r"\b(your|ur|junior)\b", text, re.I):   # else "the browser window" is Chrome
+                self.memory.add_message("user", text)
+                self._quick_reply(said, voice)
+                return
         from ..core import runtime
         working = self.busy and self._current is not None and not self.replying
+        if STOP_NOW.match(text) and time.time() < getattr(self, "power_until", 0):
+            # "cancel" while a shutdown / restart is counting down means the countdown
+            self.power_until = 0
+            self.stop()
+            self.jobs.put({"kind": "ask", "text": "cancel the shutdown", "voice": voice})
+            return
         if working and WAIT_NOW.match(text):
             self.memory.add_message("user", text)
             self.pause_task()
@@ -842,7 +942,10 @@ class Hud:
             self.memory.add_message("user", text)
             self.resume_task()
             return
-        if not working and (STOP_NOW.match(text) or WAIT_NOW.match(text)):
+        # "pause" when I wasn't talking is about your music or video
+        media = re.match(r"\W*(?:junior\W+)?pause\b", text, re.I) and not self.busy and not self.speaker_busy() and \
+            time.time() - getattr(self, "barged_at", 0) > 20
+        if not working and not media and (STOP_NOW.match(text) or WAIT_NOW.match(text)):
             # nothing running (maybe I was just talking): be quiet, nothing to send to a brain
             self.speaker.stop()
             runtime.resume()
@@ -858,6 +961,14 @@ class Hud:
                 self.listener.resume()
                 return
             if self._side_answer(text, voice):
+                return
+            if HOW_FAR.match(text):
+                self.memory.add_message("user", text)
+                self._how_far(voice)
+                return
+            if KIND_WORD.match(text):
+                log.info("a kind word mid-task: carrying on")
+                self.listener.resume()
                 return
             if voice and len(text.split()) <= 2 and not CORRECTS.search(text):
                 log.info("ignored a stray word mid-task: %r", text[:40])
@@ -883,6 +994,22 @@ class Hud:
             self.jobs.put({"kind": "ask", "text": text, "voice": voice, "context": context, "chain": chain})
             return
         self.jobs.put({"kind": "ask", "text": text, "voice": voice})
+
+    def _how_far(self, voice: bool):
+        """"How far?", "are you done?" in the middle of a task: said from the plan, the work carries on."""
+        try:
+            steps = self.agent.db.steps(self.agent.task_id)
+        except Exception:
+            steps = []
+        now = next((s for s in steps if s["status"] == "running"), None)
+        done = sum(1 for s in steps if s["status"] == "done")
+        reply = (f"Still on it: {done} of {len(steps)} steps done. Now: {now['text'][:120]}." if now else
+                 f"Still on it: {(self._current or 'your request')[:100]}")
+        self.memory.add_message("assistant", reply)
+        self.emit(type="reply", text=reply)
+        if voice:
+            self._announce(reply)
+        self.listener.resume()
 
     def _side_answer(self, text: str, voice: bool) -> bool:
         """"What's the time?", "volume down" in the middle of a task: answered on the side, the task carries on."""
@@ -928,6 +1055,7 @@ class Hud:
     def on_barge_in(self):
         """You started talking while I was speaking: stop talking at once and listen."""
         log.info("barge-in: you spoke while I was talking")
+        self.barged_at = time.time()
         self.speaker.stop()
         self.set_state("listening")
 
@@ -1149,6 +1277,12 @@ class Hud:
         log.info("tool: %s %s", name, json.dumps(shown, ensure_ascii=False)[:200])
         if name == "open_app" and args.get("name") and self.ctx.extra.get("screen"):
             self.ctx.extra["screen"].note_opened(str(args["name"]))
+        if name == "power" and args.get("action") in ("restart", "shutdown", "cancel"):     # counting down: "cancel" stops it
+            try:
+                wait = max(10, min(3600, int(args.get("delay_seconds") or 15)))
+            except (TypeError, ValueError):
+                wait = 30
+            self.power_until = 0 if args["action"] == "cancel" else time.time() + wait + 3
         label = TOOL_LABELS.get(name, "Working")
         if name in ("open_app", "close_app") and args.get("name"):
             label = f"{'Opening' if name == 'open_app' else 'Closing'} {args['name']}"
@@ -1620,7 +1754,7 @@ class Hud:
         """Show a question (and say it, for a spoken request) and wait for the answer: typed, clicked or spoken.
         Returns the answer, "" if none came in time, or None if you stopped the task."""
         qid = uuid.uuid4().hex[:10]
-        entry = {"id": qid, "ev": threading.Event(), "answer": "", "question": question}
+        entry = {"id": qid, "ev": threading.Event(), "answer": "", "question": question, "choices": choices}
         self.question = entry
         restealth = self.stealth
         if self.stealth:
@@ -1656,7 +1790,7 @@ class Hud:
         answer Done / Skip, the time runs out, or they stop the task. Returns 'done', 'skipped', 'timeout' or
         'stopped'."""
         qid = uuid.uuid4().hex[:10]
-        entry = {"id": qid, "ev": threading.Event(), "answer": "", "question": message}
+        entry = {"id": qid, "ev": threading.Event(), "answer": "", "question": message, "choices": ["Done", "Skip"]}
         self.question = entry
         self.show_panel(focus=False)
         self.set_state("asking", "Your turn")
@@ -1667,7 +1801,9 @@ class Hud:
         end, result, n = time.time() + timeout, "timeout", 0
         while time.time() < end:
             if entry["ev"].wait(0.5):
-                result = "skipped" if re.search(r"\b(skip|no|cancel|can'?t)\b", entry["answer"], re.I) else "done"
+                said = _NOT_A_NO.sub(" ", entry["answer"])
+                finished = re.search(r"(?<!not )(?<!n't )\b(done|finished|signed in|logged in)\b", said, re.I)
+                result = "skipped" if not finished and re.search(r"\b(skip|no|not|cancel|can'?t)\b", said, re.I) else "done"
                 break
             if self.agent and self.agent.cancel.is_set():
                 result = "stopped"

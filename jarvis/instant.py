@@ -15,8 +15,8 @@ import re
 
 POLITE = re.compile(r"^\W*(?:(?:please|junior|hey|hi|ok(?:ay)?|so|now|um+|uh+|can you|could you|would you|will you|"
                     r"help me(?: to)?|i want you to|i need you to|just|kindly|quickly|tell me|do you know|"
-                    r"let me know)\b\W*)+", re.I)
-TAIL = re.compile(r"(?:\W+(?:please|junior|now|right now|for me|at the moment|currently|again|thanks?|thank you))+\W*$",
+                    r"let me know|abeg|pls|plz|oya|biko|i want to know)\b\W*)+", re.I)
+TAIL = re.compile(r"(?:\W+(?:please|junior|now|right now|for me|at the moment|currently|again|thanks?|thank you|abeg|pls|o+|jare|joor|sha|sir))+\W*$",
                   re.I)
 NUMS = {"zero": 0, "five": 5, "ten": 10, "fifteen": 15, "twenty": 20, "twenty five": 25, "thirty": 30, "forty": 40,
         "fifty": 50, "half": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100,
@@ -209,13 +209,16 @@ RULES: list[tuple[str, object]] = [
      rf"(?: on {PC})?", _disk),
     (r"how much (?:free |disk |storage )*(?:space|storage) (?:do i have|have i got|is (?:left|free|there)|is)(?: left| free)* "
      r"(?:on|in) (?:my |the )?(?:drive |disk )?(?P<d>[a-z])(?:[: ]*(?:drive|disk))?", _one_disk),
-    (r"(?:which|what)(?:'s| is| are)? (?:ai |language )?(?:model|brain|llm)s? (?:is|are) (?:you|your brain|u|ur brain)(?: (?:running|"
+    (r"(?!what(?:'s| is| are) (?:the )?(?:ai |language )*(?:model|brain|llm)s?$)"        # "what is the brain?" is biology
+     r"(?:(?:which|what)(?:'s| is| are)? (?:ai |language )?(?:model|brain|llm)s? (?:is|are) (?:you|your brain|u|ur brain)(?: (?:running|"
      r"using|thinking|working|on|with))*|(?:which|what)(?:'s| is| are)? (?:the )?(?:your |ur )?(?:current )?(?:ai |language )?(?:model|brain|"
      r"llm)s?(?: (?:do you use|do you run on|are you|you use|you are using|you're using|you run on|you're on))?(?: (?:right )?now)?|"
-     r"what (?:are you running on|do you run on|powers you)", _model),
+     r"what (?:are you running on|do you run on|powers you))", _model),
     (r"stop (?:watching|the watch|your watch)(?: (?:me|us|the room|the door))?|(?:end|cancel) the watch", _stop_watch),
     (rf"(?:what(?:'s| is)?|check) {MY}(?:storage|disk space|free space)(?: (?:like|left|status))?", _disk),
-    (rf"(?:what(?:'s| is)?|check|how much) {MY}(?:ram|memory|cpu)(?: (?:usage|use|is in use|is used|am i using))?", _ram),
+    # not "what is RAM?" (a lesson) nor "what's your memory" (mine, not the laptop's)
+    (r"(?:(?:what(?:'s| is)|check|show) )?(?:the |my |this |your )?(?:ram|memory|cpu) (?:usage|use)|(?:check|how much) (?:the |my )?(?:ram|memory|cpu)|"
+     r"what(?:'s| is) (?:the |my )(?:ram|memory|cpu)|how much (?:ram|memory|cpu) (?:is in use|is used|am i using)", _ram),
     (r"(?:what|which) (?:wi-?fi|network) (?:am i|is it|are we|is my laptop) (?:on|connected to|using)", _wifi),
     (r"am i (?:online|connected(?: to (?:the )?(?:wi-?fi|internet))?)", _wifi),
     (r"(?:un-?mute|turn (?:the )?sound (?:back )?on)(?: (?:it|the sound|the volume|the laptop|my laptop))?", _volume("unmute")),
@@ -252,7 +255,20 @@ _NOT_AN_APP = re.compile(r"\b(and|then|in|on|with|to|from|for|folder|file|websit
 
 def _has_time(m) -> bool:
     from .core import when
-    return bool(when.duration(m.group("t")))
+    return bool(when.duration(m.group("t"))) and _just_time(m)
+
+
+_NUMBER = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty)"
+_ONLY_TIME = re.compile(rf"(?:\d{{1,2}}(?:[:.]\d{{2}})?|\d+(?:\.\d+)?|{_NUMBER}|an?|half|and|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|days?|am|pm|a\.m\.?|"
+                        r"p\.m\.?|o'?clock|in|at|by|on|the|this|next|today|tonight|tomorrow|morning|afternoon|evening|night|noon|midday|midnight|"
+                        r"(?:mon|tues|wednes|thurs|fri|satur|sun)day|[\s,:-])+", re.I)
+
+
+def _just_time(m) -> bool:
+    """Nothing but a time: "6am and open my mail", "5am every day" and "10 minutes for the rice" say more than a clock
+    can hold, and "forty five minutes" / "an hour and a half" are easily misread. A brain does those."""
+    t = m.group("t").strip()
+    return bool(_ONLY_TIME.fullmatch(t)) and not re.search(rf"\b{_NUMBER} {_NUMBER}\b|and a half", t, re.I)
 
 
 def _is_app(m) -> bool:
@@ -260,7 +276,7 @@ def _is_app(m) -> bool:
     return name.strip().lower() == "file explorer" or len(name.split()) <= 4 and not _NOT_AN_APP.search(name)
 
 
-WHOLE = {_open: _is_app, _close: _is_app, _timer: _has_time}      # what the captured words must look like
+WHOLE = {_open: _is_app, _close: _is_app, _timer: _has_time, _alarm: _just_time}      # what the captured words must look like
 _COMPILED = [(re.compile(p, re.I), fn) for p, fn in RULES]
 
 
@@ -277,6 +293,8 @@ class _Match:
 
 def find(text: str):
     """(handler, match) when the whole request is one of the instant ones, else None."""
+    if len(text or "") > 300:
+        return None
     t = _clean(text)
     if not t or len(t) > 80 or "\n" in (text or "").strip():
         return None
