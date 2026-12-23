@@ -118,6 +118,8 @@ def invented_prices(answer: str, known: str) -> bool:
     had = {plain(x) for x in re.findall(r"\d[\d,]*\.?\d*", known)}
     new = {plain(x) for x in _LEVEL.findall(answer or "")} - had
     return sum(1 for x in new if len(x.replace(".", "")) >= 3) >= 2
+WHOLE_SITE = re.compile(r"\b(look around|explore|go through|check out|test|review|audit|inspect|browse)\b.{0,60}\b(web ?site|site|web ?app|"
+                        r"pages)\b|\b(whole|entire|all of the|every) (web ?)?(site|page)\b", re.I | re.S)
 OLD_VIEW = "An idea to study, not advice; I placed no order."
 
 
@@ -723,6 +725,7 @@ class Agent:
         nudged = False
         fixes = 0
         code_nudges = 0
+        toured = False
         fakers: set[str] = set()   # models that reported work nobody did: others take over for this task
 
         def current_text(local: bool = False) -> str:
@@ -803,6 +806,14 @@ class Agent:
                              "browser: do it now with the browser tool, step by step, and answer from what the page "
                              "actually shows.]")
                 continue
+            if WHOLE_SITE.search(user_text) and not toured and not self.cancel.is_set():
+                did = [str(x.get("args") or "") for x in self.db.actions(self.task_id) if x["tool"] == "browser" and x["status"] == "ok"]
+                if not any('"tour"' in x for x in did) and sum('"click"' in x for x in did) < 4:
+                    toured = True
+                    notes.append("[You haven't gone through the site: you barely clicked anything, so you can't say what works. "
+                                 "Use browser action=tour with its url now, then answer from what it shows.]")
+                    self._status("Going through the whole site")
+                    continue
             if not text:
                 text = ("(My reply got cut off. Ask me to continue.)" if choice.finish_reason == "length"
                         else "(I came back with an empty reply. Please try again.)")

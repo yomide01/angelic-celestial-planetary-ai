@@ -207,13 +207,15 @@ def _rt_sleep_short():
       "click). wait: `seconds` (max 120) or until `text` appears. watch: follow the page until something changes "
       "(`text` = wait for these words, `gone` = until these words disappear; seconds up to 1800; background=true "
       "keeps watching while you do other things and tells the user out loud when it happens). back, forward, "
+      "tour: go through a WHOLE site (url, or the page that's open): every page to the bottom, its links and buttons really "
+      "clicked, broken pictures, failed requests, script errors: use it when asked to look around, check, test or review a site. "
       "reload, downloads, show (bring the window to the front), hide. Cookie banners and YouTube ads are handled "
       "automatically; anything else in the way (pop-ups, sign-in walls, dialogs) you deal with yourself by reading "
       "and clicking, like a person would. Act, then check the result, then decide the next step.",
       {"action": {"type": "string", "enum": ["open", "read", "snapshot", "click", "double_click", "right_click",
                                              "hover", "move", "type", "select", "check", "uncheck", "press",
                                              "scroll", "drag", "look", "wait", "watch", "back", "forward",
-                                             "reload", "downloads", "show", "hide"]},
+                                             "reload", "tour", "downloads", "show", "hide"]},
        "url": {"type": "string"}, "target": {"type": "string"}, "text": {"type": "string"},
        "to": {"type": "string"}, "submit": {"type": "boolean"}, "paste": {"type": "boolean"},
        "keys": {"type": "string"}, "direction": {"type": "string"}, "amount": {"type": "number"},
@@ -267,6 +269,20 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
         b.open(url or text or target)
         gate = _captcha_gate(ctx, b)
         return _page(ctx, b, 4000) + gate
+    if action == "tour":
+        from ..env.site_tour import tour
+        from .trading import _side_by_side
+        if url:
+            b.open(url)
+        gate = _captcha_gate(ctx, b)
+        if gate.startswith("\n\nBLOCKED"):
+            return gate.strip()
+        hud = ctx.extra.get("hud")
+        said, shots = tour(b, cancel, label=(lambda s: hud.emit(type="tool", label=s)) if hud is not None else None)
+        if shots and any(m.vision and m.ready() for m in getattr(ctx.router, "brains", [])):
+            ctx.extra["attach_image"] = _side_by_side(shots[:3])
+        return ("What I did and saw, page by page (say only what is in here or in the picture; name what wasn't tried):\n\n"
+                + truncate(said, 9000))
     if action == "read":
         return b.read(20000 if more else 6000)
     if action == "snapshot":
