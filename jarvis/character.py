@@ -75,6 +75,28 @@ def _ago(s: float) -> str:
     return "just now" if s < 45 else f"{span(s)} ago"
 
 
+_PAST = {"walk": "walked", "wave": "waved", "smile": "smiled", "lean": "leaned back", "sit": "sat down", "stand": "stood up", "sleep": "dozed off",
+         "think": "stopped to think", "sway": "swayed a little", "celebrate": "threw my arms up", "shrug": "shrugged", "point": "pointed", "type": "typed along",
+         "nod": "nodded", "turn": "turned round", "stretch": "stretched", "yawn": "yawned", "frown": "frowned", "listen": "listened", "pace": "paced about"}
+_TO = {"window": "over to your window", "pointer": "over to your mouse", "corner": "to my corner", "user": "towards you", "away": "away"}
+_AT = {"window": "at your window", "user": "at you", "pointer": "at your mouse", "away": "away", "up": "up", "down": "down", "left": "to the left", "right": "to the right"}
+
+
+def told_as(text: str) -> str:
+    """The log's "walk (window), look (window), lean" the way he would say it: "I walked over to your window, looked at it and leaned back"."""
+    out, last = [], ""
+    for do, to in re.findall(r"([a-z]+)(?: \((\w+)\))?", text):
+        if do == "look" and to:
+            out.append("looked at it" if to == last == "window" else f"looked {_AT.get(to, 'at the ' + to)}")
+        elif do in ("walk", "point") and to:
+            out.append(f"{_PAST[do]} {(_TO if do == 'walk' else _AT).get(to, 'to the ' + to)}")
+        else:
+            out.append(_PAST.get(do, f"{do}{'d' if do.endswith('e') else 'ed'}"))
+        last = to or last
+    out = list(dict.fromkeys(out))
+    return "I " + (", ".join(out[:-1]) + " and " + out[-1] if len(out) > 1 else "".join(out) or "did nothing much")
+
+
 def compose(raw, limit: int = 6) -> list[dict]:
     """A model's (or anybody's) action list as steps his body really knows: short, in his own vocabulary, everything else left out."""
     out, total = [], 0.0
@@ -387,12 +409,14 @@ class Character:
         app_new = not any(k.split("|")[0] == app for k in self.known)
         self.known[key] = [seen + 1, now]
         novelty = 1.0 if app_new else 0.7 if not seen else 0.45 if now - last > 2 * 86400 else 0.0
-        thing = f"\"{what}\" in {app}" if what else app
+        shown = {"code": "VS Code", "msedge": "Edge"}.get(app.lower(), app if app != app.lower() else app.capitalize())
+        what_ = re.sub(rf"\s*[,|\u2014\u2013-]*\s*{re.escape(app)}\s*$", "", what, flags=re.I) or what
+        thing = f"\"{what_}\" in {shown}" if what else shown
         self.attention = {"on": thing, "since": now, "why": "it's what you're working in", "novelty": novelty, "last": last, "looked": False}
         if novelty:
             self._move(curiosity=0.1 * novelty, stir=0.3 * novelty)
             if novelty >= 0.7:
-                self._wonder(thing, "I hadn't seen it before" if not app_new else f"it's the first time I see you use {app}", 0.3 + 0.35 * novelty * self.curiosity)
+                self._wonder(thing, "I hadn't seen it before" if not app_new else f"it's the first time I see you use {shown}", 0.3 + 0.35 * novelty * self.curiosity)
 
     # ── looking around (real life; tests hand in their own) ──
     def look_around(self) -> dict:
@@ -706,14 +730,20 @@ class Character:
     def _last(self, kind: str, within: float = 1e12) -> dict | None:
         return next((e for e in reversed(self.log) if e["kind"] == kind and self.clock() - e["at"] < within), None)
 
-    def why(self) -> str:
-        """Why he did what he last did: from the log."""
+    def why(self, asked: str = "") -> str:
+        """Why he did what he last did, or the thing they ask about ("why did you wave?"): from the log."""
+        verb = next((do for word, do in (("wav", "wave"), ("sit", "sit"), ("sat", "sit"), ("yawn", "yawn"), ("sleep", "sleep"), ("stretch", "stretch"), ("point", "point"),
+                                         ("smil", "smile"), ("frown", "frown"), ("shrug", "shrug"), ("celebrat", "celebrate"), ("jump", "celebrate"), ("danc", "sway"), ("sway", "sway"),
+                                         ("look", "look"), ("walk", "walk"), ("mov", "walk")) if re.search(rf"\b{word}", asked, re.I)), "")
         with self.lock:
-            e = self._last("did")
+            e = next((x for x in reversed(self.log) if x["kind"] == "did" and verb and verb in re.findall(r"[a-z]+", x["text"])), None)
+            if verb and not e:
+                return f"I don't remember doing that. {self.why()}"
+            e = e or self._last("did")
             if not e:
                 return "I haven't done anything on my own yet."
-            return (f"{_ago(self.clock() - e['at']).capitalize()} I did this: {e['text']}. The reason: {e['why']}. "
-                    f"At the time I was {self.words(e.get('state'))}.")
+            was = _ago(self.clock() - e["at"])
+            return f"Because {e['why']}. So {told_as(e['text'])}" + ("" if was == "just now" else f", {was}") + f". I was {self.words(e.get('state'))} then."
 
     def thinking(self) -> str:
         """What is on his mind: from his state, with the last thought if it is recent."""
@@ -752,7 +782,7 @@ class Character:
                 return self.thinking()
             if cmd == "why":                               # "why did you do that?" right after a job is about the job
                 e = self._last("did", 900)
-                return self.why() if e and (e["at"] > getattr(self, "job_at", 0) or "do that" not in text.lower() and "doing that" not in text.lower()) else None
+                return self.why(text) if e and (e["at"] > getattr(self, "job_at", 0) or "do that" not in text.lower() and "doing that" not in text.lower()) else None
             if cmd in ("man", "orb"):
                 if cmd == (self.form if not self.body else "man" if self.body.on else "orb"):
                     self.form = cmd
