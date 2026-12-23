@@ -19,17 +19,40 @@ def _confirm(a, ctx):
     return None
 
 
+def _with_grid(shot: bytes) -> bytes:
+    import io
+
+    from PIL import Image, ImageDraw
+
+    from ..env.computer import _font
+    img = Image.open(io.BytesIO(shot)).convert("RGB")
+    d, f, (w, h) = ImageDraw.Draw(img, "RGBA"), _font(11), img.size
+    for u in range(100, 1000, 100):
+        x, y = u * w / 1000, u * h / 1000
+        d.line([(x, 0), (x, h)], fill=(255, 0, 200, 50), width=1)
+        d.line([(0, y), (w, y)], fill=(255, 0, 200, 50), width=1)
+        d.text((x + 2, 0), str(u), fill=(255, 0, 200, 255), font=f)
+        d.text((1, y + 1), str(u), fill=(255, 0, 200, 255), font=f)
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=80)
+    return out.getvalue()
+
+
 def _look(ctx, b, question: str = "") -> str:
-    from .helpers import helper_vision   # screenshots are described by a helper, saving the main brains
     shot = b.screenshot(marks=True)
+    if any(x.vision and x.ready() for x in getattr(ctx.router, "brains", [])):     # the one who decides sees it itself
+        ctx.extra["attach_image"] = _with_grid(shot)
+        return ("Picture of the page attached (yellow tags = element numbers; grid labels: 0-1000 across and down). " +
+                (f"Your question: {question}" if question else ""))
+    from .helpers import helper_vision
     info = b.js("({u: location.href, t: document.title, w: innerWidth, h: innerHeight})") or {}
     answer = helper_vision(ctx,
-        f"This is a screenshot ({info.get('w')}x{info.get('h')} pixels) of the web page '{info.get('t')}' "
+        f"This is a screenshot of the web page '{info.get('t')}' "
         f"({info.get('u')}) in Junior's browser. Small yellow tags with numbers mark the clickable elements. "
         + (question or "Describe what's on it: charts (trend, prices), images, video, pop-ups, and anything the "
                        "page text alone wouldn't tell.")
         + " When pointing at something to click or type into, name its yellow tag number (e.g. 'tag 14'); "
-          "only if it has no tag, give its position as x,y in pixels of this image.", shot)
+          "only if it has no tag, give its position as x,y on a 0-1000 scale (0,0 = top left, 1000,1000 = bottom right).", shot)
     return answer
 
 
@@ -45,8 +68,8 @@ def _page(ctx, b, n: int = 3000) -> str:
     return text
 
 
-def _xy(x, y):
-    return (float(x), float(y)) if x not in (None, "") and y not in (None, "") else (None, None)
+def _xy(b, x, y):
+    return b.to_page(x, y) if x not in (None, "") and y not in (None, "") else (None, None)
 
 
 def _captcha_gate(ctx, b) -> str:
@@ -79,6 +102,32 @@ def _captcha_gate(ctx, b) -> str:
         return f"\n\n[A {kind} appeared; the user completed it. Carry on.]"
     return (f"\n\nBLOCKED: a {kind} is on the page and the user didn't complete it ({result}). Don't try to get "
             "past it yourself (no clicking it, no other site to dodge it): tell the user it needs them.")
+
+
+def _state_of(b) -> dict:
+    """Enough about the page to tell afterwards whether an action did anything."""
+    try:
+        return b.js("""(() => ({u: location.href, y: Math.round(scrollY), t: document.body ? document.body.innerText : '',
+            f: document.activeElement ? document.activeElement.tagName + (document.activeElement.id || '') : '',
+            e: document.querySelectorAll('*').length}))()""") or {}
+    except Exception:
+        return {}
+
+
+def _moved(b, was: dict) -> str:
+    """One line in front of the result of a click: what it really did to the page."""
+    now = _state_of(b)
+    if not was or not now:
+        return ""
+    if was.get("u") != now.get("u"):
+        return f"[Page changed: {was.get('u')} -> {now.get('u')}]\n"
+    if was.get("t") != now.get("t") or abs(was.get("e", 0) - now.get("e", 0)) > 2:
+        return f"[Still at {now.get('u')}; something on the page changed.]\n"
+    canvas = b.js("[...document.querySelectorAll('canvas,video,iframe')].some(e => e.getBoundingClientRect().width > 200)")
+    if canvas:
+        return f"[Still at {now.get('u')}; the text didn't change. It may have changed in the picture: look.]\n"
+    return (f"[NOTHING HAPPENED: still at {now.get('u')}, same content. That wasn't the right thing to click, or it does "
+            "nothing. Don't report it as done: pick the right element.]\n")
 
 
 def _is_ref(target: str) -> bool:
@@ -148,13 +197,13 @@ def _rt_sleep_short():
       "like e12 / f1e3 - best for forms and web apps: act with target=<ref> and each action is checked (visible, "
       "enabled, not covered) and read back. "
       "click / double_click / right_click / hover: target = a snapshot ref, element number, visible text, or "
-      "'x,y' pixels from a look. type: target, text (a ref fills the box and reads it back; a number types key "
+      "'x,y' from a look (0-1000 across and down the visible page). type: target, text (a ref fills the box and reads it back; a number types key "
       "by key, paste=true for long text); submit=true presses Enter. select: target = drop-down ref, text = "
       "option. check / uncheck: target = checkbox ref. CAPTCHAs and 'are you human' checks are handed to the "
       "user automatically (you never solve or dodge them). press: keys or combos separated by spaces (Enter, Tab, Escape, PageDown, ctrl+a, "
       "shift+Tab...). scroll: direction up/down/left/right/top/bottom, target = the panel/list/chat to scroll "
       "(default the middle of the page), amount in pixels. drag: target -> to (another element) or dx/dy pixels "
-      "(sliders, maps, reordering). look: question answered from a screenshot (charts, images, layout, where to "
+      "(sliders, maps, reordering). look: you get a picture of the page (charts, images, games, layout, where to "
       "click). wait: `seconds` (max 120) or until `text` appears. watch: follow the page until something changes "
       "(`text` = wait for these words, `gone` = until these words disappear; seconds up to 1800; background=true "
       "keeps watching while you do other things and tells the user out loud when it happens). back, forward, "
@@ -178,7 +227,7 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
             question: str = "", more: bool = False, seconds: float = 0, gone: str = "", background: bool = False):
     from ..browser_pane import get_browser
     b = get_browser()
-    x, y = _xy(x, y)
+    x, y = _xy(b, x, y)
     cancel = ctx.cancel
     if action == "hide":
         b.hide()
@@ -235,15 +284,17 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
     if _is_ref(target) and action in ("click", "double_click", "right_click", "hover", "move", "type", "select",
                                       "check", "uncheck"):
         from ..env.web import WebError
+        was = _state_of(b) if "click" in action else {}
         try:
             out = _ref_action(ctx, b, action, target, text, submit)
         except WebError as e:
             return f"Error: {e}"
-        return out + _captcha_gate(ctx, b)
+        return (_moved(b, was) if was else "") + out + _captcha_gate(ctx, b)
     if action in ("click", "double_click", "right_click"):
+        was = _state_of(b)
         b.click(target or text, double=action == "double_click", x=x, y=y,
                 button="right" if action == "right_click" else "left")
-        return _page(ctx, b, 3000) + _captcha_gate(ctx, b)
+        return _moved(b, was) + _page(ctx, b, 3000) + _captcha_gate(ctx, b)
     if action == "move":
         b.move(target or text, x=x, y=y)
         return "Mouse moved."

@@ -15,6 +15,10 @@ import tempfile
 import time
 from pathlib import Path
 
+if "--desktop" not in sys.argv:      # it opens, moves and closes real windows: never while someone is working
+    print("skipped: this suite uses the real desktop. Run it with --desktop when nobody is using the laptop.")
+    sys.exit(0)
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["JUNIOR_DATA"] = tempfile.mkdtemp(prefix="junior_desktop_test_")
 

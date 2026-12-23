@@ -141,7 +141,7 @@ check("assistant messages carry no marker", not any("actions:" in (m.get("conten
 check("the note sits on the next user message", "Action log" in msgs[-1]["content"] and "laptop_info" in msgs[-1]["content"])
 
 print("corrections and 'continue'")
-agent, b = new_agent([completion("m", "Done.")])
+agent, b = new_agent([completion("m", "Which blue one do you mean?")])
 agent.handle("no, I meant the blue one", context='[I said this while you were still working on "open the red folder".]')
 sent = b.client.calls[-1]["messages"][-1]["content"]
 check("the model sees the background", "red folder" in sent)
@@ -165,6 +165,9 @@ agent.ctx.extra["task_id"] = agent.task_id
 out = toolreg.run_tool("plan", {"steps": ["make the folder", "write the file", "check it"]}, agent.ctx)
 st = [s["status"] for s in agent.db.steps(agent.task_id)]
 check("step 1 starts at once", st == ["running", "pending", "pending"], st)
+out = toolreg.run_tool("step", {"number": 1, "status": "done", "note": "exists"}, agent.ctx)
+check("a step nothing was done in can't be ticked off", "NOT done" in out, out)
+agent.db.add_action(agent.task_id, "run_powershell", {"command": "mkdir x"}, "change", "ok", "made", 0.1, 1)
 out = toolreg.run_tool("step", {"number": 1, "status": "done", "note": "exists"}, agent.ctx)
 st = [s["status"] for s in agent.db.steps(agent.task_id)]
 check("finishing it starts step 2", st == ["done", "running", "pending"] and "step 2" in out, (st, out))

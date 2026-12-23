@@ -39,6 +39,8 @@ PRIORS: list[tuple[str, dict]] = [
     (r"nemotron-3-ultra", dict(planner=8, executor=7, coder=7.5, verifier=8, vision=0, fast=4)),
     (r"nemotron-3\.5-super", dict(planner=7.5, executor=7, coder=7, verifier=7.5, vision=7.5, fast=6)),
     (r"nemotron.*(lightning|nano)", dict(planner=5, executor=5.5, coder=5, verifier=5, vision=5, fast=8)),
+    (r"kimi-k3", dict(planner=8.5, executor=8.5, coder=9, verifier=8.5, vision=8, fast=5)),
+    (r"gemma-4-31b", dict(planner=7, executor=7, coder=6.5, verifier=7, vision=7.5, fast=6)),
     (r"glm-5", dict(planner=8, executor=7.5, coder=8, verifier=7.5, vision=0, fast=5)),
     (r"openrouter/free", dict(planner=5, executor=5, coder=5, verifier=5, vision=0, fast=4)),
 ]

@@ -139,6 +139,7 @@ main2 = make_brain("main", "gemini", "gemini-4-helium", [
     completion("gemini-4-helium", j({"clarify": "Who should I send it to?", "steps": []})),
     completion("gemini-4-helium", j({"clarify": None, "steps": [{"text": "Draft the message", "done_when": "drafted"},
                                                                 {"text": "Check it", "done_when": "checked"}]})),
+    completion("gemini-4-helium", tool_calls=[("laptop_info", j({"section": "storage"}))]),
     completion("gemini-4-helium", "I drafted it for Tunde."),
 ])
 checker2 = make_brain("main~h", "gemini", "gemini-4-hydrogen", [
@@ -168,7 +169,8 @@ cut = db3.mark_interrupted()
 check("running task marked interrupted at start-up", [t["id"] for t in cut] == [t3])
 check("it is resumable", db3.resumable()["id"] == t3)
 main3 = make_brain("main", "gemini", "gemini-4-helium", [
-    completion("gemini-4-helium", tool_calls=[("step", j({"number": 2, "status": "done", "note": "moved"})),
+    completion("gemini-4-helium", tool_calls=[("laptop_info", j({"section": "storage"})),
+                                              ("step", j({"number": 2, "status": "done", "note": "moved"})),
                                               ("step", j({"number": 3, "status": "done", "note": "reported"}))]),
     completion("gemini-4-helium", "All sorted: 42 files moved into 5 folders."),
 ])
@@ -185,6 +187,31 @@ check("same task picked up", agent3.task_id == t3)
 check("resume brief has the plan and done actions", "Resuming an interrupted task" in first and "42 files" in first)
 check("no new plan was made (no planner call)", "Tools available" not in first)
 check("task finished", db3.task(t3)["status"] == "done" and [s["status"] for s in db3.steps(t3)] == ["done"] * 3)
+
+print("made-up reports (each one really happened on 2026-12-23)")
+liar = make_brain("main", "gemini", "gemini-4-helium", [completion("gemini-4-helium", "Done! I've opened it and made it bold.")])
+honest = make_brain("main~h", "gemini", "gemini-4-hydrogen", [
+    completion("gemini-4-hydrogen", tool_calls=[("laptop_info", j({"section": "storage"}))]),
+    completion("gemini-4-hydrogen", "It has plenty of space.")])
+r4 = BrainRouter([liar, honest], FakeWatcher())
+r4.band = 0
+a4 = Agent(cfg, r4, mem, ToolContext(cfg=cfg, memory=mem, router=r4, watcher=FakeWatcher(), confirm=lambda q: False), FakeWatcher())
+said = a4.handle("make the title bold for me")
+check("a report without any action is thrown out and another model does the job", said == "It has plenty of space.", said)
+act = lambda tool, args, res="", st="ok": {"tool": tool, "args": j(args), "status": st, "result": res}  # noqa: E731
+home = act("browser", {"action": "open"}, "Page: Shelfmate\nURL: https://shelfmate-app.vercel.app/\n\nText:")
+facts = lambda req, acts, ans: orch.plain_facts(req, acts, ans)[1]  # noqa: E731
+check("'click it' without a click", "no click was ever made" in facts("open the site and click Browse courses", [home], "Done."))
+check("a page it never visited", "never there" in facts(
+    "open the site", [home], "It took me to https://shelfmate-app.vercel.app/oau."))
+check("right-click asked, folder made another way", "right-click" in facts(
+    "right-click the desktop, choose New, Folder", [act("run_powershell", {"command": "New-Item x"})], "Done."))
+check("a right-click inside a `do` counts", not facts("right-click the number", [
+    act("computer", {"action": "do", "steps": "[{'action': 'right_click', 'x': 5, 'y': 5}]"})], "The menu shows Cut."))
+check("honest work passes", not facts("open the site and click Browse courses", [
+    home, act("browser", {"action": "click", "target": "Browse courses"},
+              "[Page changed: https://shelfmate-app.vercel.app/ -> https://shelfmate-app.vercel.app/oau]\nPage: x")],
+    "It took me to https://shelfmate-app.vercel.app/oau."))
 
 print("lessons apply only where they fit")
 from jarvis import lessons  # noqa: E402

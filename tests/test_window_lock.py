@@ -61,6 +61,9 @@ class User32:
     def IsWindow(self, h):
         return h in (100, 200)
 
+    def GetSystemMetrics(self, _i):
+        return 1000                     # so the models' 0-1000 scale equals pixels here
+
     def __getattr__(self, name):
         raise AssertionError(f"the test must not call the real user32.{name}")
 
@@ -82,6 +85,9 @@ pc.screenshot = lambda marks=True: (b"\xff\xd8", "")
 pc.password_at = lambda x, y: False
 pc._menu_marks = lambda: world["menus"]
 pc._trading_marks = lambda w: MENUBAR
+pc.begin = lambda text="": None
+pc.glimpse = lambda: {}
+pc.under = lambda x, y: ("Button", world["name"]) if world.get("name") else ("", "")
 pc.time = NS(time=__import__("time").time, sleep=lambda s: None)
 desktop.windows = lambda include_own=False: [MT5, CLAUDE]
 desktop.find_window = lambda q="": CLAUDE if "claude" in q.lower() else MT5
@@ -141,6 +147,21 @@ check("the trading guard applies to every item", out.startswith("Refused") and (
 world["menus"] = []
 out = run(action="menu", path="Charts > Indicator List")
 check("greyed-out items are reported", "greyed out" in out, out)
+
+print("no blind clicks")
+world.update(menus=[], name="Insert Paint drawing")
+out = run(action="click", x=10, y=300)
+check("a guessed spot that turns out to be a named button is refused, by name", "not clicked" in out
+      and "Insert Paint drawing" in out and not did, out)
+world["name"] = ""
+out = run(action="click", x=1300, y=300)
+check("a position off the 0-1000 scale is refused", out.startswith("Error") and "0 to 1000" in out and not did, out)
+real = pc.screen_size
+pc.screen_size = lambda: (1366, 768)
+check("0-1000 becomes the right pixels (the 2026-12-23 blind right-click)", pc.to_px(304, 218) == (415, 167),
+      str(pc.to_px(304, 218)))
+check("and back", pc.pos(683, 100) == "(500,130)", pc.pos(683, 100))
+pc.screen_size = real
 
 print("other rules")
 ctx.extra["task_id"] = 999

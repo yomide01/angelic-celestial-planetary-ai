@@ -15,6 +15,7 @@ import time
 
 _local = threading.local()
 _paused = threading.Event()      # "wait" / "hold on": the task holds at its next safe point until "go on"
+user_busy = threading.Event()    # set while a tool waits for the user to finish with the mouse and keyboard
 
 
 class Cancelled(Exception):
@@ -110,7 +111,7 @@ def execute(fn, *, timeout: float, cancel: threading.Event | None, label: str = 
                 break
             return Result("cancelled", f"Stopped: the user cancelled {label} (it may still finish in the background).",
                           time.time() - t0)
-        if _paused.is_set():
+        if _paused.is_set() or user_busy.is_set():
             end += 0.1                 # time spent paused doesn't count towards the tool's time limit
         if time.time() > end:
             return Result("timeout", f"Error: {label} took longer than {int(timeout)} s and was abandoned "

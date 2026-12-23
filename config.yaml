@@ -73,6 +73,33 @@ brains:
     max_prompt_tokens: 40000
     max_output_tokens: 4096
 
+  # Two more free providers (no card needed). They stay off until their key is in .env, then join by themselves:
+  #   NVIDIA     https://build.nvidia.com       -> NVIDIA_API_KEY      (strong models, many requests a day)
+  #   SambaNova  https://cloud.sambanova.ai     -> SAMBANOVA_API_KEY   (20 requests a day per model)
+  - name: backup-3
+    provider: nvidia
+    base_url: https://integrate.api.nvidia.com/v1
+    api_key_env: NVIDIA_API_KEY
+    model: auto
+    prefer: ['kimi-k3', 'nemotron-3.5-super-vl', 'nemotron-3-ultra', 'nemotron.*super', 'glm-5', 'qwen3']
+    avoid: [embed, rerank, guard, safety, reward, ocr, parse, decision, tts, asr, retriev, translate, detector]
+    vision: auto
+    timeout: 60
+    max_prompt_tokens: 60000
+    max_output_tokens: 4096
+
+  - name: backup-4
+    provider: sambanova
+    base_url: https://api.sambanova.ai/v1
+    api_key_env: SAMBANOVA_API_KEY
+    model: gemma-4-31B-it
+    fallback_models: [{model: gpt-oss-120b, vision: false}]
+    scarce: true
+    vision: true
+    timeout: 60
+    max_prompt_tokens: 24000
+    max_output_tokens: 3000
+
 # --- Helpers ----------------------------------------------------------------
 # Smaller, fast (still very capable) models for side jobs that happen by themselves: condensing very long tool
 # results, and describing pictures when no main brain that can see is free. They have their OWN free

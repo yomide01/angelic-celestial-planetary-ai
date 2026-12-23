@@ -19,7 +19,6 @@ from test_offline import FakeWatcher  # noqa: E402
 
 from jarvis import tools as toolreg  # noqa: E402
 from jarvis.config import DATA, load_config  # noqa: E402
-from jarvis.core import policy  # noqa: E402
 from jarvis.core import when as W  # noqa: E402
 from jarvis.core.scheduler import Scheduler  # noqa: E402
 from jarvis.memory import Memory  # noqa: E402

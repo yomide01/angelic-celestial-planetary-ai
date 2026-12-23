@@ -475,6 +475,8 @@ def snapshot(w: Win, max_depth: int = 25, max_nodes: int = 350, query: str = "")
     nodes: list[Node] = []
     refs: dict[int, Ref] = {}
     deadline = time.time() + 12
+    with _lock:
+        known = {(r.path, r.ctype, r.name, r.aid): n for n, r in _snapshots.get(w.hwnd, {}).items()}
     with uia() as auto:
         root = auto.ControlFromHandle(w.hwnd)
         if root is None:
@@ -509,16 +511,22 @@ def snapshot(w: Win, max_depth: int = 25, max_nodes: int = 350, query: str = "")
                     if q and not (q in name.lower() or q in aid.lower() or q in value.lower()):
                         pass   # not shown, but its children may match
                     else:
-                        with _lock:
-                            n = _next_ref[0]
-                            _next_ref[0] += 1
                         rect = _rect_of(k)
+                        ident = (p, ctype, name, aid)
+                        with _lock:            # a control keeps its number from one look to the next
+                            n = known.get(ident)
+                            if n is None:
+                                n = _next_ref[0]
+                                _next_ref[0] += 1
                         nodes.append(Node(n, shown_depth, ctype, name, aid, value, state, rect))
                         refs[n] = Ref(w.hwnd, p, ctype, name, aid, rect)
                 walk(k, p, depth + 1, shown_depth + (1 if show and not q else 0))
         walk(root, (), 0, 0)
     with _lock:
-        _snapshots[w.hwnd] = refs
+        # earlier looks stay valid (each number is re-checked before use): looking up "Four", then "Eight" keeps both
+        old = _snapshots.pop(w.hwnd, {})
+        merged = {**old, **refs}
+        _snapshots[w.hwnd] = dict(list(merged.items())[-1500:])
         if len(_snapshots) > 12:
             _snapshots.pop(next(iter(_snapshots)))
     return nodes
@@ -566,6 +574,194 @@ def _resolve(r: Ref, auto):
     if found.Exists(1, 0.1):
         return found
     raise DesktopError(f"the control \"{r.name or r.aid}\" isn't there any more: run ui_tree again")
+
+
+@dataclass
+class Spot:
+    """Where a named control is."""
+    name: str
+    ctype: str
+    rect: tuple[int, int, int, int]
+    enabled: bool = True
+
+    @property
+    def center(self) -> tuple[int, int]:
+        return (self.rect[0] + self.rect[2]) // 2, (self.rect[1] + self.rect[3]) // 2
+
+
+@on_uia_thread
+def find_named(hwnd: int, name: str) -> list[Spot]:
+    """Controls of a window whose name is (or contains) `name`, best match first. One native search, so it takes
+    milliseconds where walking the whole tree takes seconds."""
+    want = name.strip().lower()
+    if not want:
+        return []
+    out = []
+    with uia() as auto:
+        client = auto.uiautomation._AutomationClient.instance().IUIAutomation
+        root = client.ElementFromHandle(hwnd)
+        try:                                              # 1 = ignore case, 2 = match part of the name
+            cond = client.CreatePropertyConditionEx(30005, name.strip(), 3)
+            found = root.FindAll(4, cond)
+        except Exception:                                 # Windows without substring matching
+            found = root.FindAll(4, client.CreatePropertyConditionEx(30005, name.strip(), 1))
+        for i in range(min(found.Length, 60)):
+            e = found.GetElement(i)
+            try:
+                r = e.CurrentBoundingRectangle
+                rect = (r.left, r.top, r.right, r.bottom)
+                if rect[2] - rect[0] < 3 or rect[3] - rect[1] < 3 or e.CurrentIsOffscreen:
+                    continue
+                kind = auto.ControlTypeNames.get(e.CurrentControlType, "Control")
+                out.append(Spot((e.CurrentName or "").strip(), kind, rect, bool(e.CurrentIsEnabled)))
+            except Exception:
+                continue
+
+    def rank(s: Spot):
+        said = s.name.lower().replace("&", "")
+        words = re.split(r"\W+", said)
+        return (said != want, said.split("\t")[0].strip(". ") != want, want not in words and not said.startswith(want),
+                s.ctype not in INTERACTIVE, not s.enabled, len(said))
+    return sorted(out, key=rank)
+
+
+def word_at(auto, c, x: int, y: int) -> str:
+    """What is printed at this point of a document: "the word 'Total'" or "empty space, no text there"."""
+    try:
+        p = c.GetPattern(auto.PatternId.TextPattern)
+        r = p.RangeFromPoint(x, y) if p is not None else None
+        if r is None:
+            return ""
+        r.ExpandToEnclosingUnit(auto.TextUnit.Word, waitTime=0)
+        word = (r.GetText(60) or "").strip()
+        hit = any(b.left - 3 <= x <= b.right + 3 and b.top - 3 <= y <= b.bottom + 3 for b in r.GetBoundingRectangles())
+        return f"the word '{word}'" if word and hit else "empty space, no text there"
+    except Exception:
+        return ""
+
+
+@on_uia_thread
+def text_spot(hwnd: int, text: str) -> tuple[int, int] | None:
+    """The middle of this text where it shows in the window's document (None if it isn't there)."""
+    with uia() as auto:
+        for c in _text_boxes(auto, hwnd, 4):
+            try:
+                p = c.GetPattern(auto.PatternId.TextPattern)
+                hit = p.DocumentRange.FindText(text, False, True) if p is not None else None
+                boxes = hit.GetBoundingRectangles() if hit is not None else []
+                if boxes:
+                    b = boxes[0]
+                    return (b.left + b.right) // 2, (b.top + b.bottom) // 2
+            except Exception as e:
+                log.debug("text spot: %s", e)
+    return None
+
+
+@on_uia_thread
+def format_of(hwnd: int, text: str) -> dict:
+    """The formatting of exactly this text: bold / italic / underline / align (None where it's mixed or unknown)."""
+    with uia() as auto:
+        for c in _text_boxes(auto, hwnd):
+            try:
+                p = c.GetPattern(auto.PatternId.TextPattern)
+                hit = p.DocumentRange.FindText(text, False, True) if p is not None else None
+                if hit is None:
+                    continue
+                w, i, u, a = (hit.GetAttributeValue(n) for n in (40007, 40014, 40030, 40009))
+                return {"bold": w >= 600 if isinstance(w, int) else None,
+                        "italic": i if isinstance(i, bool) else None,
+                        "underline": u != 0 if isinstance(u, int) else None,
+                        "align": {0: "left", 1: "center", 2: "right", 3: "justify"}.get(a) if isinstance(a, int) else None}
+            except Exception as e:
+                log.debug("format: %s", e)
+    return {}
+
+
+def _text_boxes(auto, hwnd: int, limit: int = 12) -> list:
+    """The documents and text boxes of a window (one native search instead of walking every control)."""
+    client = auto.uiautomation._AutomationClient.instance().IUIAutomation
+    root = client.ElementFromHandle(hwnd)
+    out = []
+    for kind in (50030, 50004):                    # Document, Edit
+        found = root.FindAll(4, client.CreatePropertyCondition(30003, kind))
+        for i in range(min(found.Length, limit)):
+            c = auto.Control.CreateControlFromElement(found.GetElement(i))
+            if c is not None:
+                out.append(c)
+    return out[:limit]
+
+
+@on_uia_thread
+def document_state(hwnd: int, limit: int = 14) -> str:
+    """The lines of the document in a window with their real formatting, and what is selected: facts instead of
+    squinting at a picture ("is it bold now?"). Empty if the window has no document that tells."""
+    ALIGN = {0: "left", 1: "centred", 2: "right", 3: "justified"}
+    with uia() as auto:
+        doc = None
+        for c in _text_boxes(auto, hwnd):
+            r = c.BoundingRectangle
+            if r.right - r.left > 200 and r.bottom - r.top > 80:
+                doc = c
+                break
+        if doc is None or doc.IsPassword:
+            return ""
+        p = doc.GetPattern(auto.PatternId.TextPattern)
+        if p is None:
+            return ""
+        lines = []
+        for rng in p.GetVisibleRanges()[:60]:
+            piece = rng.Clone()
+            piece.ExpandToEnclosingUnit(auto.TextUnit.Paragraph, waitTime=0)
+            for _ in range(limit):
+                text = (piece.GetText(200) or "").strip()
+                if text:
+                    marks = []
+                    try:
+                        w = piece.GetAttributeValue(40007)                 # font weight
+                        marks.append("bold" if isinstance(w, int) and w >= 600 else
+                                     "not bold" if isinstance(w, int) else "partly bold")
+                        a = ALIGN.get(piece.GetAttributeValue(40009))      # horizontal alignment
+                        if a:
+                            marks.append(a)
+                        s = piece.GetAttributeValue(40006)                 # font size
+                        if isinstance(s, (int, float)):
+                            marks.append(f"size {s:g}")
+                    except Exception:
+                        pass
+                    line = f"'{text[:80]}'" + (f" [{', '.join(marks)}]" if marks else "")
+                    if not lines or lines[-1] != line:
+                        lines.append(line)
+                if len(lines) >= limit or not piece.Move(auto.TextUnit.Paragraph, 1, waitTime=0):
+                    break
+            if lines:
+                break
+        sel = ""
+        try:
+            s = p.GetSelection()
+            sel = (s[0].GetText(120) or "").strip() if s else ""
+        except Exception:
+            pass
+        out = "Document: " + " / ".join(lines) if lines else "Document: (empty)"
+        return out + (f"\nSelected now: '{sel}'" if sel else "")
+
+
+@on_uia_thread
+def select_text(hwnd: int, text: str) -> bool:
+    """Select exactly this text in the window's document or text box (as if dragged over it). False if the app
+    doesn't offer its text that way."""
+    with uia() as auto:
+        focused = auto.GetFocusedControl()
+        for c in ([focused] if focused is not None else []) + _text_boxes(auto, hwnd):
+            try:
+                p = c.GetPattern(auto.PatternId.TextPattern)
+                hit = p.DocumentRange.FindText(text, False, True) if p is not None else None
+                if hit is not None:
+                    c.SetFocus()
+                    hit.Select(waitTime=0.05)
+                    return True
+            except Exception as e:
+                log.debug("select: %s", e)
+    return False
 
 
 def describe_ref(ref: int) -> str:

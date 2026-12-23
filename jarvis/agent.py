@@ -65,15 +65,17 @@ GROUP_GUIDES = {
         "file: use the app's Save As dialog (File name box, then the Save button), then confirm the file exists "
         "with list_folder."),
     "computer": (
-        "Using the screen like a person (`computer`): name the app in `window` on your first call and stay in it. If the "
-        "result says the user is using the computer, stop and tell them what's left - never fight them for the screen. "
-        "Use action menu for anything in a menu. You SEE the screenshot yourself. Loop: screenshot -> pick "
-        "the target (a numbered control [n] if there is one, else x,y read from the grid labels; zoom first if "
-        "it's small) -> act -> look at the new screenshot that comes back and check it worked -> next. Open apps "
-        "with open_app, then work in their window. Click into a field before typing. Keys for menus and "
-        "shortcuts. drag for sliders, moving things, selecting, drawing. If something didn't change, look "
-        "again (zoom) and try another way rather than repeating the same click. Finish with action done. Never "
-        "type passwords or one-time codes (the tool refuses password boxes): ask the user to do that bit."),
+        "Using the screen like a person (`computer`): you're in charge of the screen until the job is finished or the "
+        "user stops you. If they touch the mouse you wait by yourself and carry on; never hand a half-done job back. "
+        "Look first (open_app the app, then screenshot with window=...), know what every step should lead to, and act "
+        "by NAME (`on`: the button's or field's text) rather than by position. Be fast: when you know the next few "
+        "actions, send them together with action do (e.g. a whole calculation, or click a box + type + enter); when "
+        "you don't, do one and look. The new screenshot shows whether it worked: if it didn't, find out why (zoom, "
+        "read) and try another way, never the same click again. Several apps at once: name the app in `window` "
+        "each time you switch; `windows` lists, focuses, minimises, maximises, snaps and closes windows. For things "
+        "without a name (canvases, games, charts) use x,y from the grid, after a zoom if it's small; drag to draw, "
+        "select or move. Look once more before you say it's finished, then action done. Never type passwords or "
+        "one-time codes: ask the user to do that bit."),
     "coding": (
         "Coding: you have a proper workspace. New projects go in Documents\\Code\\<name> (code_project "
         "create: python gets its own venv, node gets npm init, both get git). Work like a professional: "
@@ -228,6 +230,8 @@ class Agent:
                 "- Finish the job: carry on until the request is completely done, not just started. If something fails, "
                 "read the error, find the cause and try another way before giving up; then say briefly what went "
                 "wrong and what you tried.\n"
+                "- If the user says HOW to do it (by hand, right-click, in a certain app), do it that way, not with a "
+                "shortcut; if that way really fails, say so when you report.\n"
                 "- Be truthful: check facts with tools (your own knowledge may be out of date: use web_search for "
                 "anything recent), and only say you did something if a tool call in this request really did it.\n"
                 "- Report outcomes, not methods: \"Done, Spotify is open.\" No commands, code, tool names, file paths "
@@ -340,6 +344,8 @@ class Agent:
             # Another model started this task: hand over a plain-text record of what was done so far.
             user = {"role": "user", "content": user_text + "\n\n" + self._handover(steps)}
         budget = brain.prompt_budget - tool_tokens     # shrinks if this model's real token count runs higher
+        if steps and steps[-1].get("image") and brain.vision:
+            budget -= 1300                             # the screenshot needs room too
 
         def total():
             return est_tokens([system, *hist, user, *step_msgs])
@@ -361,8 +367,9 @@ class Agent:
             # pictures are already described by what happened next)
             import base64
             step_msgs.append({"role": "user", "content": [
-                {"type": "text", "text": "[The screen right now, after your last action (grid labels = real screen "
-                                         "pixels). Look at it carefully before deciding the next step.]"},
+                {"type": "text", "text": "[What you see right now, after your last action (grid labels = positions, "
+                                         "0-1000 across and down). Look at it carefully before deciding the next step: "
+                                         "did the last one work?]"},
                 {"type": "image_url",
                  "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(shot).decode()}}]})
         return [system, *hist, user, *step_msgs]
@@ -533,13 +540,14 @@ class Agent:
         max_steps = int(a.get("max_tool_steps", 30))
         # Long jobs run in rounds: when a round's steps run out, the work so far is folded into a short
         # record (the plan is on disk) and a fresh round continues - for hours if needed.
-        deadline = time.time() + float(a.get("max_task_minutes", 240)) * 60
+        deadline = time.time() + float(a.get("max_task_minutes", 1440)) * 60
         rounds, round_steps = 0, 0
         original = base
         notes: list[str] = []      # one-off instructions added during the task (nudges, the checker's findings)
         nudged = False
         fixes = 0
         code_nudges = 0
+        fakers: set[str] = set()   # models that reported work nobody did: others take over for this task
 
         def current_text() -> str:
             plan = self.db.steps(self.task_id)
@@ -553,13 +561,14 @@ class Agent:
             if round_steps >= max_steps:
                 rounds += 1
                 planned = bool(self.db.steps(self.task_id))
-                if (time.time() > deadline or rounds > int(a.get("max_rounds", 40))
-                        or (not planned and rounds > 2)):
+                stuck = sum(1 for n in self._seen_calls.values() if n >= 4) >= 3       # going round in circles
+                if time.time() > deadline or rounds > int(a.get("max_rounds", 400)) or stuck:
                     break
                 log_.info("round %d done; continuing (%s)", rounds, "planned" if planned else "no plan")
                 notes = [self._handover(steps, short=True),
                          "[Keep going with the job from where you are. Don't repeat finished work.]"]
                 steps, round_steps = [], 0
+                self._seen_calls = {}
             round_steps += 1
             if not self._hold():
                 return self._stopped()
@@ -572,7 +581,7 @@ class Agent:
             try:
                 brain, resp = self.router.complete(
                     build, tools=self.toolkit, cancel=self.cancel, stick=bool(steps), role=role,   # later steps stay on it
-                    need_vision=see)
+                    need_vision=see, prefer_not=frozenset(fakers))
             except AllBrainsBusy as e:
                 if see and not self.cancel.is_set():
                     # no model that can see is free: a helper describes the screen in words, and we carry on
@@ -582,7 +591,7 @@ class Agent:
                         words = helper_vision(self.ctx, "Describe this Windows screenshot precisely for someone "
                                                         "operating the computer blind: every window, button, field, "
                                                         "text and chart detail, with x,y positions from the grid "
-                                                        "labels (real screen pixels).", shot)
+                                                        "labels (0-1000 across and down).", shot)
                     except Exception as e2:
                         words = f"(couldn't see the screen: {e2})"
                     res = steps[-1]["results"]
@@ -599,6 +608,9 @@ class Agent:
                 self._run_calls(assistant["tool_calls"], original, results, log)
                 if self.cancel.is_set():   # stopped mid-way: don't run the rest of this step's calls
                     return self._stopped()
+                if sum(1 for n, _, out in log if n == "step" and "no action has been taken" in out) >= 2:
+                    log_.info("%s ticks off steps without doing them: another model takes over", brain.model)
+                    fakers.add(brain.model or "")
                 steps.append({"brain": brain.key, "assistant": assistant, "results": results, "calls": log,
                               "image": self.ctx.extra.pop("attach_image", None)})
                 continue
@@ -615,6 +627,18 @@ class Agent:
                         else "(I came back with an empty reply. Please try again.)")
             # ── code must be checked (compiles, tests pass) before it's called done ──
             acts = self.db.actions(self.task_id)
+            if orch.made_up(user_text, self.db.steps(self.task_id), acts, text) and not self.cancel.is_set():
+                log_.info("%s reported work that nobody did", brain.model)
+                if len(fakers) < 3 and brain.model not in fakers:
+                    fakers.add(brain.model or "")
+                    notes = [n for n in notes if not n.startswith("[NOTHING")]
+                    notes.append("[NOTHING has been done for this request yet: no tool has been used. Records of earlier "
+                                 "requests don't count. Do it now with your tools, starting with the first step, and "
+                                 "report only what they show.]")
+                    self._status("Getting on with it")
+                    continue
+                return self._finish("I haven't done this: I couldn't get started on it just now. Please ask me again in a "
+                                    "moment.", "failed")
             unchecked = orch.code_unchecked(acts)
             if unchecked and code_nudges < 2 and not self.cancel.is_set():
                 code_nudges += 1
@@ -631,7 +655,7 @@ class Agent:
             plan = self.db.steps(self.task_id)
             if oc.get("verify", True) and orch.should_verify(plan, acts) and not self.cancel.is_set():
                 self._status("Checking my work")
-                verdict = orch.verify(self.router, original, plan, acts, text,
+                verdict = orch.verify(self.router, user_text if not resumed else original, plan, acts, text,
                                       exclude_model=brain.model or "", cancel=self.cancel)
                 self._apply_verdict(verdict)
                 if verdict.checked and not verdict.ok and fixes < int(oc.get("fix_rounds", 1)):
@@ -645,6 +669,11 @@ class Agent:
                     text += ("\n\nNot everything is done: " if not self.voice else " But it isn't all done: ") + \
                         verdict.problems
                     return self._finish(text, "incomplete")
+                left = [s for s in plan if s["status"] in ("pending", "running", "failed")]
+                if not verdict.checked and left:
+                    text += "\n\n(Not confirmed, please have a look: " + "; ".join(s["text"][:80] for s in left[:4]) + ".)"
+                elif not verdict.checked and any(a["status"] == "error" for a in acts[-12:]):
+                    text += "\n\n(I couldn't double-check this one, and some actions failed on the way: please have a look.)"
             return self._finish(text, "done")
         return self._finish("I've been at this a long time and paused here. My progress is saved: say \"continue\" "
                             "and I'll pick it up where I stopped.", "paused")

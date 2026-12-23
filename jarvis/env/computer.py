@@ -7,7 +7,7 @@ jumps back to where YOU left it. Hover and drag need the real pointer to stay, s
 Junior's. While Junior is in control the screen has an orange border and a banner, and pressing Esc stops it.
 If you are moving the mouse yourself, Junior waits for you to stop first.
 
-Eyes: screenshot() returns the whole screen with a coordinate grid (labels in real screen pixels) and numbered
+Eyes: screenshot() returns the whole screen with a coordinate grid (0-1000 across and down) and numbered
 boxes on the front window's controls (from UI Automation), plus a legend. The picture goes straight to the
 model that is deciding (agent.py attaches it), so it sees the screen itself, not someone's description of it.
 """
@@ -34,7 +34,7 @@ VK_ESCAPE = 0x1B
 _state = {"active": False, "last": 0.0, "injected_esc": 0.0, "ours": None, "marks": {}, "proc": None, "target": None}
 _lock = threading.RLock()
 on_stop = None          # set by the HUD: what Esc does while Junior is in control (stops the task)
-IDLE_HIDE = 8.0         # seconds without an action before the "Junior is using your computer" sign goes away
+IDLE_HIDE = 45.0        # seconds without an action before the "Junior is using your computer" sign goes away
 
 
 # ── the overlay (border, banner, Junior's pointer) ────────────────────────────────────────────────────────
@@ -60,8 +60,9 @@ def _overlay_send(cmd: dict) -> None:
             _state["proc"] = None
 
 
-def begin(text: str = "AAT Junior is using your computer - press Esc to stop") -> None:
+def begin(text: str = "") -> None:
     """Show that Junior is in control (border + banner) and listen for Esc."""
+    text = text or _state.get("banner") or "AAT Junior is using your computer - press Esc to stop"
     with _lock:
         _state["last"] = time.time()
         if not _state["active"]:
@@ -122,15 +123,22 @@ def screen_size() -> tuple[int, int]:
     return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
 
 
-def _wait_for_user(max_wait: float = 3.0) -> None:
-    """If you're moving the mouse right now, wait until you stop (Junior doesn't fight you for it)."""
+def _wait_for_user(max_wait: float = 1200.0) -> None:
+    """If you're moving the mouse right now, wait until you stop (Junior doesn't fight you for it), then carry on."""
+    from ..core import runtime
     end_at = time.time() + max_wait
-    while time.time() < end_at:
-        a = cursor()
-        time.sleep(0.12)
-        b = cursor()
-        if a == b or b == _state["ours"]:
-            return
+    try:
+        while time.time() < end_at:
+            a = cursor()
+            time.sleep(0.12)
+            b = cursor()
+            if a == b or b == _state["ours"]:
+                return
+            runtime.user_busy.set()
+            _state["last"] = time.time()
+            runtime.sleep(0.6)
+    finally:
+        runtime.user_busy.clear()
 
 
 def _path(x0, y0, x1, y1, n):
@@ -335,17 +343,221 @@ def set_target(query: str):
     from . import desktop
     w = desktop.find_window(query)
     _state["target"] = (w.hwnd, w.pid, w.title)
+    first = _state.setdefault("first", {})
+    if w.hwnd not in first and w.process.lower() not in desktop.TRADING_EXES:
+        try:                                    # how its document looked before Junior touched it
+            first[w.hwnd] = desktop.document_state(w.hwnd)
+        except Exception as e:
+            log.debug("no first look: %s", e)
+            first[w.hwnd] = ""
+    _state["shared_host"] = w.process.lower() == "applicationframehost.exe"
     return w
 
 
-def in_target() -> bool:
+# ── finding things by what they say ────────────────────────────────────────────────────────────────────────
+def front_rect() -> tuple[int, int, int, int]:
+    from . import desktop
+    return desktop._rect(user32.GetForegroundWindow())
+
+
+# what people (and models) call keys that their app names differently (the Calculator's buttons, mostly)
+ALSO = {"0": "Zero", "1": "One", "2": "Two", "3": "Three", "4": "Four", "5": "Five", "6": "Six", "7": "Seven",
+        "8": "Eight", "9": "Nine", "+": "Plus", "-": "Minus", "\u2212": "Minus", "*": "Multiply by", "x": "Multiply by",
+        "\u00d7": "Multiply by", "multiply": "Multiply by", "/": "Divide by", "\u00f7": "Divide by", "divide": "Divide by",
+        "=": "Equals", ".": "Decimal separator", "%": "Percent", "c": "Clear", "ce": "Clear entry"}
+
+
+def locate(name: str, wait: float = 2.5) -> tuple[int, int, str]:
+    """Where `name` is in the app in front: an item of an open menu, a control with that name (UI Automation), or
+    words printed on the screen (offline text reading). It may still be on its way (a dialog opening), so it looks
+    again for a moment. Raises ValueError with what IS there when it can't be found."""
+    from . import desktop, ocr
+    from ..core import runtime
+    name = str(name).strip()
+    end_at = time.time() + wait
+    texts: list = []
+    while True:
+        m = pick(_menu_marks(), name)
+        if m is not None:
+            if "disabled" in m.state:
+                raise ValueError(f"'{name}' is greyed out")
+            return (m.rect[0] + m.rect[2]) // 2, (m.rect[1] + m.rect[3]) // 2, f"menu item '{m.name[:50]}'"
+        fg = user32.GetForegroundWindow()
+        spots = []
+        for hwnd in dict.fromkeys(h for h in (fg, (_state.get("target") or (0,))[0]) if h):
+            try:
+                spots = desktop.find_named(hwnd, name) if len(name) > 1 or name.isalpha() else []
+                if name.lower() in ALSO and not any(s.name.lower() == name.lower() for s in spots):
+                    other = [s for s in desktop.find_named(hwnd, ALSO[name.lower()])
+                             if s.name.lower() == ALSO[name.lower()].lower()]
+                    if other:
+                        return *other[0].center, f"{desktop_short(other[0].ctype)} '{other[0].name}'"
+            except Exception as e:
+                log.debug("finding %r: %s", name, e)
+            if spots:
+                break
+        exact = [s for s in spots if s.name.lower().replace("&", "").split("\t")[0].strip(". ") == name.lower().strip(". ")]
+        for s in exact or spots[:1]:
+            if s.enabled and (exact or s.ctype in desktop.INTERACTIVE):
+                return *s.center, f"{desktop_short(s.ctype)} '{s.name[:50]}'"
+        try:                                        # words in a document: exactly where the app says they are
+            spot = desktop.text_spot(fg, name)
+            if spot:
+                return *spot, f"the text '{name[:50]}'"
+        except Exception as e:
+            log.debug("text spot: %s", e)
+        try:
+            texts = ocr.read_screen(front_rect())
+            t = ocr.find(name, texts)
+            if t is not None:
+                return *t.center, f"the text '{t.text[:50]}'"
+        except Exception as e:
+            log.debug("reading the screen: %s", e)
+        if exact:
+            raise ValueError(f"'{name}' is there but greyed out")
+        if spots:
+            return *spots[0].center, f"{desktop_short(spots[0].ctype)} '{spots[0].name[:50]}'"
+        if time.time() > end_at:
+            break
+        runtime.sleep(0.35)
+    around = "; ".join(t.text[:30] for t in texts[:40])
+    raise ValueError(f"nothing called '{name}' is showing in the app in front." +
+                     (f" Words on it now: {around}" if around else ""))
+
+
+def under(x: int, y: int) -> tuple[str, str]:
+    """(kind, name) of the control under this point; ("", "") if it can't be told."""
+    from . import desktop
+
+    @desktop.on_uia_thread
+    def probe():
+        with desktop.uia() as auto:
+            c = auto.ControlFromPoint(x, y)
+            for _ in range(3):
+                if c is None:
+                    break
+                kind, name = c.ControlTypeName, (c.Name or "").strip()
+                if kind in ("ButtonControl", "SplitButtonControl", "MenuItemControl", "TabItemControl",
+                            "CheckBoxControl", "RadioButtonControl", "HyperlinkControl", "ListItemControl") and name:
+                    return kind, name
+                if kind in ("DocumentControl", "EditControl"):
+                    return kind, desktop.word_at(auto, c, x, y) or name
+                if kind in ("PaneControl", "WindowControl", "CustomControl"):
+                    return kind, name
+                c = c.GetParentControl()
+        return "", ""
+    try:
+        return probe()
+    except Exception:
+        return "", ""
+
+
+def picture_of(hwnd: int):
+    """A picture of one window, even if other windows cover it (None if the app doesn't allow it)."""
+    from PIL import Image
+    from . import desktop
+    l, t, r, b = desktop._rect(hwnd)
+    w, h = r - l, b - t
+    if w < 40 or h < 40 or user32.IsIconic(hwnd):
+        return None
+    gdi = ctypes.windll.gdi32
+    u = ctypes.WinDLL("user32")
+    for fn, res, args in ((u.GetWindowDC, wintypes.HDC, [wintypes.HWND]),
+                          (u.PrintWindow, wintypes.BOOL, [wintypes.HWND, wintypes.HDC, wintypes.UINT]),
+                          (u.ReleaseDC, ctypes.c_int, [wintypes.HWND, wintypes.HDC])):
+        fn.restype, fn.argtypes = res, args
+    g = ctypes.WinDLL("gdi32")
+    g.CreateCompatibleDC.restype, g.CreateCompatibleDC.argtypes = wintypes.HDC, [wintypes.HDC]
+    g.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+    g.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+    g.SelectObject.restype, g.SelectObject.argtypes = wintypes.HGDIOBJ, [wintypes.HDC, wintypes.HGDIOBJ]
+    g.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT, ctypes.c_void_p,
+                            ctypes.c_void_p, wintypes.UINT]
+    g.DeleteObject.argtypes, g.DeleteDC.argtypes = [wintypes.HGDIOBJ], [wintypes.HDC]
+    del gdi
+    wdc = u.GetWindowDC(hwnd)
+    mdc = g.CreateCompatibleDC(wdc)
+    bmp = g.CreateCompatibleBitmap(wdc, w, h)
+    g.SelectObject(mdc, bmp)
+    try:
+        if not u.PrintWindow(hwnd, mdc, 2):               # 2 = also what the graphics card draws
+            return None
+        head = (ctypes.c_uint32 * 10)(40, w, ctypes.c_uint32(-h).value, 1 | (32 << 16), 0, 0, 0, 0, 0, 0)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        if not g.GetDIBits(mdc, bmp, 0, h, buf, head, 0):
+            return None
+        img = Image.frombuffer("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1)
+        return img if img.getextrema() != ((0, 0), (0, 0), (0, 0)) else None
+    finally:
+        g.DeleteObject(bmp)
+        g.DeleteDC(mdc)
+        u.ReleaseDC(hwnd, wdc)
+
+
+def glimpse() -> dict:
+    """A quick note of how the app looks now, to tell afterwards what an action changed."""
+    from . import desktop, ocr
+    out = {"title": "", "front": _label(user32.GetForegroundWindow()), "doc": "", "img": None}
     t = _state.get("target")
-    return bool(t) and _pid_of(user32.GetForegroundWindow()) == t[1]
+    try:
+        if t:
+            out["title"] = desktop._title(t[0])
+            out["doc"] = desktop.document_state(t[0])
+        out["img"] = ocr.grab(front_rect())[0].convert("L").resize((160, 100))
+    except Exception as e:
+        log.debug("glimpse: %s", e)
+    return out
 
 
-def bring_target(max_wait: float = 20.0) -> None:
-    """The app Junior is working in must be in front. If the USER switched away and is busy, wait; if they stay
-    busy, give up - Junior never pulls the screen back from someone who is using it."""
+def what_changed(before: dict, after: dict) -> str:
+    """In words, what is different since `before` - or that nothing is."""
+    bits = []
+    if before.get("front") != after.get("front"):
+        bits.append(f"now in front: '{after.get('front')}'")
+    if before.get("title") != after.get("title") and after.get("title"):
+        bits.append(f"window title is now '{after['title'][:70]}'")
+    if before.get("doc") != after.get("doc") and after.get("doc"):
+        bits.append("the document is now -> " + after["doc"].replace("\n", " | "))
+    a, b = before.get("img"), after.get("img")
+    if a is not None and b is not None and a.size == b.size:
+        from PIL import ImageChops
+        diff = ImageChops.difference(a, b).point(lambda v: 255 if v > 14 else 0)
+        share = sum(1 for v in diff.getdata() if v) / (a.size[0] * a.size[1])
+        if not bits and share < 0.0004:
+            return ("NOTHING VISIBLY CHANGED: that probably missed or did nothing. Find out why before going on; don't "
+                    "repeat it.")
+        if not bits:
+            bits.append(f"about {max(1, round(share * 100))}% of the window looks different")
+    return ("What changed: " + "; ".join(bits) + ".") if bits else ""
+
+
+def name_at(x: int, y: int) -> str:
+    """What the control under this point is called (empty if it doesn't say)."""
+    from .trade_guard import _uia_name
+    return _uia_name(x, y).split(" | ")[0]
+
+
+def _mine(h) -> bool:
+    """Is this window (or the window this control is in) the app Junior is working in? Its dialogs count too. Store
+    apps (Calculator, Photos, Settings...) all live in one Windows host process, so there the window itself counts."""
+    t = _state.get("target")
+    if not t or not h:
+        return False
+    if _pid_of(h) != t[1]:
+        return False
+    root = user32.GetAncestor(h, 2) or h
+    return root == t[0] or not _state.get("shared_host")
+
+
+def in_target() -> bool:
+    return _mine(user32.GetForegroundWindow())
+
+
+def bring_target(max_wait: float = 1200.0) -> None:
+    """The app Junior is working in must be in front. If the USER switched away and is busy, Junior pauses, and
+    carries on by itself a few seconds after they stop: it never pulls the screen away from someone using it. Only
+    when they stay busy for a very long time (20 minutes) does it hand the job back."""
+    from ..core import runtime
     from . import desktop
     t = _state.get("target")
     if not t:
@@ -356,23 +568,38 @@ def bring_target(max_wait: float = 20.0) -> None:
     if in_target():
         return
     end_at = time.time() + max_wait
-    while user_active():
-        if time.time() > end_at:
-            raise WrongWindow(f"the user is using the computer (in '{_label(user32.GetForegroundWindow())}'). Don't "
-                              "take the screen from them: stop here and tell them what's left to do.")
-        time.sleep(0.5)
-    w = next((x for x in desktop.windows() if x.hwnd == t[0]), None)
-    if w is None or not desktop.focus(w):
-        raise WrongWindow(f"couldn't bring '{t[2][:60]}' to the front; '{_label(user32.GetForegroundWindow())}' is there.")
-    time.sleep(0.3)
+    told = False
+    try:
+        while user_active():
+            if time.time() > end_at:
+                raise WrongWindow(f"the user is using the computer (in '{_label(user32.GetForegroundWindow())}'). Don't "
+                                  "take the screen from them: stop here and tell them what's left to do.")
+            if not told:
+                told = True
+                runtime.user_busy.set()
+                begin("You're using the computer: AAT Junior is waiting and carries on when you pause (Esc = stop)")
+            _state["last"] = time.time()
+            runtime.sleep(0.4)
+    finally:
+        runtime.user_busy.clear()
+    if told:
+        begin()
+    for _ in range(3):                 # a window that is just opening can lose the front again: make sure it stays
+        w = next((x for x in desktop.windows() if x.hwnd == t[0]), None)
+        if w is not None and desktop.focus(w):
+            time.sleep(0.3)
+            if in_target():
+                return
+        time.sleep(0.3)
+    raise WrongWindow(f"couldn't bring '{t[2][:60]}' to the front; '{_label(user32.GetForegroundWindow())}' is there.")
 
 
 def require_point(x: int, y: int) -> None:
     """The window under this point must belong to the app Junior is working in."""
     bring_target()
     h = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
-    if _pid_of(h) != _state["target"][1]:
-        raise WrongWindow(f"({x}, {y}) is on '{_label(h)}', not on the app you're working in "
+    if not _mine(h):
+        raise WrongWindow(f"{pos(x, y)} is on '{_label(h)}', not on the app you're working in "
                           f"({_state['target'][2][:50]}). Nothing was clicked. Take a new screenshot.")
 
 
@@ -400,24 +627,40 @@ def _font(size):
         return ImageFont.load_default()
 
 
+def to_px(x, y) -> tuple[int, int]:
+    """A position as the models give it (0-1000 across and down the screen) in real screen pixels. One scale for every
+    model: half of them answer on it whatever the picture's labels say, and a mix-up means clicking beside the target."""
+    x, y = float(x), float(y)
+    if not (0 <= x <= 1000 and 0 <= y <= 1000):
+        raise ValueError(f"({x:g}, {y:g}) is off the screen: positions go from 0 to 1000 in both directions (0,0 = top left, "
+                         "1000,1000 = bottom right), as on the grid labels")
+    w, h = screen_size()
+    return min(w - 1, round(x * w / 1000)), min(h - 1, round(y * h / 1000))
+
+
+def pos(px: float, py: float) -> str:
+    """Screen pixels written on the models' scale."""
+    w, h = screen_size()
+    return f"({round(px * 1000 / w)},{round(py * 1000 / h)})"
+
+
 def _grid(img, ox: int = 0, oy: int = 0, zoom: float = 1.0, step: int = 100):
-    """Light grid lines every `step` screen pixels, labelled in REAL screen coordinates."""
+    """Light grid lines every `step` units, labelled on the 0-1000 scale of the whole screen."""
     from PIL import ImageDraw
     d = ImageDraw.Draw(img, "RGBA")
     f = _font(11)
     w, h = img.size
-    first_x = (ox // step + 1) * step
-    for sx in range(first_x, ox + int(w / zoom) + 1, step):
-        px = (sx - ox) * zoom
-        d.line([(px, 0), (px, h)], fill=(255, 0, 200, 70), width=1)
-        d.rectangle([px + 1, 0, px + 30, 13], fill=(0, 0, 0, 150))
-        d.text((px + 3, 0), str(sx), fill=(255, 230, 0, 255), font=f)
-    first_y = (oy // step + 1) * step
-    for sy in range(first_y, oy + int(h / zoom) + 1, step):
-        py = (sy - oy) * zoom
-        d.line([(0, py), (w, py)], fill=(255, 0, 200, 70), width=1)
-        d.rectangle([0, py + 1, 30, py + 14], fill=(0, 0, 0, 150))
-        d.text((2, py + 1), str(sy), fill=(255, 230, 0, 255), font=f)
+    sw, sh = screen_size()
+    for u in range(step, 1000, step):
+        px, py = (u * sw / 1000 - ox) * zoom, (u * sh / 1000 - oy) * zoom
+        if 0 < px < w:
+            d.line([(px, 0), (px, h)], fill=(255, 0, 200, 70), width=1)
+            d.rectangle([px + 1, 0, px + 26, 13], fill=(0, 0, 0, 150))
+            d.text((px + 3, 0), str(u), fill=(255, 230, 0, 255), font=f)
+        if 0 < py < h:
+            d.line([(0, py), (w, py)], fill=(255, 0, 200, 70), width=1)
+            d.rectangle([0, py + 1, 26, py + 14], fill=(0, 0, 0, 150))
+            d.text((2, py + 1), str(u), fill=(255, 230, 0, 255), font=f)
 
 
 class _Mark:
@@ -598,6 +841,7 @@ def screenshot(marks: bool = True) -> tuple[bytes, str]:
         shot = s.grab(mon)
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
     ox, oy = mon["left"], mon["top"]
+    img_plain = img.copy()
     nodes = _front_marks() if marks else []
     d = ImageDraw.Draw(img, "RGBA")
     f = _font(12)
@@ -613,13 +857,25 @@ def screenshot(marks: bool = True) -> tuple[bytes, str]:
         table[i] = (cx, cy, f"{desktop_short(n.ctype)} '{n.name[:50]}'")
         legend.append(f"[{i}] {desktop_short(n.ctype)} '{n.name[:60]}'"
                       + (f" = {n.value[:40]!r}" if n.value else "") + (f" ({', '.join(n.state)})" if n.state else "")
-                      + f" at ({cx},{cy})")
+                      + f" at {pos(cx, cy)}")
     tfs = [n.name.rsplit(" ", 1)[-1] for n in nodes if n.name.startswith("Timeframes: timeframe")]
     if any(n.name.startswith(("Line Studies", "chart ")) for n in nodes) and len(tfs) < 9:
         legend.append("NOTE: MT5's timeframe buttons " + ("other than " + ", ".join(tfs) + " " if tfs else "") +
                       "are hidden here (covered by MT5's own icons). To change timeframe: click 'menu Charts', then "
                       "'Timeframes', then the one you want (menu items get numbers). Drawing tools only arm a tool: "
                       "don't click them unless you are about to draw.")
+    if marks and len([n for n in nodes if n.name]) < 12:
+        words = _screen_words(img_plain, ox, oy)
+        if words:
+            legend.append("Words on it (click them with on='...'): " + words)
+    if marks and nodes and in_target():
+        try:
+            from . import desktop
+            said = desktop.document_state(_state["target"][0])
+            if said:
+                legend.append(said)
+        except Exception as e:
+            log.debug("no document state: %s", e)
     _grid(img, ox, oy)
     _state["marks"] = table
     if img.width > 1600:
@@ -636,12 +892,27 @@ def screenshot(marks: bool = True) -> tuple[bytes, str]:
     return data, "\n".join(legend)
 
 
+def _screen_words(img, ox: int, oy: int, limit: int = 60) -> str:
+    """The text in the front window with positions, for apps that don't name their controls."""
+    from . import ocr
+    try:
+        l, t, r, b = front_rect()
+        l, t, r, b = max(0, l - ox), max(0, t - oy), min(img.width, r - ox), min(img.height, b - oy)
+        if r - l < 40 or b - t < 40:
+            return ""
+        return "; ".join(f"'{x.text[:40]}' {pos(*x.center)}"
+                         for x in ocr.read_image(img.crop((l, t, r, b)), ox + l, oy + t)[:limit])
+    except Exception as e:
+        log.debug("no words: %s", e)
+        return ""
+
+
 def desktop_short(ctype: str) -> str:
     return ctype.replace("Control", "")
 
 
 def zoom(x0: int, y0: int, x1: int, y1: int) -> bytes:
-    """A close-up of part of the screen (enlarged), grid labels still in real screen pixels."""
+    """A close-up of part of the screen (enlarged); the grid labels keep the scale of the whole screen."""
     import mss
     from PIL import Image
     w, h = screen_size()
@@ -653,7 +924,7 @@ def zoom(x0: int, y0: int, x1: int, y1: int) -> bytes:
         img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
     z = max(1.0, min(4.0, 1200 / img.width, 900 / img.height))
     img = img.resize((round(img.width * z), round(img.height * z)), Image.LANCZOS)
-    step = 50 if (x1 - x0) > 300 else 20
+    step = 50 if (x1 - x0) > w * 0.4 else 20 if (x1 - x0) > w * 0.15 else 10
     _grid(img, x0, y0, zoom=z, step=step)
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=85)

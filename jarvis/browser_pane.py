@@ -772,8 +772,16 @@ class JuniorBrowser:
                          + "\n".join(items))
         return out + ("\n" + "\n".join(extra) if extra else "")
 
+    def to_page(self, x, y) -> tuple[float, float]:
+        """A position as the models give it (0-1000 across and down the visible page) in page pixels."""
+        x, y = float(x), float(y)
+        if not (0 <= x <= 1000 and 0 <= y <= 1000):
+            raise BrowserError(f"({x:g}, {y:g}) is off the page: positions go from 0 to 1000 in both directions")
+        vw, vh = self.js("[innerWidth, innerHeight]") or [1200, 800]
+        return x * vw / 1000, y * vh / 1000
+
     def screenshot(self, scale: float = 1.0, quality: int = 80, marks: bool = False) -> bytes:
-        """A picture of what's visible, in page pixels (so x/y read off it can be clicked directly).
+        """A picture of what's visible.
         marks=True puts each clickable element's number on it in a small yellow tag (like the numbers in read)."""
         vw, vh = self.js("[innerWidth, innerHeight]") or [1200, 800]
         if marks:
@@ -805,8 +813,9 @@ class JuniorBrowser:
     def _find(self, target: str, scroll: bool = True) -> dict:
         t = str(target).strip().strip("[]()")
         xy = re.match(r"^x?\s*=?\s*(\d+(?:\.\d+)?)\s*[,;]\s*y?\s*=?\s*(\d+(?:\.\d+)?)$", t)
-        if xy:  # a spot on the page, e.g. "422,28" read off a look
-            return {"x": float(xy.group(1)), "y": float(xy.group(2)), "frame": None, "xy": True}
+        if xy:  # a spot on the page, e.g. "422,28" read off a look (0-1000 scale)
+            px, py = self.to_page(xy.group(1), xy.group(2))
+            return {"x": px, "y": py, "frame": None, "xy": True}
         arg = f"({json.dumps(t)}, {'false' if scroll else 'true'})"
         m = re.match(r"^f(\d+)-\d+$", t)
         if m:  # an element numbered inside a frame

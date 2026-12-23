@@ -10,6 +10,7 @@ import time
 
 import psutil
 
+from ..core import runtime
 from ..util import run_powershell
 from . import ask_if, tool
 
@@ -45,13 +46,39 @@ def match(name: str) -> tuple[dict | None, list[str]]:
     return None, close
 
 
+def _is_window_of(w, label: str) -> bool:
+    n = label.casefold()
+    exe = w.process.casefold().removesuffix(".exe")
+    return (exe == ALIASES.get(n, n.replace(" ", "")) or w.title.casefold() == n
+            or w.title.casefold().endswith((f"- {n}", f"\u2014 {n}")))
+
+
 @tool("open_app", "Open an application by name (anything in the Start menu: e.g. Chrome, Word, Spotify, Settings, "
       "Calculator, File Explorer).", {"name": {"type": "string"}}, ["name"])
 def open_app(ctx, name: str):
     app, close = match(name)
     if app:
+        from ..env import desktop
+        label = app["Name"]
+        before = desktop.windows()
+        there = [w for w in before if _is_window_of(w, label)]
+        if there and not re.search(r"notepad|wordpad|word|excel|powerpoint|explorer|chrome|edge|firefox|paint|terminal|"
+                                   r"powershell|command prompt", label, re.I):
+            desktop.focus(there[0])            # one window is all it has: bring that one forward
+            return f"{label} was already open; it's in front now."
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app['AppID']}"])
-        return f"Opened {app['Name']}."
+        old = {w.hwnd for w in before}
+        end = time.time() + 12
+        while time.time() < end:              # "opened" means its window is really there
+            runtime.sleep(0.25)
+            new = next((w for w in desktop.windows() if w.hwnd not in old), None)
+            if new is not None:
+                also = f" ({len(there)} other {label} window{'s were' if len(there) > 1 else ' was'} open already.)" if there else ""
+                return f"Opened {label}." + also
+            front = desktop.find_window("") if desktop.windows() else None
+            if front is not None and _is_window_of(front, label):
+                return f"{label} is open and in front."
+        return f"Started {label}, but its window hasn't appeared yet (it may still be loading)."
     if re.fullmatch(r"[\w .+&-]+", name) and os.path.splitext(name)[1].lower() not in RISKY_EXT - {".exe"}:
         try:
             os.startfile(name)  # e.g. "notepad", "calc", "msedge" (a path or script goes through open_target)
@@ -160,11 +187,28 @@ def _end(procs: list[psutil.Process]) -> None:
             pass
 
 
+def _uninvited(ctx, name: str) -> bool:
+    """True when neither the user's request nor Junior itself brought this app up: closing it could cost work."""
+    db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
+    if db is None or not tid:
+        return False
+    try:
+        said = (db.task(tid) or {}).get("request", "").lower()
+        opened = [a["args"].lower() for a in db.actions(tid) if a["tool"] == "open_app"]
+    except Exception:
+        return False
+    if re.search(r"\b(close|quit|exit|kill|shut|end|clear|free)\b", said):
+        return False
+    words = [w for w in re.findall(r"[a-z0-9]{3,}", name.lower()) if w not in ("exe", "app", "the", "window")]
+    return not any(w in said or any(w in o for o in opened) for w in words)
+
+
 @tool("close_app", "Close one of the USER's applications by name or window title (e.g. chrome, notepad, "
       "spotify, Films & TV). It closes the normal way, so an app with unsaved work asks about saving: then tell the "
       "user. force=true only if they say to discard the work. Not for your own browser (`browser` hide).",
       {"name": {"type": "string"}, "force": {"type": "boolean"}}, ["name"],
-      confirm=lambda a, ctx: ask_if(ctx, "ask_before_closing_apps", f"Close {a.get('name')}?"))
+      confirm=lambda a, ctx: (f"Close {a.get('name')}? You didn't ask for that." if _uninvited(ctx, str(a.get("name") or ""))
+                              else ask_if(ctx, "ask_before_closing_apps", f"Close {a.get('name')}?")))
 def close_app(ctx, name: str, force: bool = False):
     import ctypes
 

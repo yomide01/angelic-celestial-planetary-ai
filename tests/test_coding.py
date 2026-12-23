@@ -1,7 +1,7 @@
 """Phase 5 checks: the coding workflow (plan first, check before done) and the VS Code bridge.
 
 Projects are made in a throw-away Code folder. The agent part uses a fake AI provider. The VS Code part opens a
-real VS Code window on a temp project (skip it with --no-ide) and closes it afterwards.
+real VS Code window on a temp project (only with --desktop) and closes it afterwards.
 Run:  .venv\\Scripts\\python tests\\test_coding.py
 """
 from __future__ import annotations
@@ -152,7 +152,7 @@ reply = Agent(cfg, lctx.router, mem, lctx, FakeWatcher()).handle("add more.py to
 check("a model that never checks can't claim it works", "Not confirmed" in reply and "greet" in reply, reply)
 
 print("VS Code (the Junior extension)")
-if "--no-ide" in sys.argv:
+if "--desktop" not in sys.argv:
     print("  --  skipped (--no-ide)")
 else:
     from jarvis.env import desktop, ide

@@ -2,6 +2,8 @@
 clarifying question. Plans live in data/tasks.db, so an interrupted job can be resumed."""
 from __future__ import annotations
 
+import re
+
 from . import tool
 
 
@@ -46,11 +48,27 @@ def plan(ctx, steps: list):
     return f"Plan saved ({len(steps)} steps). Step 1 is running: start on it now."
 
 
+_LOOKING = re.compile(r"\W*(confirm|check|verify|report|record|read|note|tell|make sure|review|inspect|look|answer|"
+                      r"summari[sz]e|give|list|describe|capture)\b", re.I)    # steps that may need no action of their own
+
+
+def _unproven(ctx, db, tid, n: int, steps_text: str = "") -> str:
+    """Why step n can't be called done yet (empty = fine): nothing was done in it, or its last action failed. Asked
+    twice, it is accepted but marked as unproven, and the final check looks at it."""
+    acts = [a for a in db.actions(tid) if a["tool"] not in ("step", "plan", "use_tools", "ask_user")]
+    mine = [a for a in acts if int(a.get("step") or 0) == n]
+    if mine and mine[-1]["status"] != "ok":
+        return f"the last action in it failed ({(mine[-1].get('result') or '')[:160]})"
+    if not mine and not (_LOOKING.match(steps_text) and any(a["status"] == "ok" for a in acts)):
+        return "no action has been taken in it"
+    return ""
+
+
 @tool("step", "Mark a finished step of your plan: 'done' (note = the evidence, e.g. 'file exists, 2 tests passed'), "
       "'failed' (note = why) or 'skipped'. The next step then starts by itself. Send it together with the next "
       "step's first action, not on its own.",
       {"number": {"type": "integer", "description": "The step number in the plan"},
-       "status": {"type": "string", "enum": ["done", "failed", "skipped", "running"]},
+       "status": {"type": "string", "enum": ["done", "failed", "skipped"]},
        "note": {"type": "string", "description": "Short evidence or reason"}}, ["number", "status"])
 def step(ctx, number: int, status: str, note: str = ""):
     db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
@@ -68,6 +86,15 @@ def step(ctx, number: int, status: str, note: str = ""):
         return "Error: status must be done, failed, skipped or running."
     if cur["status"] == status:
         return f"Step {n} is already {status}. Don't mark it again: get on with the work."
+    if status == "done":
+        why = _unproven(ctx, db, tid, n, cur["text"])
+        asked = ctx.extra.setdefault("unproven_steps", set())
+        if why and (tid, n) not in asked:
+            asked.add((tid, n))
+            return (f"Error: step {n} is NOT done: {why}. Do it now (\"{cur['text'][:140]}\") and look at the result. "
+                    "Only if what the tools already showed proves it is complete, mark it again with that evidence.")
+        if why:
+            note = f"(unproven: {why[:80]}) {note}"
     if status == "running":
         for s in steps:                     # only one step runs at a time
             if s["status"] == "running":

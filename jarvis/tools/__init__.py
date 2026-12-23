@@ -217,6 +217,16 @@ def gate(*names: str):
     return deco
 
 
+def _parsed(text: str):
+    import ast
+    for read in (json.loads, ast.literal_eval):
+        try:
+            return read(text)
+        except (ValueError, SyntaxError):
+            continue
+    return text
+
+
 def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
     """Run one tool call: policy check (refuse / ask), cancellable execution with a timeout, redacted audit
     and an action record in the task database."""
@@ -232,6 +242,12 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
         args = {k: v for k, v in args.items() if k in known}
         if dropped:
             log_.debug("%s: ignored unknown arguments %s", name, dropped)
+    for k, v in args.items():       # a list or number sent as text: read it instead of failing
+        kind = (known.get(k) or {}).get("type")
+        if isinstance(v, str) and kind in ("array", "object") and v.strip()[:1] in "[{":
+            args[k] = _parsed(v)
+        elif isinstance(v, str) and kind == "integer" and v.strip().lstrip("-").isdigit():
+            args[k] = int(v)
     decision = policy.decide(name, args, ctx.cfg)
     if decision.refuse:
         out = f"Refused: {decision.refuse}"

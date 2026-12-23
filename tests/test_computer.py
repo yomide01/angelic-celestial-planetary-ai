@@ -12,6 +12,10 @@ import tempfile
 import time
 from pathlib import Path
 
+if "--desktop" not in sys.argv:      # it opens, moves and closes real windows: never while someone is working
+    print("skipped: this suite uses the real desktop. Run it with --desktop when nobody is using the laptop.")
+    sys.exit(0)
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["JUNIOR_DATA"] = tempfile.mkdtemp(prefix="junior_pc_test_")
@@ -128,7 +132,6 @@ if mt5:
     desktop.focus(w)
     ctypes.windll.user32.ShowWindow(w.hwnd, 3)
     time.sleep(1.0)
-    import re as _re
     found = {}
     for h_title in ("Standard", "Timeframes", "Line Studies"):
         pass

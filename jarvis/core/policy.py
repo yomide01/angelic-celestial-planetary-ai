@@ -188,8 +188,15 @@ def classify(name: str, args: dict, cfg: dict) -> Decision:
         return Decision("read" if act in ("read", "look", "snapshot", "tabs", "downloads", "wait", "watch")
                         else "change")
     if name == "computer":
-        if act in ("screenshot", "zoom", "wait", "done"):
+        if act in ("screenshot", "zoom", "wait", "done", "read"):
             return Decision("read")
+        if act == "do":
+            for s in a.get("steps") or []:
+                if isinstance(s, dict) and s.get("action") == "menu":
+                    d = classify("computer", s, cfg)
+                    if d.ask:
+                        return d
+            return Decision("change")
         if act == "menu" and BROWSER_EXTERNAL.search(str(a.get("path") or "")):
             return Decision("external", ask=f"Choose {str(a.get('path'))[:80]}? It may send, buy or submit something.")
         if a.get("mark") and act in ("click", "double_click"):

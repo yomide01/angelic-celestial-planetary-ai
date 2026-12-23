@@ -2,27 +2,43 @@
 again to check. The engine is env/computer.py; trading terminals get extra guards (env/trade_guard.py)."""
 from __future__ import annotations
 
+import re
 import time
 
 from ..core import runtime
 from . import ask_if, tool
 
-ACTS = ["screenshot", "zoom", "click", "double_click", "right_click", "hover", "drag", "type", "key", "scroll",
-        "menu", "wait", "done"]
+STEP_ACTS = ["click", "double_click", "right_click", "hover", "drag", "select", "format", "type", "key", "scroll",
+             "menu", "wait"]
+ACTS = ["screenshot", "zoom", *STEP_ACTS, "do", "read", "done"]
+MAX_STEPS = 25
 
 
 def _target(args) -> tuple[int, int, str]:
     from ..env import computer as pc
+    if args.get("on"):
+        return pc.locate(str(args["on"]))
     if args.get("mark"):
         x, y, what = pc.mark(int(args["mark"]))
         return x, y, f"[{args['mark']}] {what}"
     if args.get("x") is None or args.get("y") is None:
-        raise ValueError("give x and y (real screen pixels from the screenshot grid) or a mark number")
-    return int(args["x"]), int(args["y"]), f"({int(args['x'])}, {int(args['y'])})"
+        raise ValueError("give on (a name), a mark number, or x and y from the screenshot's grid (0-1000)")
+    return int(args["x"]), int(args["y"]), pc.pos(args["x"], args["y"])
+
+
+def _pixels(pc, a: dict) -> dict:
+    """The same action with its positions turned from the models' 0-1000 scale into screen pixels."""
+    a = dict(a)
+    for kx, ky in (("x", "y"), ("x2", "y2")):
+        if a.get(kx) is not None and a.get(ky) is not None:
+            a[kx], a[ky] = pc.to_px(a[kx], a[ky])
+    return a
 
 
 def _describe(a: dict) -> str:
     act = a.get("action")
+    if act == "do":
+        return "; ".join(_describe(s) for s in (a.get("steps") or [])[:8] if isinstance(s, dict))
     if act == "menu":
         return f"choose {a.get('path')}"
     if act == "type":
@@ -31,48 +47,68 @@ def _describe(a: dict) -> str:
         return f"press {a.get('keys')}"
     if act == "drag":
         return f"drag from ({a.get('x')}, {a.get('y')}) to ({a.get('x2')}, {a.get('y2')})"
-    where = f"[{a['mark']}]" if a.get("mark") else f"({a.get('x')}, {a.get('y')})"
-    return f"{act.replace('_', ' ')} at {where}"
+    where = f"'{a['on']}'" if a.get("on") else f"[{a['mark']}]" if a.get("mark") else f"({a.get('x')}, {a.get('y')})"
+    return f"{str(act).replace('_', ' ')} at {where}"
 
 
 def _ask(a, ctx):
-    if a.get("action") in ("screenshot", "zoom", "wait", "done"):
+    if a.get("action") in ("screenshot", "zoom", "wait", "done", "read"):
         return None
     return ask_if(ctx, "ask_before_mouse_keyboard", f"Use your mouse/keyboard to {_describe(a)}?")
 
 
 @tool("computer",
       "Use the computer like a person, in ANY app on the screen (desktop apps, dialogs, the MetaTrader terminal, "
-      "games, canvases): YOU see the screen and act with your own pointer. Loop: screenshot -> decide -> act -> "
-      "look at the new screenshot that comes back -> next. "
-      "window: the app you're working in (part of its title, e.g. 'Notepad', 'Headway') - give it on your first "
-      "call; clicks and keys that would land in any other app are refused. "
-      "menu: path='Charts > Timeframes > H4' opens the app's menus and picks the item by name (the surest way for "
-      "anything in a menu). "
-      "screenshot: the whole screen with a coordinate grid (labels are real screen pixels) and numbered boxes "
-      "[n] on the front window's controls (legend in the result). zoom (x,y,x2,y2): close-up of an area for small "
-      "text, chart details or exact positions. click / double_click / right_click / hover (seconds): at mark=n "
-      "(best: exact) or x,y. drag: x,y -> x2,y2 (move windows, sliders, draw trend lines on charts, select). "
-      "type: text at a human pace into whatever has the focus (click the field first). key: 'enter', 'ctrl+s', "
-      "'alt+tab', 'f5'. scroll: amount (negative = down) at x,y. wait: seconds. done: hand the screen back. "
-      "After every action you get a fresh screenshot: check it worked before moving on. Prefer ui_act (exact, "
-      "verified) for standard controls when you already have their numbers; use this for everything else.",
+      "games, canvases): YOU see the screen and act with your own pointer. Loop: look -> act -> check the new "
+      "screenshot that comes back -> next. "
+      "window: the app you're working in (part of its title, e.g. 'Notepad', 'Headway'); give it on your first call "
+      "and whenever you switch apps. "
+      "do: SEVERAL actions in one go, the fast way to work: steps=[{action:'click',on:'Four'},{action:'click',"
+      "on:'Multiply by'},{action:'type',text:'hello'},{action:'key',keys:'enter'}]. They run in order, each target is "
+      "found fresh (it waits for a dialog or page to appear), and it stops at the first one that fails. Use it "
+      "whenever you already know the next few actions; look again when you don't. "
+      "on: the name or visible text of what to act on ('Save', 'Bold', 'File name'): works for click, double_click, "
+      "right_click, hover, scroll and is the surest target; otherwise mark=n from the screenshot, or x,y. Positions "
+      "are always on a 0-1000 scale of the whole screen (0,0 = top left, 1000,1000 = bottom right), as the grid labels. For type, `on` = the box to click first. select: on = the exact text to select (before Bold, copy, "
+      "delete...; never guess a drag over text). format: on = the exact text, text = the wanted look, e.g. 'bold, "
+      "center' or 'not bold' (also italic, underline, left, right): it selects it, sets it and checks it, in Word, "
+      "WordPad and similar. "
+      "screenshot: the whole screen with a grid (0-1000) and numbered controls. zoom "
+      "(x,y,x2,y2): close-up for small text or exact positions. read: all the text in the window with positions. "
+      "menu: path='Charts > Timeframes > H4' opens menus and picks the item by name. drag: x,y -> x2,y2 (sliders, "
+      "drawing, selecting, moving). key: 'enter', 'ctrl+s', 'alt+tab', 'f5'. scroll: amount (negative = down). "
+      "wait: seconds. done: hand the screen back when the whole job is finished.",
       {"action": {"type": "string", "enum": ACTS},
+       "steps": {"type": "array", "description": "For do: the actions, in order", "items": {
+           "type": "object", "properties": {
+               "action": {"type": "string", "enum": STEP_ACTS}, "on": {"type": "string"},
+               "mark": {"type": "integer"}, "x": {"type": "integer"}, "y": {"type": "integer"},
+               "x2": {"type": "integer"}, "y2": {"type": "integer"}, "text": {"type": "string"},
+               "keys": {"type": "string"}, "path": {"type": "string"}, "amount": {"type": "integer"},
+               "seconds": {"type": "number"}}, "required": ["action"]}},
+       "on": {"type": "string"},
        "x": {"type": "integer"}, "y": {"type": "integer"}, "x2": {"type": "integer"}, "y2": {"type": "integer"},
-       "window": {"type": "string"}, "path": {"type": "string"}, "mark": {"type": "integer"}, "text": {"type": "string"}, "keys": {"type": "string"},
+       "window": {"type": "string"}, "path": {"type": "string"}, "mark": {"type": "integer"},
+       "text": {"type": "string"}, "keys": {"type": "string"},
        "amount": {"type": "integer"}, "seconds": {"type": "number"}},
       ["action"], group="computer", confirm=_ask)
-def computer(ctx, action: str, **a):
+def computer(ctx, action: str = "", **a):
     from ..env import computer as pc
-    from ..env import trade_guard
+    if not action:                  # left out: what else was given says what's meant
+        action = ("do" if a.get("steps") else "type" if a.get("text") else "key" if a.get("keys") else
+                  "menu" if a.get("path") else "click" if a.get("on") or a.get("mark") else "screenshot")
     a["action"] = action
+    raw = a
     hud = ctx.extra.get("hud")
     if hud is not None and hasattr(hud, "stop"):
         pc.on_stop = hud.stop
+    _banner(ctx, pc)
     task = ctx.extra.get("task_id")
     if ctx.extra.get("pc_task") != task:         # a new request starts without a window of its own
-        ctx.extra["pc_task"], pc._state["target"] = task, None
+        ctx.extra["pc_task"], pc._state["target"], pc._state["first"] = task, None, {}
     try:
+        if action != "do":
+            a = _pixels(pc, raw)
         if a.get("window"):
             pc.set_target(str(a["window"]))
         if action == "screenshot":
@@ -80,72 +116,30 @@ def computer(ctx, action: str, **a):
                 pc.bring_target()
             data, legend = pc.screenshot()
             ctx.extra["attach_image"] = data
-            return ("Screenshot attached (grid labels = real screen pixels). " +
+            return ("Screenshot attached (grid labels: 0-1000 across and down the screen). " +
                     (f"Controls in the front window:\n{legend}" if legend else
                      "No numbered controls here (canvas/chart/custom app): use x,y from the grid, zoom for detail."))
         if action == "zoom":
             x, y, x2, y2 = (int(a.get(k) or 0) for k in ("x", "y", "x2", "y2"))
             ctx.extra["attach_image"] = pc.zoom(x, y, x2, y2)
-            return f"Close-up of ({x},{y})-({x2},{y2}) attached; its grid labels are still real screen pixels."
-        if action == "wait":
-            runtime.sleep(max(0.2, min(30.0, float(a.get("seconds") or 2))))
-            return _after(ctx, "Waited.")
+            return (f"Close-up of {pc.pos(x, y)}-{pc.pos(x2, y2)} attached; its grid labels are positions on the whole "
+                    "screen (0-1000), ready to use.")
+        if action == "read":
+            from ..env import ocr
+            if pc._state.get("target"):
+                pc.bring_target()
+            pc.begin()
+            texts = ocr.read_screen(pc.front_rect())
+            return "Text in the window, with positions:\n" + ("\n".join(
+                f"{pc.pos(*t.center)} {t.text}" for t in texts[:250]) or "(no readable text)")
         if action == "done":
             pc.end()
             return "Handed the screen back to the user."
-        if action in ("click", "double_click", "right_click", "hover", "scroll"):
-            x, y, what = _target(a)
-            pc.require_point(x, y)
-            refusal = trade_guard.check_point(action, x, y)
-            if refusal:
-                return refusal
-            if action == "click":
-                pc.click(x, y)
-            elif action == "double_click":
-                pc.click(x, y, count=2)
-            elif action == "right_click":
-                pc.click(x, y, button="right")
-            elif action == "hover":
-                pc.hover(x, y, float(a.get("seconds") or 1.0))
-            else:
-                pc.scroll(x, y, int(a.get("amount") or -5))
-            return _after(ctx, f"Done: {action.replace('_', ' ')} at {what}.")
-        if action == "drag":
-            x, y, _ = _target(a)
-            if a.get("x2") is None or a.get("y2") is None:
-                return "Error: drag needs x2 and y2 (where to drop)."
-            x2, y2 = int(a["x2"]), int(a["y2"])
-            pc.require_point(x, y)
-            pc.require_point(x2, y2)
-            refusal = trade_guard.check_point("drag", x, y) or trade_guard.check_point("drag", x2, y2)
-            if refusal:
-                return refusal
-            pc.drag(x, y, x2, y2)
-            return _after(ctx, f"Done: dragged from ({x},{y}) to ({x2},{y2}).")
-        if action == "type":
-            text = str(a.get("text") or "")
-            if not text:
-                return "Error: nothing to type."
-            pc.require_focus()
-            refusal = trade_guard.check_keys(text=text)
-            if refusal:
-                return refusal
-            if pc.password_at(None, None):
-                return ("Not typed: the box with the keyboard focus is a password field. I never type passwords - "
-                        "ask the user to type it themselves.")
-            pc.type_human(text)
-            return _after(ctx, f"Typed {len(text)} characters.")
-        if action == "key":
-            keys = str(a.get("keys") or a.get("text") or "")
-            pc.require_focus()
-            refusal = trade_guard.check_keys(keys=keys)
-            if refusal:
-                return refusal
-            done = pc.key(keys)
-            return _after(ctx, f"Pressed {done}.")
-        if action == "menu":
-            return _menu(ctx, pc, trade_guard, str(a.get("path") or ""))
-        return "Unknown action."
+        if action == "do":
+            return _do(ctx, a.get("steps") or [])
+        before = pc.glimpse()
+        out = _one(ctx, a)
+        return _after(ctx, out, before) if out.startswith("Done") else out
     except ValueError as e:
         return f"Error: {e}"
     except Exception as e:
@@ -153,6 +147,253 @@ def computer(ctx, action: str, **a):
         if isinstance(e, DesktopError):
             return f"Error: {e}"
         raise
+
+
+def _banner(ctx, pc) -> None:
+    """The sign on the screen says which step Junior is on (its panel is out of the way meanwhile)."""
+    db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
+    try:
+        steps = db.steps(tid) if db and tid else []
+        now = next((s for s in steps if s["status"] == "running"), None)
+        pc._state["banner"] = (f"AAT Junior \u00b7 step {now['idx']} of {len(steps)}: {now['text'][:70]} \u00b7 Esc = stop"
+                               if now else None)
+    except Exception:
+        pc._state["banner"] = None
+
+
+def _do(ctx, steps: list) -> str:
+    """Several actions in a row, stopping at the first that fails; one look at the end."""
+    steps = [s for s in steps if isinstance(s, dict)]
+    if not steps:
+        return "Error: give steps, e.g. [{'action': 'click', 'on': 'Save'}]."
+    from ..env import computer as pc
+    done, before = [], pc.glimpse()
+    for i, s in enumerate(steps[:MAX_STEPS], 1):
+        runtime.check()
+        try:
+            if s.get("action") not in STEP_ACTS:
+                raise ValueError(f"'{s.get('action')}' can't be part of do; use one of {', '.join(STEP_ACTS)}")
+            out = _one(ctx, _pixels(pc, s))
+        except ValueError as e:
+            out = f"Error: {e}"
+        if not out.startswith("Done"):
+            return _after(ctx, f"Error: stopped at action {i} of {len(steps)} ({_describe(s)}): "
+                               f"{out.removeprefix('Error: ')}" + (f"\nDone before it: {'; '.join(done)}." if done else
+                                                                  "\nNothing was done before it."), before)
+        done.append(out.removeprefix("Done: ").rstrip("."))
+        runtime.sleep(0.12)
+    more = f" (only the first {MAX_STEPS} ran: send the rest next)" if len(steps) > MAX_STEPS else ""
+    return _after(ctx, f"Done: all {len(done)} actions{more}: " + "; ".join(done) + ".", before)
+
+
+RISKY = re.compile(r"\b(send|submit|post|publish|tweet|buy|purchase|pay|checkout|place order|delete|uninstall|transfer|"
+                   r"withdraw|deposit|sign out|log ?out|erase|factory reset)\b", re.I)
+
+
+def _allowed(ctx, act: str, what: str) -> bool:
+    """A click on something that sends, buys, posts or deletes asks the user first (once per thing and request)."""
+    said = re.search(r"'(.*)'", what)
+    label = (said.group(1) if said else what).strip()
+    if act not in ("click", "double_click") or len(label) > 60 or not RISKY.search(label):
+        return True
+    key = (ctx.extra.get("task_id"), label.lower())
+    ok = ctx.extra.setdefault("pc_allowed", set())
+    if key in ok:
+        return True
+    if ctx.confirm(f"Click \"{label}\" in {(_window_name() or 'this app')}? It may send, buy, post or delete something."):
+        ok.add(key)
+        return True
+    return False
+
+
+def _window_name() -> str:
+    from ..env import computer as pc
+    t = pc._state.get("target")
+    return t[2][:50] if t else ""
+
+
+def _one(ctx, a: dict) -> str:
+    """One action. Returns "Done: ..." or why it wasn't done."""
+    from ..env import computer as pc
+    from ..env import trade_guard
+    action = a["action"]
+    if action == "wait":
+        runtime.sleep(max(0.2, min(30.0, float(a.get("seconds") or 2))))
+        return "Done: waited."
+    if action in ("click", "double_click", "right_click", "hover", "scroll"):
+        if a.get("on"):
+            pc.bring_target()
+        if action == "scroll" and not a.get("on") and not a.get("mark") and a.get("x") is None:
+            pc.bring_target()
+            l, t, r, b = pc.front_rect()
+            x, y, what = (l + r) // 2, (t + b) // 2, "the middle of the window"
+        else:
+            x, y, what = _target(a)
+        pc.require_point(x, y)
+        refusal = trade_guard.check_point(action, x, y)
+        if refusal:
+            return refusal
+        if action != "scroll" and not a.get("on") and not a.get("mark"):
+            kind, name = pc.under(x, y)
+            if name and kind not in ("DocumentControl", "EditControl", "PaneControl", "WindowControl", "CustomControl"):
+                if action != "hover":
+                    return (f"Error: not clicked. {what} is the {kind.replace('Control', '')} '{name[:60]}'. If that's "
+                            f"the one you want, use on='{name[:60]}'. If not, use the name or text of the right one; don't "
+                            "guess positions.")
+            what += (f" on {name[:60]}" if name.startswith(("the word", "empty space")) else
+                     f" in {kind.replace('Control', '')} '{name[:40]}'" if name else "")
+        if not _allowed(ctx, action, what if a.get("on") or a.get("mark") else f"'{pc.name_at(x, y)}'"):
+            return "The user said no to this click. Don't retry it."
+        if action == "click":
+            pc.click(x, y)
+        elif action == "double_click":
+            pc.click(x, y, count=2)
+        elif action == "right_click":
+            pc.click(x, y, button="right")
+        elif action == "hover":
+            pc.hover(x, y, float(a.get("seconds") or 1.0))
+        else:
+            pc.scroll(x, y, int(a.get("amount") or -5))
+        return f"Done: {action.replace('_', ' ')} at {what}."
+    if action == "format":
+        return _format(ctx, pc, str(a.get("on") or ""), str(a.get("text") or ""))
+    if action == "select":
+        text = str(a.get("on") or a.get("text") or "")
+        if not text:
+            return "Error: give on = the text to select."
+        pc.bring_target()
+        from ..env import desktop
+        if desktop.select_text(pc._state["target"][0], text):
+            pc.begin()
+            return f"Done: selected the text '{text[:50]}'."
+        from ..env import ocr                      # no text access: drag across the words where they are printed
+        spot = ocr.find(text, ocr.read_screen(pc.front_rect()))
+        if spot is None:
+            return f"Error: the text '{text[:50]}' isn't showing in the window."
+        l, t, r, b = spot.rect
+        return _one(ctx, {"action": "drag", "x": l - 1, "y": (t + b) // 2, "x2": r + 2, "y2": (t + b) // 2})
+    if action == "drag":
+        x, y, _ = _target(a)
+        if a.get("x2") is None or a.get("y2") is None:
+            return "Error: drag needs x2 and y2 (where to drop)."
+        x2, y2 = int(a["x2"]), int(a["y2"])
+        pc.require_point(x, y)
+        pc.require_point(x2, y2)
+        refusal = trade_guard.check_point("drag", x, y) or trade_guard.check_point("drag", x2, y2)
+        if refusal:
+            return refusal
+        pc.drag(x, y, x2, y2)
+        return f"Done: dragged from {pc.pos(x, y)} to {pc.pos(x2, y2)}."
+    if action == "type":
+        text = str(a.get("text") or "")
+        if not text:
+            return "Error: nothing to type."
+        if a.get("on") or a.get("mark") or a.get("x") is not None:       # click into the box first
+            clicked = _one(ctx, {**a, "action": "click"})
+            if not clicked.startswith("Done"):
+                return clicked
+            runtime.sleep(0.15)
+        pc.require_focus()
+        refusal = trade_guard.check_keys(text=text)
+        if refusal:
+            return refusal
+        if pc.password_at(None, None):
+            return ("Not typed: the box with the keyboard focus is a password field. I never type passwords - "
+                    "ask the user to type it themselves.")
+        pc.type_human(text)
+        return f"Done: typed {len(text)} characters."
+    if action == "key":
+        keys = str(a.get("keys") or a.get("text") or "")
+        pc.require_focus()
+        refusal = trade_guard.check_keys(keys=keys)
+        if refusal:
+            return refusal
+        chosen = _chosen_file(pc, keys)
+        if chosen is not None:                 # renaming / deleting acts on whatever is selected: be sure what that is
+            if not chosen:
+                return "Error: no file or folder is selected, so nothing was pressed. Click the right one first (on='its name')."
+            if keys.lower().replace(" ", "") != "f2" and not ctx.confirm(f"Delete '{chosen[:80]}' in File Explorer?"):
+                return "The user said no to deleting it. Don't retry."
+            return f"Done: pressed {pc.key(keys)} on '{chosen[:80]}' (check that this is the one you meant)."
+        return f"Done: pressed {pc.key(keys)}."
+    if action == "menu":
+        return _menu(ctx, pc, trade_guard, str(a.get("path") or ""))
+    return "Error: unknown action."
+
+
+def _chosen_file(pc, keys: str) -> str | None:
+    """In File Explorer (or on the desktop), before a key that renames or deletes: the names of the selected items ("" =
+    none). None when this isn't such a moment, e.g. while a name is being typed."""
+    if keys.lower().replace(" ", "") not in ("f2", "delete", "del", "shift+delete", "shift+del"):
+        return None
+    from ..env import desktop
+
+    @desktop.on_uia_thread
+    def probe():
+        with desktop.uia() as auto:
+            c = auto.GetFocusedControl()
+            if c is None or c.ControlTypeName == "EditControl":
+                return None
+            for _ in range(4):
+                if c is None or c.ClassName == "UIItemsView":
+                    break
+                c = c.GetParentControl()
+            if c is None or c.ClassName != "UIItemsView":
+                return None
+            return ", ".join(i.Name for i in c.GetPattern(auto.PatternId.SelectionPattern).GetSelection())
+    try:
+        return probe()
+    except Exception:
+        return None
+
+
+FORMAT_KEYS = {"bold": "ctrl+b", "italic": "ctrl+i", "underline": "ctrl+u", "left": "ctrl+l", "center": "ctrl+e",
+               "right": "ctrl+r", "justify": "ctrl+j"}
+
+
+def _format(ctx, pc, text: str, want: str) -> str:
+    """Give exactly this text the wanted look, changing only what differs, and read the result back."""
+    from ..env import desktop
+    if not text or not want:
+        return "Error: format needs on = the exact text and text = the look, e.g. 'bold, center'."
+    pc.bring_target()
+    hwnd = pc._state["target"][0]
+    wanted: dict = {}
+    for w in re.split(r"[,;]| and ", want.lower().replace("centre", "center").replace("centered", "center")
+                      .replace("centerd", "center").replace("aligned", "").replace("align", "")):
+        w = " ".join(w.split())
+        off = re.match(r"(not|no|un|remove|without)[ -]?(bold|italic|underline)d?", w)
+        if off:
+            wanted[off.group(2)] = False
+        elif w.rstrip("d") in ("bold", "italic", "underline") or w in ("bold", "bolded"):
+            wanted["bold" if w.startswith("bold") else w.rstrip("d") if w != "underlined" else "underline"] = True
+        elif w in ("left", "center", "right", "justify"):
+            wanted["align"] = w
+        elif w:
+            return f"Error: format can't do '{w}' (it does bold, italic, underline, left, center, right, justify)."
+    now = desktop.format_of(hwnd, text)
+    if not now:
+        return (f"Error: the exact text '{text[:50]}' isn't in a document I can read here. Check the spelling with read, "
+                "or select it and use the app's buttons.")
+    if not desktop.select_text(hwnd, text):
+        return f"Error: couldn't select '{text[:50]}'."
+    pc.require_focus()
+    for k, v in wanted.items():
+        if k == "align":
+            if now.get("align") != v:
+                pc.key(FORMAT_KEYS[v])
+        elif now.get(k) != v:
+            pc.key(FORMAT_KEYS[k])
+            time.sleep(0.15)
+            if desktop.format_of(hwnd, text).get(k) not in (v, None):    # it was partly on: the first press evened it out
+                pc.key(FORMAT_KEYS[k])
+    time.sleep(0.2)
+    got = desktop.format_of(hwnd, text)
+    wrong = {k: v for k, v in wanted.items() if got.get(k) is not None and got.get(k) != v}
+    if wrong:
+        return f"Error: '{text[:50]}' didn't take that look: it is {got}."
+    return f"Done: '{text[:50]}' is now " + ", ".join(
+        (v if k == "align" else k if v else f"not {k}") for k, v in wanted.items()) + " (checked)."
 
 
 def _menu(ctx, pc, trade_guard, path: str) -> str:
@@ -178,13 +419,15 @@ def _menu(ctx, pc, trade_guard, path: str) -> str:
             return why
         pc.click(x, y, keep=i + 1 < len(steps))    # the pointer stays while a submenu is open
         time.sleep(0.5)
-    return _after(ctx, f"Done: chose {' > '.join(steps)}.")
+    return f"Done: chose {' > '.join(steps)}."
 
 
-def _after(ctx, text: str) -> str:
+def _after(ctx, text: str, before: dict | None = None) -> str:
     """Look again after acting, so the next decision is made on what's really on the screen now."""
     from ..env import computer as pc
-    time.sleep(0.7)
+    time.sleep(0.6)
+    if before is not None:
+        text += "\n" + pc.what_changed(before, pc.glimpse())
     data, legend = pc.screenshot()
     ctx.extra["attach_image"] = data
     if pc._state.get("target") and not pc.in_target():

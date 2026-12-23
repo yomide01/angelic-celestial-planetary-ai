@@ -337,7 +337,7 @@ class BrainRouter:
         # Seconds before a slow brain gets company. Asking a second model costs a request from ITS free allowance
         # and one answer is thrown away, so only for a brain that is really stuck (it was 4 s: that doubled
         # Junior's usage, since a thinking model often takes 5-10 s).
-        self.hedge_after = 15.0
+        self.hedge_after = 12.0
         self.max_hedges = 1
         self.band = 0.5         # models within this score of the best share the work (spreads the free quotas)
         self.slow_rest = 45.0   # a brain that lost a race: just that model, briefly
@@ -365,7 +365,8 @@ class BrainRouter:
             s = saved.get(b.name)
             if s and s.get("until", 0) > now and (not b.model or s.get("model") in (None, b.model,
                                                                                     b.configured_model)):
-                b.cooldown_until, b.cooldown_reason = s["until"], s.get("reason", "resting")
+                until = min(s["until"], now + 600) if "googleapis" in b.base_url else s["until"]
+                b.cooldown_until, b.cooldown_reason = until, s.get("reason", "resting")
 
     def _save_rests(self):
         now = time.time()
@@ -405,7 +406,11 @@ class BrainRouter:
             b = next((x for x in self.brains if x.name == self.active_name), None)
             if (b and b.name not in skip and b.ready(now) and (b.vision or not need_vision)
                     and b.model not in prefer_not):
-                return b
+                mine = models.score(b, role) if role else 10
+                better = role and any(x.ready(now) and x.name not in skip and (x.vision or not need_vision)
+                                      and models.score(x, role) >= mine + 1 for x in self.brains if not x.reserve)
+                if not better:          # a stand-in hands the task back as soon as a clearly stronger model is free
+                    return b
         fallback = None
         ranked = models.rank(self.brains, role)
         if role and self.band > 0:
@@ -527,7 +532,7 @@ class BrainRouter:
         waited = 0.0
         pending: dict[cf.Future, Brain] = {}
         hedge_at = float("inf")
-        hedges = 0
+        hedges, fails, rushed = 0, 0, False
         failed_groups: dict[str, int] = {}     # provider slot -> overloads seen during this request
 
         def ask(b: Brain) -> cf.Future:
@@ -563,7 +568,8 @@ class BrainRouter:
                         continue
                     break
                 pending[ask(brain)] = brain
-                hedge_at = time.time() + (self._hedge_delay(brain) if hedges < self.max_hedges else float("inf"))
+                delay = min(5.0, self._hedge_delay(brain)) if rushed else self._hedge_delay(brain)
+                hedge_at = time.time() + (delay if hedges < self.max_hedges else float("inf"))
             while True:   # wait for an answer, the time to ask a second brain, or you stopping me
                 timeout = None if hedge_at == float("inf") else max(0.0, hedge_at - time.time())
                 if cancel is not None:
@@ -602,6 +608,12 @@ class BrainRouter:
                         nap(wait + 0.3)
                         continue
                     self._handle_failure(brain, kind, wait, detail, skip, repicks)
+                    if pending and hedges < 5:      # another model is still thinking: ask the next one right away
+                        hedges -= 1
+                        fails += 1
+                        hedge_at = time.time() if fails < 6 else float("inf")
+                    elif kind in ("server", "slow"):
+                        rushed = True               # the services are struggling: don't wait long for the next one
                     continue
                 for loser in pending.values():  # still thinking after a faster brain answered: only that
                     self._rest(loser, self.slow_rest, "slow right now")   # model rests, briefly
@@ -671,6 +683,11 @@ class BrainRouter:
             log.info("%s: %s; every %s model rests %s", brain.provider, reason, brain.provider, fmt_seconds(wait))
             self._save_rests()
         elif kind == "daily_quota":
+            if "googleapis" in brain.base_url:
+                # Google often lets a "used up" model answer again minutes later, and a refused try costs nothing:
+                # look again after 10 minutes, then 20, 40... instead of benching a good model until tomorrow
+                brain.strikes += 1
+                wait = min(wait, 600.0 * 2 ** min(brain.strikes - 1, 4))
             self._rest(brain, wait, reason)
         elif kind == "network":
             # the laptop's internet dropped - not this model's fault: a short pause, no growing penalty (it used to

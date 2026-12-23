@@ -66,7 +66,7 @@ TOOL_LABELS = {
 }
 # Junior steps out of the way only when it needs a clean look at your screen. Its browser lives inside the chat
 # panel, and opening/closing apps leaves the orb where it is.
-HIDE_TOOLS = {"look_at_screen", "take_screenshot"}
+HIDE_TOOLS = {"look_at_screen", "take_screenshot", "computer"}
 # Mid-task, one or two stray words picked up by the microphone aren't a correction unless they sound like one.
 CORRECTS = re.compile(r"\b(no|not|don'?t|wrong|instead|actually|rather|meant|mean|change|make|use|also|and|add|skip|"
                       r"undo|again|faster|slower|bigger|smaller|other|different|open|close|play|try|junior)\b", re.I)
@@ -210,6 +210,7 @@ class Hud:
         self.face_anchor: tuple[int, int] | None = None   # bottom-right corner of the small face
         self._face_rect = None                            # where WE last put the face (to tell drags apart)
         self.user_busy = False                            # you're typing/clicking in another app
+        self.quitting = False
         self._face_lock = threading.RLock()
         self.panel_open = False
         self._panel_gen = 0
@@ -1216,6 +1217,7 @@ class Hud:
     def answer_permission(self, pid: str, ok: bool):
         entry = self.permissions.get(pid)
         if entry:
+            log.info("permission %s: %s", "ALLOWED" if ok else "denied", entry["question"][:120].replace("\n", " "))
             entry["ok"] = ok
             entry["ev"].set()
 
@@ -1416,6 +1418,8 @@ class Hud:
 
     def quit(self):
         log.info("quitting")
+        self.quitting = True
+        threading.Timer(3.0, lambda: os._exit(0)).start()      # whatever hangs below, it does close
         self.speaker.stop()
         try:
             from ..env import computer as pc
@@ -1634,9 +1638,9 @@ def setup_logging():
 
 
 def claim_single_instance():
-    """Return a listening socket if we're the only Junior; otherwise open the running one and return None.
-    A Junior that is restarting itself waits for the old one to finish exiting."""
-    deadline = time.time() + (20 if "--restarted" in sys.argv else 0)
+    """Return a listening socket if we're the only Junior; otherwise open the running one and return None. One that
+    is just closing (a restart) doesn't count: wait for it to be gone."""
+    deadline = time.time() + 20
     while True:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
@@ -1646,16 +1650,17 @@ def claim_single_instance():
             return s
         except OSError:
             s.close()
-            if time.time() < deadline:
-                time.sleep(0.5)
-                continue
-            break
-    try:
-        with socket.create_connection(("127.0.0.1", PORT), timeout=2) as c:
-            c.sendall(b"show")
-    except OSError:
-        pass
-    return None
+        try:
+            with socket.create_connection(("127.0.0.1", PORT), timeout=2) as c:
+                c.sendall(b"show")
+                c.shutdown(socket.SHUT_WR)
+                if c.recv(16) == b"ok":
+                    return None
+        except OSError:
+            pass
+        if time.time() > deadline:
+            return None
+        time.sleep(0.5)
 
 
 def _feed_wav(hud: Hud, path: str):
@@ -1723,7 +1728,9 @@ def serve_instance_requests(server: socket.socket, hud: Hud):
                         rows.append({**t, "actions": db.actions(t["id"]), "steps": db.steps(t["id"])})
                     conn.sendall(json.dumps(rows, default=str).encode())
                 elif cmd == b"show":
-                    hud.show_panel(focus=True)
+                    if not hud.quitting:
+                        hud.show_panel(focus=True)
+                        conn.sendall(b"ok")
                 elif cmd == b"hide":
                     hud.hide_panel()
                 elif cmd == b"listen":

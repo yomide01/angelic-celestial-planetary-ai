@@ -4,7 +4,7 @@
 - Groq's "Limit 8000, Requested 9512" teaches Junior the real token count, so the next prompt is cut to fit and
   a prompt that can't fit isn't sent at all (no wasted request);
 - remaining-requests headers make a used-up model rest BEFORE it fails;
-- a slow model gets company only after 15 s, only once, and never a 'scarce' (OpenRouter) model;
+- a slow model gets company only after 12 s, only once, and never a 'scarce' (OpenRouter) model;
 - equally good models share the work by how much allowance each has left.
 Run:  .venv\\Scripts\\python tests\\test_brains_quota.py"""
 from __future__ import annotations
@@ -139,7 +139,7 @@ check("Groq durations parse", abs(B._duration("18h14m24s") - 65664) < 1 and abs(
 
 print("asking a second model when one is slow")
 r = BrainRouter([], FakeWatcher())
-check("only after 15 s, and only once", r.hedge_after >= 15 and r.max_hedges == 1)
+check("only after 12 s, and only once", r.hedge_after >= 12 and r.max_hedges == 1)
 
 
 class Slow(FakeClient):

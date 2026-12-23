@@ -19,6 +19,8 @@ import os
 import re
 from dataclasses import dataclass, field
 
+from ..util import truncate
+
 log = logging.getLogger("junior.orchestrator")
 
 CONTINUE = re.compile(r"^\W*(?:(?:please|junior|ok(?:ay)?|yes|yeah)\W+)*(?:"
@@ -129,6 +131,10 @@ Plan:
 Actions taken (tool -> status -> result):
 {actions}
 
+What the apps it worked in really show NOW (read from the screen by the system, not by the agent - this outweighs
+any claim; a claimed result that isn't visible here was not achieved, unless that app was meant to be closed):
+{state}
+
 Its final reply to the user:
 {answer}
 
@@ -138,6 +144,8 @@ Reply with ONLY a JSON object:
   reply answers the question from tool results.
 - If not ok, "problems" says concretely what is missing or wrong, so it can be fixed (one or two sentences).
 - If the reply claims something the actions don't show, that is a problem.
+- If the request says HOW to do it (right-click, by hand, in a certain app) and it was done another way, that is a
+  problem unless the reply openly says so.
 - If there's no plan, return "steps": []."""
 
 
@@ -185,41 +193,218 @@ def plan_text(steps: list[dict]) -> str:
 
 def executor_brief(steps: list[dict]) -> str:
     return ("[Your plan for this request (the user can see it). Work through it in order; the running step is marked "
-            "[>]. When a step is finished, call `step` with its number, \"done\" and a short note of the evidence (or "
-            "\"failed\" and why) IN THE SAME reply as the next step's first action: several tool calls at once are "
-            "fine and faster. Don't skip the checks.]\n" + plan_text(steps))
+            "[>]. When a step is finished, call `step` (number, \"done\", a short note of the evidence, or \"failed\" and "
+            "why) TOGETHER with the next step's first action, in the same reply. Never spend a reply on `step` alone: the "
+            "action matters, the marking is only for the display. Don't skip the checks.]\n" + plan_text(steps))
+
+
+def final_state(actions: list[dict], limit: int = 900) -> str:
+    """What the windows this task worked in show at the end: proof of the result, whatever a model claims."""
+    from ..env import computer as pc
+    from ..env import desktop
+    names: list[str] = []
+    for a in actions:
+        if a["tool"] not in ("computer", "ui_act", "ui_tree", "open_app", "windows"):
+            continue
+        try:
+            args = json.loads(a.get("args") or "{}")
+        except ValueError:
+            continue
+        n = str(args.get("window") or (args.get("name") if a["tool"] == "open_app" else "") or "").strip()
+        if n and n.lower() not in [x.lower() for x in names]:
+            names.append(n)
+    page = _browser_now() if any(a["tool"] == "browser" for a in actions) else ""
+    if not names:
+        return page
+    out, seen = [page] if page else [], set()
+    try:
+        out.append("Open windows, front first: " + "; ".join(w.brief() for w in desktop.windows()[:10]))
+    except Exception:
+        pass
+    for n in names[-5:]:
+        try:
+            w = desktop.find_window(n)
+            if w.hwnd in seen:
+                continue
+            seen.add(w.hwnd)
+            text = desktop.text_of(w, limit * 3) if w.process.lower() not in desktop.TRADING_EXES else ""
+            keep = [x for x in dict.fromkeys(re.split(r"[\r\n]+", text)) if x.strip()]
+            shows = [x for x in keep if re.search(r"display|:|\d{2,}", x)]            # results and contents first
+            doc = desktop.document_state(w.hwnd) if w.process.lower() not in desktop.TRADING_EXES else ""
+            first = pc._state.get("first", {}).get(w.hwnd, "")
+            if first and first != doc:
+                out.append(f"[{w.title[:60]}] BEFORE the work: {first}\n  Anything that was there before and is gone or "
+                           "changed now WITHOUT the request asking for it is damage: then ok = false.")
+            out.append(f"[{w.title[:60]}] shows: " + (doc + "\n" if doc else "") +
+                       truncate(" | ".join(dict.fromkeys(shows + keep)), limit))
+        except Exception as e:
+            out.append(f"[{n[:40]}]: {str(e)[:80]}")
+    return "\n".join(out)
+
+
+def _browser_now() -> str:
+    """Where Junior's browser really is at the end: the address settles claims like "it took me to ..."."""
+    try:
+        from ..browser_pane import current_browser
+        b = current_browser()
+        if b is None:
+            return ""
+        i = b.js("({u: location.href, t: document.title, x: document.body ? document.body.innerText.slice(0, 700) : ''})") or {}
+        return (f"Junior's browser is at: {i.get('u')}\n  title: {i.get('t')}\n  page text: "
+                + truncate(re.sub(r"\s+", " ", i.get("x") or ""), 600))
+    except Exception as e:
+        log.debug("browser state: %s", e)
+        return ""
+
+
+def _last_look(actions: list[dict]) -> bytes | None:
+    """A plain picture of the window the task worked in - also when something else is in front of it by now."""
+    if not any(a["tool"] in ("computer", "ui_act") and a["status"] == "ok" and a.get("tier") != "read" for a in actions):
+        return None
+    try:
+        import io
+
+        from ..env import computer as pc
+        from ..env import ocr
+        target = pc._state.get("target")
+        img = pc.picture_of(target[0]) if target else None
+        if img is None:
+            if target and not pc.in_target():
+                return None                  # a picture of some other window would only mislead
+            img = ocr.grab()[0]
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", quality=80)
+        return buf.getvalue()
+    except Exception as e:
+        log.debug("no last look: %s", e)
+        return None
+
+
+_HAND = {"right-click": (r"\bright[- ]?click", ("right_click",)),
+         "click": (r"\bclick", ("click", "double_click", "right_click")),
+         "drag": (r"\bdrag", ("drag",)), "hover": (r"\bhover", ("hover", "move"))}
+
+
+def _hand_moves(actions: list[dict]) -> set[str]:
+    """Which mouse actions really happened (browser, computer - also inside `do` -, ui_act)."""
+    out = set()
+    for a in actions:
+        if a["tool"] not in ("browser", "computer", "ui_act") or a["status"] != "ok":
+            continue
+        try:
+            args = json.loads(a.get("args") or "{}")
+        except ValueError:                       # long arguments are cut off in the record: read what's there
+            args = {}
+            out |= set(re.findall(r"action\W+(\w+)", a.get("args") or ""))
+        out.add(str(args.get("action") or ""))
+        steps = args.get("steps")
+        out |= set(re.findall(r"action\W+(\w+)", steps if isinstance(steps, str) else json.dumps(steps or "")))
+    return out
+
+
+def plain_facts(request: str, actions: list[dict], answer: str) -> tuple[str, str]:
+    """What code alone can tell, without any model's opinion: (facts for the checker, a certain problem or "")."""
+    moves = _hand_moves(actions)
+    visited = list(dict.fromkeys(u.rstrip("/.,)") for a in actions if a["tool"] == "browser"
+                                 for u in re.findall(r"(?:URL: |-> |at: )(https?://[^\s\]]+)", a.get("result") or "")))
+    problems = []
+    for name, (asked, kinds) in _HAND.items():
+        if re.search(asked, request, re.I) and not re.search(r"(don'?t|without|no) \w*[- ]?" + asked[2:], request, re.I) \
+                and not moves & set(kinds):
+            problems.append(f"The request asks to {name}, but no {name} was ever made. Do it with the mouse.")
+            break
+    if visited:
+        sites = {re.sub(r"^https?://([^/]+).*", r"\1", u).lower() for u in visited}
+        for u in re.findall(r"https?://[^\s`)*\]\"'<>]+", answer or ""):
+            u = u.rstrip("/.,;:")
+            host = re.sub(r"^https?://([^/]+).*", r"\1", u).lower()
+            if host in sites and u not in visited and re.search(
+                    r"\b(took me|navigated|landed|opened|went|now (?:at|on)|page|url|address)\b", answer, re.I):
+                problems.append(f"The reply names {u}, but the browser was never there (it was at: {', '.join(visited[-6:])}).")
+                break
+    facts = f"Mouse actions really made: {', '.join(sorted(m for m in moves if m)) or 'none'}."
+    if visited:
+        facts += f"\nBrowser addresses really visited: {', '.join(visited[-10:])}."
+    return facts, " ".join(problems)
 
 
 def verify(router, request: str, steps: list[dict], actions: list[dict], answer: str, exclude_model: str = "",
            cancel=None) -> Verdict:
+    facts, wrong = plain_facts(request, actions, answer)
+    if wrong:                            # certain, so no model needs to be asked (or can wave it through)
+        log.info("checked by code: NOT ok %s", wrong[:200])
+        return Verdict(ok=False, problems=wrong, steps=[], brain="code", checked=True)
     lines = []
     for a in actions[-25:]:
         res = (a.get("result") or "").replace("\n", " ")
         lines.append(f"- {a['tool']} {a.get('args', '')[:160]} -> {a['status']} -> {res[:300]}")
     prompt = VERIFIER.format(request=request[:1500], plan=plan_text(steps) if steps else "(no plan)",
-                             actions="\n".join(lines) or "(none)", answer=answer[:1500])
+                             actions="\n".join(lines) or "(none)", answer=answer[:1500],
+                             state=facts + "\n" + (final_state(actions) or "(no app windows were used)"))
     msgs = [{"role": "user", "content": prompt}]
-    try:
-        brain, resp = router.complete(lambda b: msgs, role="verifier", max_tokens=800, cancel=cancel,
-                                      prefer_not=frozenset({exclude_model}) if exclude_model else frozenset())
-    except Exception as e:
-        log.info("verification skipped: %s", e)
-        return Verdict()
-    data = _json_from(resp.choices[0].message.content or "")
-    if not data or "ok" not in data:
+    shot = _last_look(actions)
+    if shot:            # screen work is judged with eyes: a claim like "the title is bold" can't be read from a log
+        import base64
+        msgs = [{"role": "user", "content": [
+            {"type": "text", "text": prompt + "\n\nThe picture is the window it worked in as it is NOW. Compare every "
+                                              "visible part of the request with it (positions, drawings, values), and "
+                                              "look for damage. Where the text above states a fact (bold, a value), "
+                                              "the text is right, not your impression of the picture."},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(shot).decode()}}]}]
+    avoid = {exclude_model} if exclude_model else set()
+    for _ in range(3):              # a cut-off or garbled verdict: ask another model instead of skipping the check
+        try:
+            brain, resp = router.complete(lambda b: msgs, role="verifier", max_tokens=2000, cancel=cancel,
+                                          prefer_not=frozenset(avoid), need_vision=bool(shot))
+        except Exception as e:
+            log.info("verification %s: %s", "without eyes" if shot else "skipped", e)
+            if shot and not (cancel is not None and cancel.is_set()):
+                shot, msgs = None, [{"role": "user", "content": prompt}]
+                continue
+            return Verdict()
+        data = _json_from(resp.choices[0].message.content or "")
+        if data and "ok" in data:
+            break
         log.info("verifier %s gave no usable verdict", brain.model)
+        avoid.add(brain.model)
+    else:
         return Verdict(brain=brain.model or "")
     ok = data.get("ok") in (True, "true", "True", "yes")
     st = [s for s in (data.get("steps") or []) if isinstance(s, dict) and "idx" in s]
+    bad = [s.get("idx") for s in st if str(s.get("status")) == "failed"]
+    if ok and bad:                      # "all fine, but steps 3 and 4 failed" is not fine
+        ok = False
+        said = {x.get("idx"): x["text"] for x in steps}
+        data["problems"] = str(data.get("problems") or "").strip() or (
+            "Not really done: " + "; ".join(f"step {i} ({str(said.get(i, ''))[:110]})" for i in bad) + ".")
     log.info("verified by %s: %s %s", brain.model, "ok" if ok else "NOT ok", (data.get("problems") or "")[:200])
     return Verdict(ok=ok, problems=str(data.get("problems") or "")[:600], steps=st, brain=brain.model or "",
                    checked=True)
 
 
+BOOKKEEPING = ("step", "plan", "ask_user", "use_tools")
+_CLAIM = re.compile(r"\b(?:i(?:'ve|\u2019ve| have)?|has been|have been|is now|are now)\s+(?:now |just |successfully |already |"
+                    r"also )*(?:done|opened|closed|created|made|saved|sent|set|added|removed|deleted|moved|renamed|typed|"
+                    r"clicked|written|wrote|installed|changed|turned|switched|started|played|drawn|drew|completed|finished|"
+                    r"replaced|formatted|copied|downloaded|updated|searched|checked|verified|placed|put|ran|run|built)\b|"
+                    r"^\W*(?:all )?(?:done|completed|finished)\b|\bsuccessfully\b", re.I)
+_ASKED_BACK = re.compile(r"\b(did|have|had|were|was) (you|it|that|we)\b|\bwhat (did|have) you\b|\b(earlier|yesterday|last time|"
+                         r"before)\b", re.I)
+
+
+def made_up(request: str, steps: list[dict], actions: list[dict], answer: str) -> bool:
+    """The reply reports work, but no tool did any: some models write the report instead of doing the job."""
+    if any(a["tool"] not in BOOKKEEPING and a["status"] == "ok" for a in actions):
+        return False
+    if steps:                          # a plan with nothing done: whatever the reply says, the job isn't done
+        return any(s.get("status") in ("pending", "running", "done") for s in steps)
+    return bool(_CLAIM.search(answer or "")) and not _ASKED_BACK.search(request or "")
+
+
 def should_verify(steps: list[dict], actions: list[dict]) -> bool:
     """Verify planned tasks, and unplanned ones that changed things in several steps."""
     if steps:
-        return any(a.get("tool") not in ("step", "plan", "ask_user", "use_tools") for a in actions)
+        return any(a.get("tool") not in BOOKKEEPING for a in actions)
     changes = [a for a in actions if a.get("tier") not in ("read", "") and a.get("status") == "ok"]
     return len(changes) >= 3
 
