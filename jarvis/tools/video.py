@@ -201,8 +201,10 @@ def _clip(source: str, start: float, end: float, output: str) -> str:
     if end <= start:
         return "Error: give start and end (like 1:20 and 1:45)."
     if vs.is_link(source):
-        path, off, title, info = _get(source, max(0, start - 1), end + 1, 720)
-        total = float(info.get("duration") or 0)
+        total = float(vs.about_link(source).get("duration") or 0)       # known before anything is fetched
+        if total and start >= total:
+            return f"Error: the video is only {vs.clock(total)} long."
+        path, off, title, info = _get(source, max(0, start - 1), min(end + 1, total) if total else end + 1, 720)
     else:
         path, off, title, _ = _get(source)
         total = vs.probe(path)["seconds"]
