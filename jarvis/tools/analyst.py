@@ -61,14 +61,21 @@ def when(t: int, daily: bool = False) -> str:
 
 
 def gather(mt5, sym: str, names: tuple[str, str, str]) -> dict:
-    info, tick = mt5.symbol_info(sym), mt5.symbol_info_tick(sym)
-    price = float(tick.bid or 0)
+    def wait_for(get, good):                     # a market MT5 has only just been asked for arrives in a few seconds
+        end = time.time() + 12
+        while not good(got := get()) and time.time() < end:
+            time.sleep(0.4)
+        return got
+    info = mt5.symbol_info(sym)
+    tick = wait_for(lambda: mt5.symbol_info_tick(sym), lambda k: k is not None and k.bid)
+    price = float(tick.bid or 0) if tick is not None else 0.0
     if not price:
         raise RuntimeError(f"no live price for {sym} right now (is the market closed?)")
     f = {"symbol": sym, "digits": info.digits, "price": price, "spread": max(float(tick.ask - tick.bid), 0.0),
          "names": names, "tf": {}, "tick_age": 0}
     for n in dict.fromkeys(names):
-        r = mt5.copy_rates_from_pos(sym, getattr(mt5, "TIMEFRAME_" + n), 0, 400)
+        r = wait_for(lambda n=n: mt5.copy_rates_from_pos(sym, getattr(mt5, "TIMEFRAME_" + n), 0, 400),
+                     lambda x: x is not None and len(x) >= 40)
         if r is None or len(r) < 40:
             raise RuntimeError(f"not enough {n} price history for {sym} yet")
         r = r.copy()
