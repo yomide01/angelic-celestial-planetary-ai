@@ -204,7 +204,8 @@ def _save(rows: list[dict]) -> None:
 def remember(f: dict, view: dict, by: str) -> None:
     rows = _load()
     rows.append({"at": int(time.time()), "t": f["server_time"], "symbol": f["symbol"], "tf": f["names"][2], "price": f["price"],
-                 "digits": f["digits"], "atr": f["tf"][f["names"][2]]["atr"], "by": by, "kind": (f.get("fit") or {}).get("kind"),
+                 "digits": f["digits"], "atr": f["tf"][f["names"][2]]["atr"], "by": by, "spread": f["spread"],
+                 "plans": [{k: q[k] for k in ("side", "entry", "stop", "target")} for q in view.get("plans") or []], "kind": (f.get("fit") or {}).get("kind"),
                  **{k: view.get(k) for k in ("decision", "bias", "approach", "order", "entry", "stop", "targets", "confidence", "strategies")}})
     _save(rows)
 
@@ -227,6 +228,8 @@ def outcome(row: dict, h, l, c, seconds: float) -> dict:
         return {"state": "flat", "say": f"price then moved {p(max(up, down))} {'up' if up > down else 'down'}: "
                                         f"{'its bias agreed' if row.get('bias') == ('up' if up > down else 'down') else 'it had not leaned that way'}"}
     side = 1 if row["decision"] == "buy" else -1
+    if side < 0:                                 # candles show the bid; a sell is closed at the ask
+        h, l, c = (x + float(row.get("spread") or 0) for x in (h, l, c))
     e, s, goals = row["entry"], row["stop"], row["targets"]
     risk, inside, best = abs(e - s), row.get("order") == "market", 0
     for i in range(len(c)):
@@ -254,7 +257,8 @@ def score(mt5, symbol: str = "") -> str:
     """Every analysis Junior made against what price did afterwards."""
     rows, out = _load(), []
     for row in rows:
-        if row.get("result", {}).get("state") in (None, "open"):
+        was = row.get("result") or {}
+        if was.get("state") in (None, "open") or any(q["state"] == "open" for q in was.get("plans") or []):
             r = mt5.copy_rates_range(row["symbol"], mt5.TIMEFRAME_M1, row["t"], int(time.time()) + 86400)
             if r is None or not len(r):
                 r = mt5.copy_rates_range(row["symbol"], mt5.TIMEFRAME_M15, row["t"], int(time.time()) + 86400)
@@ -262,6 +266,11 @@ def score(mt5, symbol: str = "") -> str:
                 r = r[r["time"] > row["t"]]
                 row["result"] = outcome(row, *(r[k].astype(float) for k in ("high", "low", "close")),
                                         seconds=float(r["time"][-1] - row["t"]) if len(r) else 0.0)
+                row["result"]["plans"] = [                                  # what waiting for its own plans would have given
+                    {"side": q["side"], **outcome({**row, "decision": q["side"], "order": "stop", "entry": q["entry"], "stop": q["stop"],
+                                                   "targets": [q["target"]]},
+                                                  *(r[k].astype(float) for k in ("high", "low", "close")), seconds=0.0)}
+                    for q in row.get("plans") or []]
     _save(rows)
     rows = [r for r in rows if not symbol or r["symbol"] == symbol]
     if not rows:
@@ -272,7 +281,9 @@ def score(mt5, symbol: str = "") -> str:
                                                        f"targets {', '.join(f'{t:.{d}f}' for t in r['targets'])}")
         out.append(f"- {time.strftime('%d %b %H:%M', time.localtime(r['at']))} {r['symbol']} {r['tf']} "
                    f"({r.get('approach') or 'no approach noted'}): {what} -> {r.get('result', {}).get('say', 'not checked')}")
+        out += [f"    its plan to {q['side']}, taken when price reached the entry: {q['say']}" for q in r.get("result", {}).get("plans") or []]
     done = [r["result"] for r in rows if r.get("result", {}).get("state") in ("won", "lost")]
+    ideas = [q for r in rows for q in r.get("result", {}).get("plans") or [] if q["state"] in ("won", "lost")]
     head = f"{len(rows)} analyses kept" + (f" of {symbol}" if symbol else "") + "; "
     if done:
         won = sum(x["state"] == "won" for x in done)
@@ -280,6 +291,9 @@ def score(mt5, symbol: str = "") -> str:
                  + (" Too few to mean anything yet." if len(done) < 30 else ""))
     else:
         head += "none of the trade ideas has finished yet."
+    if ideas:
+        head += f" Plans it was waiting for that triggered and finished: {sum(q['state'] == 'won' for q in ideas)} right, " \
+                f"{sum(q['state'] == 'lost' for q in ideas)} wrong."
     return head + "\n" + "\n".join(out)
 
 
