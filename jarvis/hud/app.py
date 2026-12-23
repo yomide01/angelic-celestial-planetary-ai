@@ -62,7 +62,7 @@ TOOL_LABELS = {
     "market": "Checking the market", "trade_execute": "Preparing an order", "sing": "Singing",
     "play_music": "Finding the music", "plan": "Planning", "step": "Next step", "use_tools": "Getting the right tools",
     "ask_user": "Asking you", "code_project": "Setting up the project", "code_run": "Running the code",
-    "code_agent": "Coding", "subagents": "Putting my team on it", "windows_skills": "Working in Windows", "video": "Working on the video", "code_check": "Testing the code", "code_proposal": "Planning the build",
+    "code_agent": "Coding", "subagents": "Putting my team on it", "windows_skills": "Working in Windows", "video": "Working on the video", "blender": "Working in 3D", "code_check": "Testing the code", "code_proposal": "Planning the build",
     "ide": "Working in VS Code", "install": "Installing", "listening": "Adjusting my ears",
     "learn_my_voice": "Learning your voice", "voice_status": "Checking my ears",
 }
