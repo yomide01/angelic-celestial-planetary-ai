@@ -1539,8 +1539,9 @@ class Hud:
 
     def past_messages(self, limit: int = 40) -> list[dict]:
         """The end of the last conversation, for "Show earlier messages"."""
+        from ..agent import HISTORY_NOTE           # (what Junior noted for itself under a reply isn't part of it)
         rows = [m for m in self.memory.recent_messages(limit) if str(m.get("content") or "").strip()]
-        return [{"role": "you" if m["role"] == "user" else "junior", "text": str(m["content"])[:6000]} for m in rows]
+        return [{"role": "you" if m["role"] == "user" else "junior", "text": HISTORY_NOTE.sub("", str(m["content"]))[:6000]} for m in rows]
 
     # ── permissions (buttons in the panel, or say yes/no) ──
     def request_permission(self, question: str) -> bool:

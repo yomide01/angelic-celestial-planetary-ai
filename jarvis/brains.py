@@ -76,6 +76,7 @@ class Brain:
     daily_left: int | None = None
     used: int = 0            # answers given since Junior started
     avg_seconds: float = 0.0  # how long this model usually takes (smoothed), so "slow" is judged per model
+    timed_at: float = 0.0     # when that was last seen (services recover: an old "slow" is forgotten)
     local: bool = False      # the offline brain on this laptop (local_brain.py): short prompt, few tools
     limits: dict = field(default_factory=dict)  # the provider's published limits (config): rpm, rpd, tpm, tpd
 
@@ -760,6 +761,8 @@ class BrainRouter:
         than the day. Everyday steps save the strongest models sooner than the hard parts (planning, code, checking, seeing)."""
         from .core import models
         skill, a = models.score(b, role), b.allowance(now)
+        if skill > 0 and b.avg_seconds > 5 and now - b.timed_at < 1800:      # seconds count too: every step of a job waits for it
+            skill = max(0.1, skill - min(2.0, 0.15 * (b.avg_seconds - 5)) * (1.0 if role in ("executor", "fast", "vision") else 0.5))
         if skill <= 0 or a is None:
             return skill
         left, limit, ahead = a
@@ -857,6 +860,7 @@ class BrainRouter:
             raise
         took = time.time() - t0
         brain.avg_seconds = 0.7 * brain.avg_seconds + 0.3 * took if brain.avg_seconds else took
+        brain.timed_at = time.time()
         usage = getattr(resp, "usage", None)
         real = getattr(usage, "prompt_tokens", None) if usage is not None else None
         if isinstance(real, int) and real > 0:
@@ -906,12 +910,14 @@ class BrainRouter:
         problems: list[str] = []
         waited = 0.0
         pending: dict[cf.Future, Brain] = {}
+        began: dict[str, float] = {}
         hedge_at = float("inf")
         hedges, fails, rushed = 0, 0, False
         spent_seen = False                     # a model that ran out earlier today still says so: its sisters go last
         failed_groups: dict[str, int] = {}     # provider slot -> overloads seen during this request
 
         def ask(b: Brain) -> cf.Future:
+            began[b.name] = time.time()
             return _POOL.submit(self._call, b, build_messages(b), tools(b) if callable(tools) else tools, max_tokens)
 
         def congested() -> set[str]:
@@ -1016,6 +1022,8 @@ class BrainRouter:
                     continue
                 for loser in pending.values():  # still thinking after a faster brain answered: only that
                     self._rest(loser, self.slow_rest, "slow right now")   # model rests, briefly
+                    took = time.time() - began.get(loser.name, time.time())        # ...and isn't the first choice next time
+                    loser.avg_seconds, loser.timed_at = max(loser.avg_seconds, took), time.time()
                     log.info("%s answered first; %s rests %ds", brain.name, loser.name, self.slow_rest)
                 # planner / verifier / vision calls don't take the task over: the working model keeps it
                 self._after_success(brain, resp, problems, track=role in (None, "executor", "coder"))
