@@ -190,20 +190,6 @@ def _reg(key, name):
         return ""
 
 
-def processes(filter_text: str = "", top: int = 25) -> str:
-    procs = []
-    for p in psutil.process_iter(["pid", "name", "memory_info"]):
-        try:
-            mem = p.info["memory_info"].rss if p.info["memory_info"] else 0
-            procs.append((mem, p.info["pid"], p.info["name"] or "?"))
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            continue
-    if filter_text:
-        procs = [x for x in procs if filter_text.lower() in x[2].lower()]
-    procs.sort(reverse=True)
-    return "\n".join(f"{name} (pid {pid}): {mem / 2**20:.0f} MB" for mem, pid, name in procs[:top])
-
-
 def startup_items() -> str:
     rows = []
     for hive, label in ((winreg.HKEY_CURRENT_USER, "HKCU"), (winreg.HKEY_LOCAL_MACHINE, "HKLM")):

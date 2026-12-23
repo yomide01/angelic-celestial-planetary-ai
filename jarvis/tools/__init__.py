@@ -62,45 +62,67 @@ def register(t: Tool):
     TOOLS[t.name] = t
 
 
-# Extra tool sets, offered only when a request needs them: every request then costs far fewer tokens,
-# which is what keeps the free brains from hitting their per-minute limits.
+# Extra tool sets, offered only when a request needs them: every request then costs far fewer tokens (faster
+# answers, and small models with tight per-minute limits can take part). A pattern that misses is not a dead end:
+# the brain can still ask for the set with `use_tools`.
 GROUPS = {
-    "desktop": ("operate any app's windows and controls by name: buttons, text boxes, toggles, menus, dialogs, "
-                "Settings (read the controls, act, verify)",
-                r"\b(window|app\b|apps\b|dialog|button|click|tick|untick|toggle|switch (it )?(on|off)|turn (it )?(on|off)|"
-                r"checkbox|menu|field|text ?box|form|type (in|into)|fill|settings|notepad|word\b|excel|powerpoint|"
-                r"outlook|explorer|file explorer|control panel|calculator|paint|minimi[sz]e|maximi[sz]e|snap|"
-                r"monitor|screen|save (it|the|as)|dropdown|tab\b|install(er)?|wizard|setup|preferences|options)"),
-    "control": ("mouse & keyboard control of any app, Windows/app updates",
-                r"\b(click|mouse|keyboard|type into|scroll|press|drag|update|upgrade)\b"),
-    "computer": ("use the screen like a person: see it, your own pointer, click, drag, hover, type, in ANY app "
-                 "(desktop apps, the MT5 terminal by hand, canvases, games)",
-                 r"\b(screen|click|double.?click|right.?click|drag|hover|scroll|mouse|cursor|pointer|type (in|into|it)|"
-                 r"take over|use my (computer|laptop|pc)|control (my|the) (computer|laptop|pc)|desktop|window|"
-                 r"app\b|apps\b|application|open (the |my )?\w+ and|notepad|paint|excel|word\b|powerpoint|"
-                 r"explorer|settings|mt5|metatrader|terminal|chart|draw|trend ?line|timeframe|navigate|look at|"
-                 r"what('?s| is) on)"),
+    "browser": ("your own web browser: open sites, click, fill forms, sign-ins, downloads",
+                r"\b(browser|browse|website|web ?site|web ?page|webpage|https?|www|url|link|online|youtube|google|"
+                r"facebook|instagram|twitter|tiktok|linkedin|whatsapp web|amazon|jumia|netflix|chrome|edge|firefox|"
+                r"log ?in|sign ?in|sign ?up|captcha|book|order|shop|download|upload|post|page|tab|tabs|form|"
+                r"[\w-]+\.(com|org|net|ng|io|co|edu|gov|app|dev))\b"),
+    "desktop": ("operate any app's windows and controls by name: buttons, text boxes, menus, dialogs (exact, verified)",
+                r"\b(windows?|apps?|dialog|button|click|tick|untick|toggle|switch (it )?(on|off)|turn (it )?(on|off)|"
+                r"checkbox|menu|field|text ?box|type|fill|settings|notepad|word|excel|powerpoint|"
+                r"outlook|explorer|control panel|calculator|paint|minimi[sz]e|maximi[sz]e|snap|"
+                r"monitor|save (it|the|as)|dropdown|install(er)?|wizard|preferences|options|"
+                r"take over|use my (computer|laptop|pc))\b"),
+    "computer": ("use the screen like a person: see it, point, click, drag, type in ANY app (canvases, games, the "
+                 "MT5 terminal by hand)",
+                 r"\b(on (my|the) screen|click|double.?click|right.?click|drag|hover|scroll|mouse|cursor|pointer|"
+                 r"take over|use my (computer|laptop|pc)|control (my|the) (computer|laptop|pc)|"
+                 r"open (the |my )?\w+ and|paint|mt5|metatrader|draw|trend ?line|timeframe|play (the|a) game)\b"),
+    "files": ("move, rename, copy, zip and delete files and folders; find duplicates and big files",
+              r"\b(move|rename|delete|remove|copy|duplicat\w*|organi[sz]e|clean|sort|files?|folders?|recycle|"
+              r"zip|unzip|extract|compress|archive|backup|back up|space|downloads|desktop|documents|pictures)\b"),
+    "documents": ("create Word, Excel, PowerPoint and PDF files",
+                  r"\b(word|docx?|document|report|letter|cv|resume|essay|proposal|invoice|excel|xlsx?|spreadsheet|"
+                  r"csv|table|power ?point|pptx?|slides?|presentation|deck|pdf)\b"),
+    "pc": ("volume, brightness, media keys, Windows settings pages, clipboard, wallpaper, screenshots to a file; "
+           "sleep / lock / restart / shut down; Windows and app updates",
+           r"\b(volume|louder|quieter|mute|unmute|sound|bright\w*|dim|dimmer|settings|blue ?tooth|wi-?fi|airplane|"
+           r"night light|pause|resume|next (song|track)|previous (song|track)|sleep|hibernate|lock|sign out|log ?off|"
+           r"restart|reboot|shut ?down|power off|turn off|updates?|upgrades?|clipboard|copied|wallpaper|screenshot|"
+           r"cancel (the )?(shutdown|restart))\b"),
+    "media": ("sing with your own voice, play real songs and music",
+              r"\b(sing|song|songs|music|play|playlist|lyrics?|artist|album|track|beats?)\b"),
+    "camera": ("your eyes: the laptop camera - see people, objects, read what's held up, learn faces",
+               r"\b(camera|webcam|see me|look at me|holding|wearing|face|faces|who am i|who is (this|that|here)|"
+               r"what (do|can) you see|recogni[sz]e|your eyes|selfie|in front of (you|the laptop))\b"),
     "coding": ("coding workspace: projects, VS Code, terminals, installing tools and packages",
-               r"\b(code|coding|script|program|python|javascript|typescript|node|vs ?code|project|app\b|website|"
-               r"debug|compile|install|pip|npm|winget|git|repo|terminal|dependenc|library|package)"),
-    "trading": ("MetaTrader 5 and TradingView: prices, chart analysis, indicators, positions, orders",
-                r"\b(trade|trading|trader|mt5|metatrader|forex|fx|chart|tradingview|gold|xau|eur|usd|gbp|jpy|btc|"
-                r"crypto|stock|index|nas|us30|buy|sell|position|candle|indicator|signal|pip|lot|scalp|swing|"
-                r"timeframe|time frame|\d+ ?min|minute|hour|daily|m\d+\b|h[14]\b|setup|analy[sz]|headway|draw|"
-                r"support|resistance|entry|stop.?loss|take.?profit|market|broker)"),
+               r"\b(cod(e|es|ing)|scripts?|programs?|programming|python|javascript|typescript|node(js)?|react|html|css|"
+               r"vs ?code|projects?|websites?|debug|compile|install|pip|npm|winget|git|github|repo(sitory)?|"
+               r"dependenc\w+|librar(y|ies)|packages?|bugs?|(build|create|make|develop) (me )?(an? |the |my )?"
+               r"([\w-]+ ){0,4}(app|apps|application|game|bot|tool|api|dashboard|extension))\b"),
+    "trading": ("MetaTrader 5 and TradingView: prices, chart analysis, indicators, positions",
+                r"\b(trad(e|es|er|ing)|mt[45]|metatrader|forex|fx|charts?|tradingview|gold|xau\w*|eur\w*|usd\w*|"
+                r"gbp\w*|usdjpy|btc\w*|bitcoin|crypto\w*|nasdaq|nas100|us30|candles?|indicators?|scalp\w*|"
+                r"time ?frames?|m(1|5|15|30)|h[14]|headway|resistance|stop.?loss|take.?profit|broker|"
+                r"(trade|trading|market|chart|buy|sell) (setup|signal|analysis|position)s?|analy[sz]e (the )?market|"
+                r"(gold|forex|stock|crypto) market|lot size|open positions?)\b"),
     "google": ("Google Workspace: Gmail, Calendar, Drive, Docs, Sheets",
-               r"\b(gmail|e-?mail|inbox|mail|calendar|meeting|event|schedule|drive|google|docs?\b|sheets?|"
-               r"spreadsheet|slides|workspace)"),
-    "productivity": ("reminders, alarms, timers, scheduled tasks (cron jobs), battery alerts, running programs "
-                     "(processes), Command Prompt",
-                     r"\b(schedul|cron|every (morning|evening|night|day|week|hour|monday|tuesday|wednesday|thursday|"
-                     r"friday|saturday|sunday|\d+)|each (morning|day|week)|recurring|"
-                     r"remind|reminder|alarm|timer|wake me|countdown|snooze|in \d+ ?(s|sec|secs|seconds|m|min|mins|"
-                     r"minutes?|h|hrs?|hours?)\b|battery|charg|plugged|process|task manager|running|cpu|ram\b|"
-                     r"memory usage|slow|freez|hang|not responding|end task|kill|cmd\b|command prompt|batch file|"
-                     r"\.bat\b|every (day|morning|evening|hour|week|\d+ ?min)|o'?clock|\d ?(am|pm)\b)"),
-    "self": ("about yourself: status, new skills, improvement notes, forgetting memories, voice/face learning",
-             r"\b(yourself|your (skill|status|brain|memory|voice)|improve|skill|forget|learn my)"),
+               r"\b(gmail|e-?mails?|inbox|mail|calendar|meetings?|appointments?|events?|google (drive|docs?|sheets?)|"
+               r"my drive|workspace)\b"),
+    "productivity": ("reminders, alarms, timers, scheduled tasks (cron jobs), battery alerts, running programs",
+                     r"\b(schedul\w*|cron|every (morning|evening|night|day|week|hour|weekday|monday|tuesday|wednesday|"
+                     r"thursday|friday|saturday|sunday|\d+)|each (morning|day|week)|recurring|remind\w*|alarms?|"
+                     r"timers?|wake me|countdown|snooze|in \d+ ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)|"
+                     r"battery|charg\w+|plugged|process(es)?|task manager|running|cpu|ram|memory usage|slow|"
+                     r"freez\w*|hang(s|ing)?|not responding|end task|kill|o'?clock|\d ?(am|pm))\b"),
+    "self": ("about yourself: status, lessons / rules you follow, new skills, forgetting memories, your ears and "
+             "voice learning",
+             r"\b(yourself|your (skills?|status|brains?|memory|voice|ears|lessons?|rules?)|skills?|forget|"
+             r"learn my|listen(ing)?|always|never|from now on|next time|remember (this|that) rule|teach)\b"),
 }
 
 
@@ -115,15 +137,33 @@ def ask_if(ctx: ToolContext, safety_key: str, question: str) -> str | None:
     return question if ctx.cfg.get("safety", {}).get(safety_key, True) else None
 
 
-def schemas(groups: set[str] | None = None) -> list[dict]:
-    """Core tools plus the given groups (None = everything)."""
-    return [{"type": "function", "function": {"name": t.name, "description": t.description,
-                                              "parameters": t.parameters}}
-            for t in TOOLS.values() if groups is None or t.group == "core" or t.group in groups]
+def _short(text: str, limit: int) -> str:
+    """The first sentences of a description, up to `limit` characters."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    end = max(cut.rfind(". "), cut.rfind("; "), cut.rfind("), "))
+    return cut[:end + 1] if end > limit * 0.5 else cut.rsplit(" ", 1)[0] + "..."
 
 
-@tool("use_tools", "Unlock an extra tool set for this request when you need it. Sets: "
-      + "; ".join(f"{g} = {d}" for g, (d, _) in GROUPS.items()),
+def schemas(groups: set[str] | None = None, compact: bool = False, skip: set[str] | frozenset = frozenset()) -> list[dict]:
+    """Core tools plus the given groups (None = everything). compact = shorter descriptions, for models that only
+    allow small requests; the names, arguments and choices stay complete."""
+    out = []
+    for t in TOOLS.values():
+        if t.name in skip or not (groups is None or t.group == "core" or t.group in groups):
+            continue
+        desc, params = t.description, t.parameters
+        if compact:
+            desc = _short(desc, 230)
+            params = {**params, "properties": {k: {kk: vv for kk, vv in v.items() if kk != "description"}
+                                               for k, v in (params.get("properties") or {}).items()}}
+        out.append({"type": "function", "function": {"name": t.name, "description": desc, "parameters": params}})
+    return out
+
+
+@tool("use_tools", "Unlock another tool set when the tools you have can't do the job. "
+      + "; ".join(f"{g}: {d}" for g, (d, _) in GROUPS.items()),
       {"set": {"type": "string", "enum": list(GROUPS)}}, ["set"])
 def use_tools(ctx, set: str):
     names = [t.name for t in TOOLS.values() if t.group == set]
@@ -135,16 +175,15 @@ def use_tools(ctx, set: str):
 
 
 # How long a tool may run before the agent gives up on it (seconds). Long-running tools get more.
-TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "delegate": 180, "web_agent": 180, "browser": 150,
-            "find_files": 150, "market": 120, "analyse_market": 180, "google": 90, "calendar": 90,
-            "look_at_screen": 90, "screen_marks": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120,
-            "ask_user": 660, "code_agent": 1500, "computer": 90}
+TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "browser": 150, "find_files": 150, "market": 120,
+            "google": 330, "look_at_screen": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120,
+            "ask_user": 660, "code_agent": 1800, "code_check": 600, "computer": 90}
 
 
 def _timeout(name: str, args: dict) -> float:
-    if name in ("code_run", "terminal_run"):
+    if name == "code_run":
         return float(args.get("timeout") or 180) + 15
-    if name in ("run_powershell", "run_cmd"):
+    if name == "run_powershell":
         return float(args.get("timeout_seconds") or 60) + 10
     if name == "browser":     # room for handing a CAPTCHA to the user (browser.captcha_wait, 5 min) on top
         return float(TIMEOUTS["browser"]) + 330
@@ -162,6 +201,9 @@ def _record(ctx: ToolContext, name: str, args: dict, tier: str, status: str, out
         except Exception:
             log_.exception("couldn't record the action")
 
+
+# Tools that only look and don't share a window, page or device: several of them can run at the same time.
+PARALLEL = {"list_folder", "read_file", "find_files", "laptop_info", "web_search", "read_webpage", "recall"}
 
 GATES: dict[str, list[Callable]] = {}   # tool name -> checks(args, ctx) returning a "Not run: ..." reason or None
 
@@ -195,9 +237,9 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
         out = f"Refused: {decision.refuse}"
         _record(ctx, name, args, decision.tier, "refused", out)
         return out
-    for gate in GATES.get(name, ()):   # workflow rules (e.g. coding: show the plan before building)
+    for rule in GATES.get(name, ()):   # workflow rules (e.g. coding: show the plan before building)
         try:
-            why = gate(args, ctx)
+            why = rule(args, ctx)
         except Exception:
             log_.exception("gate for %s failed", name)
             why = None
@@ -232,16 +274,9 @@ def load_builtin_tools():
     # Importing the modules registers their tools.
     from . import apps, browser, files, memory_tools, orchestration, power, screen, selftools, shell, system, web  # noqa: F401,E501
     import importlib
-    import logging
-    from .. import tasks  # noqa: F401  (the long-job notebook)
-    for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "helpers", "pc_settings", "desktop",
-                "productivity", "computer", "code_agent"):  # optional: a missing package mustn't stop Junior
+    for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "pc_settings", "desktop", "productivity",
+                "computer", "code_agent", "documents"):  # optional: a missing package mustn't stop Junior
         try:
             importlib.import_module(f"{__name__}.{mod}")
         except Exception as e:
-            logging.getLogger("junior.tools").warning("tool set %s unavailable: %s", mod, e)
-    # Group the existing advanced tools so they're only sent when needed.
-    for name, group in {"mouse_keyboard": "control", "updates": "control", "self_status": "self",
-                        "create_skill": "self", "note_improvement": "self", "forget": "self"}.items():
-        if name in TOOLS:
-            TOOLS[name].group = group
+            log_.warning("tool set %s unavailable: %s", mod, e)

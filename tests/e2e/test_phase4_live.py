@@ -21,7 +21,7 @@ send("ask Run this PowerShell command: Start-Sleep -Seconds 40 . After it finish
 def command_started():   # actions are recorded when they finish; the log shows a tool the moment it starts
     with open(LOG, "rb") as f:
         f.seek(mark)
-        return b"tool: run_powershell" in f.read() or b"tool: run_cmd" in f.read()
+        return b"tool: run_powershell" in f.read()
 
 
 r.check("the long command started", bool(wait_for(command_started, 120, 0.5)))
@@ -47,7 +47,7 @@ print("   actions:", [(a["tool"], a["status"]) for a in t["actions"]])
 r.check("'stop' ends it quickly", stop_secs < 8, f"{stop_secs:.1f}s")
 r.check("the reply says what was cut off", "Cut off midway" in reply or "Finished before" in reply, reply[:200])
 r.check("the sleeping command is recorded as cut off, not done",
-        any(a["tool"] in ("run_powershell", "run_cmd") and a["status"] == "cancelled" for a in t["actions"]))
+        any(a["tool"] == "run_powershell" and a["status"] == "cancelled" for a in t["actions"]))
 r.check("the next step never ran (no file)", not out.exists())
 r.check("task recorded as stopped", t["status"] == "cancelled", t["status"])
 sys.exit(r.done())

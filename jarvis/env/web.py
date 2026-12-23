@@ -82,14 +82,6 @@ def _browser_pane():
     return get_browser()
 
 
-def available() -> bool:
-    try:
-        import playwright  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
 def _page():
     """The Playwright page for Junior's browser (connects, or reconnects after the window was restarted)."""
     b = _browser_pane()

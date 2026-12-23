@@ -6,12 +6,12 @@ import json
 import re
 
 from .. import __version__
-from ..config import DATA, SKILLS
+from ..config import SKILLS
 from . import TOOLS, tool
 
 
 @tool("self_status", "Report on yourself: your brains (models, status, deprecation warnings), tools, skills, "
-      "memory size and version.")
+      "memory size and version.", group="self")
 def self_status(ctx):
     lines = [f"AAT Junior version {__version__}", "Brains (tried in this order):"]
     for b in ctx.router.brains:
@@ -45,7 +45,7 @@ def _skill_preview(a, ctx):
        "parameters": {"type": "string", "description": 'JSON, e.g. {"city": {"type": "string"}}'},
        "code": {"type": "string"},
        "ask_first": {"type": "boolean", "description": "True if running it should need the user's OK each time"}},
-      ["name", "description", "code"], confirm=_skill_preview)
+      ["name", "description", "code"], confirm=_skill_preview, group="self")
 def create_skill(ctx, name: str, description: str, code: str, parameters: str = "{}", ask_first: bool = False):
     from ..skills import load_skill
     if not re.fullmatch(r"[a-z][a-z0-9_]{2,40}", name):
@@ -70,11 +70,3 @@ def create_skill(ctx, name: str, description: str, code: str, parameters: str = 
         path.unlink(missing_ok=True)
         return f"Error: the skill didn't load ({e}); nothing was saved."
     return f"Skill '{name}' saved to {path} and ready to use."
-
-
-@tool("note_improvement", "Write down an idea for improving yourself (a missing feature, a bug you hit, a better "
-      "way to do something) so the user can review it later.", {"idea": {"type": "string"}}, ["idea"])
-def note_improvement(ctx, idea: str):
-    with open(DATA / "improvement_ideas.md", "a", encoding="utf-8") as f:
-        f.write(f"- {datetime.date.today()}: {idea.strip()}\n")
-    return "Noted in data/improvement_ideas.md."

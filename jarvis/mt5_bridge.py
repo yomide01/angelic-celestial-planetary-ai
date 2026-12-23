@@ -60,12 +60,6 @@ def send(lines: list[str], timeout: float = 6.0) -> str:
     raise RuntimeError("MetaTrader didn't answer (is the terminal frozen or the chart closed?)")
 
 
-def rgb(name: str) -> str:
-    return {"red": "220,60,60", "green": "40,180,90", "blue": "60,140,230", "gray": "140,140,140",
-            "orange": "240,150,40", "zone_buy": "30,90,60", "zone_sell": "100,40,40",
-            "zone": "40,70,110"}.get(name, name)
-
-
 def install(data_path: str, terminal_dir: str) -> str:
     """Copy the bridge into MT5 and compile it with MetaEditor. Returns a short status."""
     dest_dir = Path(data_path) / "MQL5" / "Experts" / "AAT Junior"

@@ -1,5 +1,8 @@
 # AAT Junior: architectural audit and transformation plan
 
+> **Historical document:** this is the audit the December 2026 rebuild started from. Files and tools it names
+> (`main.py`, `tasks.py`, `mouse_keyboard`, `list_open_apps`, `screen_marks`...) have since been replaced; see README.md.
+
 **Date:** 21 Dec 2026.
 
 **Scope:** all 50 source files (about 8,800 lines) in `jarvis/`, plus `config.yaml`, `requirements.txt` and the

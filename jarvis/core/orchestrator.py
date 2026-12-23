@@ -21,10 +21,13 @@ from dataclasses import dataclass, field
 
 log = logging.getLogger("junior.orchestrator")
 
-CONTINUE = re.compile(r"^\s*(please\s+)?(continue|carry on|keep going|resume|go on|pick (it )?up where|finish "
-                      r"(it|the (task|job))|continue (the|that|your) (task|job|work))\b", re.I)
+CONTINUE = re.compile(r"^\W*(?:(?:please|junior|ok(?:ay)?|yes|yeah)\W+)*(?:"
+                      r"(?:continue|carry on|keep going|resume|go on|finish it|pick (?:it|that) up(?: where .*)?)"
+                      r"(?:\s+(?:with\s+)?(?:it|that|this|the|your|my|last|previous|unfinished|same|task|job|work|"
+                      r"from|where|you|we|i|left|stopped|off|now|please|junior))*|"
+                      r"finish (?:the|that|your) (?:task|job|work))\W*$", re.I)
 _STEPS = re.compile(r"(^|\n)\s*(\d+[.)]|[-*\u2022])\s+\S", re.M)
-_SEQ = re.compile(r"\b(then|after that|afterwards|next|finally|and also|once (that'?s|it'?s|you'?re) done|"
+_SEQ = re.compile(r"\b(then|after that|afterwards|next,|finally|once (that'?s|it'?s|you'?re) done|"
                   r"step by step|make a plan|plan (it|this) out)\b", re.I)
 _BUILD = re.compile(r"\b(build|create|make|write|develop|set up|scaffold|implement)\b.{0,60}\b(app|application|"
                     r"project|script|website|site|program|game|api|bot|tool|extension|dashboard|server)\b", re.I)
@@ -181,9 +184,10 @@ def plan_text(steps: list[dict]) -> str:
 
 
 def executor_brief(steps: list[dict]) -> str:
-    return ("[Your plan for this request (shown to the user). Work through it in order. Before each step call "
-            "`step` with its number and status \"running\"; after it, call `step` with \"done\" (and a short note of "
-            "the evidence) or \"failed\" (and why). Don't skip the checks.]\n" + plan_text(steps))
+    return ("[Your plan for this request (the user can see it). Work through it in order; the running step is marked "
+            "[>]. When a step is finished, call `step` with its number, \"done\" and a short note of the evidence (or "
+            "\"failed\" and why) IN THE SAME reply as the next step's first action: several tool calls at once are "
+            "fine and faster. Don't skip the checks.]\n" + plan_text(steps))
 
 
 def verify(router, request: str, steps: list[dict], actions: list[dict], answer: str, exclude_model: str = "",
@@ -215,7 +219,7 @@ def verify(router, request: str, steps: list[dict], actions: list[dict], answer:
 def should_verify(steps: list[dict], actions: list[dict]) -> bool:
     """Verify planned tasks, and unplanned ones that changed things in several steps."""
     if steps:
-        return True
+        return any(a.get("tool") not in ("step", "plan", "ask_user", "use_tools") for a in actions)
     changes = [a for a in actions if a.get("tier") not in ("read", "") and a.get("status") == "ok"]
     return len(changes) >= 3
 
@@ -273,7 +277,7 @@ def stop_report(db, task_id: int | None) -> str:
     nor a later "carry on" mistakes an abandoned action for a done one."""
     if not task_id:
         return "Okay, I stopped."
-    acts = [a for a in db.actions(task_id) if a["tool"] not in ("step", "task", "ask_user")]
+    acts = [a for a in db.actions(task_id) if a["tool"] not in ("step", "plan", "ask_user", "use_tools")]
     done = [_act_label(a) for a in acts if a["status"] == "ok"]
     cut = [_act_label(a) for a in acts if a["status"] in ("cancelled", "timeout")]
     failed = [_act_label(a) for a in acts if a["status"] == "error"]
@@ -298,7 +302,7 @@ def resume_brief(db, task: dict) -> str:
     lines = [f"[Resuming an interrupted task. The original request was: \"{task['request'][:1500]}\""]
     if steps:
         lines.append("Plan and progress so far:\n" + plan_text(steps))
-    acts = [a for a in db.actions(task["id"]) if a["tool"] not in ("step", "task")]
+    acts = [a for a in db.actions(task["id"]) if a["tool"] not in ("step", "plan", "use_tools")]
     if acts:
         lines.append("Actions already completed before the interruption - their effects are real, DON'T repeat "
                      "them:")

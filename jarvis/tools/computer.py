@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 
+from ..core import runtime
 from . import ask_if, tool
 
 ACTS = ["screenshot", "zoom", "click", "double_click", "right_click", "hover", "drag", "type", "key", "scroll",
@@ -87,7 +88,7 @@ def computer(ctx, action: str, **a):
             ctx.extra["attach_image"] = pc.zoom(x, y, x2, y2)
             return f"Close-up of ({x},{y})-({x2},{y2}) attached; its grid labels are still real screen pixels."
         if action == "wait":
-            time.sleep(max(0.2, min(30.0, float(a.get("seconds") or 2))))
+            runtime.sleep(max(0.2, min(30.0, float(a.get("seconds") or 2))))
             return _after(ctx, "Waited.")
         if action == "done":
             pc.end()

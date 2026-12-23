@@ -24,16 +24,16 @@ TIERS = ["read", "change", "destructive", "external", "financial"]
 DEFAULT_ASK = ["destructive", "external", "financial"]
 
 READ_TOOLS = {
-    "list_folder", "read_file", "find_files", "laptop_info", "look_at_screen", "list_open_apps", "recall",
-    "self_status", "voice_status", "web_search", "read_webpage", "use_tools", "delegate", "look_through_camera",
-    "ui_tree", "screen_marks", "list_windows", "reminders_list", "processes_list", "calendar_list",
-    "analyse_market", "find_platforms", "ide_status", "ide_problems", "git_status", "git_diff", "ask_user",
-    "terminal_read", "task", "step", "code_proposal",
+    "list_folder", "read_file", "find_files", "scan_folder", "laptop_info", "look_at_screen", "recall", "self_status",
+    "voice_status", "web_search", "read_webpage", "use_tools", "ui_tree", "ui_wait", "ask_user", "plan", "step",
+    "code_proposal",
 }
 SHELL_DESTRUCTIVE = re.compile(
-    r"\b(remove-item|rm|rmdir|del|erase|rd|format(-volume)?|clear-disk|diskpart|stop-process|taskkill|kill|"
-    r"stop-service|uninstall|uninstall-package|reg\s+delete|remove-itemproperty|bcdedit|cipher\s+/w|"
-    r"restart-computer|stop-computer|shutdown|git\s+(reset\s+--hard|clean\s+-[a-z]*f|push\s+(-f|--force)))\b", re.I)
+    r"\b(remove-item|rm|ri|rmdir|del|erase|rd|format-volume|clear-(disk|content|recyclebin)|"
+    r"diskpart|stop-process|spps|taskkill|tskill|kill|stop-service|spsv|uninstall|uninstall-package|reg\s+delete|"
+    r"remove-itemproperty|rp|bcdedit|cipher\s+/w|vssadmin|takeown|icacls|invoke-expression|iex|"
+    r"restart-computer|stop-computer|shutdown|git\s+(reset\s+--hard|clean\s+-[a-z]*f|push\s+(-f|--force)))\b|"
+    r"\bformat(\.com)?\s+[a-z]:|\.(delete|kill|terminate)\(|::delete\(|\s-e(nc|ncodedcommand)\b|-verb\s+runas", re.I)
 SHELL_EXTERNAL = re.compile(
     r"\b(winget\s+(install|upgrade)|choco\s+install|scoop\s+install|pip3?\s+install|python\s+-m\s+pip\s+install|"
     r"npm\s+(i|install|publish)|npx\s|yarn\s+add|pnpm\s+add|send-mailmessage|git\s+push|"
@@ -106,11 +106,15 @@ def classify(name: str, args: dict, cfg: dict) -> Decision:
     act = str(a.get("action") or "").lower()
     if name in READ_TOOLS:
         return Decision("read")
-    if name in ("ui_wait", "screen_marks") or (name == "windows" and act == "list") or \
-            (name == "ui_act" and act == "read"):
+    if (name == "windows" and act == "list") or (name == "ui_act" and act == "read"):
         return Decision("read")
-    if name in ("write_file", "move_path", "delete_path"):
-        paths = [a.get("path"), a.get("source"), a.get("destination")]
+    if name == "close_app":
+        if a.get("force"):
+            return Decision("destructive", ask=f"Force {a.get('name')} to close? Anything unsaved in it is lost.")
+        return Decision("change")
+    if name in ("write_file", "move_path", "delete_path", "copy_path", "zip_files", "make_document"):
+        # copying from a protected place is only reading it
+        paths = [a.get("path"), a.get("source") if name == "move_path" else None, a.get("destination")]
         for raw in filter(None, paths):
             p = _resolve(str(raw))
             if protected(p):
@@ -118,37 +122,32 @@ def classify(name: str, args: dict, cfg: dict) -> Decision:
                                 "program files); I don't change files there.")
         if name == "delete_path":
             return Decision("destructive", ask=f"Delete {a.get('path')}? (It goes to the Recycle Bin.)")
+        if name == "make_document" and a.get("overwrite"):
+            return Decision("destructive", ask=f"Replace the existing file {a.get('path')}?")
         if name == "write_file":
             p = _resolve(str(a.get("path", "")))
             ws = workspace(cfg)
             if p and p.exists() and not a.get("append") and not (p == ws or ws in p.parents):
                 return Decision("destructive", ask=f"Overwrite the existing file {p}?")
         return Decision("change")
-    if name in ("run_powershell", "run_cmd", "terminal_run"):
+    if name == "run_powershell":
         cmd = str(a.get("command", ""))
         if SETTINGS_FILES.search(cmd) and SETTINGS_WRITE.search(cmd):
             return Decision("destructive", refuse="that would change my own settings or keys (config.yaml / .env). "
                                                   "Only the user edits those.")
-    if name in ("run_powershell", "run_cmd", "terminal_run"):
-        cmd = str(a.get("command", ""))
         tier = _shell_tier(cmd)
-        if name == "run_cmd":
-            from ..tools.productivity import cmd_read_only
-            tier = "read" if cmd_read_only(cmd) else ("change" if tier == "read" else tier)
         return Decision(tier, ask=f"Run this command?\n  {cmd[:300]}" if tier in ("destructive", "external") else None)
     if name == "code_run":
         cmd = str(a.get("command", ""))
         tier = _shell_tier(cmd)
-        if tier == "external" and re.search(r"\b(pip|npm|yarn|pnpm)\b", cmd, re.I):
-            tier = "external"
         return Decision(tier, ask=f"Run in {a.get('project')}: {cmd[:300]}?" if tier in ("destructive", "external") else None)
     if name == "install":
         if act == "search":
             return Decision("read")
         return Decision("external", ask=f"{(act or 'install').capitalize()} {a.get('package')} with "
                                         f"{a.get('manager')}?")
-    if name in ("google", "calendar"):
-        if re.search(r"send|reply|forward|create|add|update|delete|remove|move|share|draft_send", act):
+    if name == "google":
+        if re.search(r"send|reply|forward|create|add|update|delete|remove|move|share", act):
             tier = "external" if re.search(r"send|reply|forward|share", act) else "change"
             if "delete" in act or "remove" in act:
                 tier = "destructive"
@@ -165,8 +164,11 @@ def classify(name: str, args: dict, cfg: dict) -> Decision:
             return Decision("destructive", ask=f"{act.replace('_', ' ').capitalize()} the laptop now? Unsaved "
                                                 "work in open apps may be lost.")
         return Decision("change")
-    if name == "updates" and act in ("install", "install_all"):
-        return Decision("external", ask="Install the available updates?")
+    if name == "updates":
+        if act in ("install_windows", "update_apps"):
+            return Decision("external", ask="Install all the available " +
+                            ("Windows updates? A restart may be needed." if act == "install_windows" else "app updates?"))
+        return Decision("read" if act.startswith("check") else "change")
     if name == "processes":
         if act in ("end", "kill", "stop"):
             return Decision("destructive", ask=f"End the process {a.get('name') or a.get('pid')}?")
@@ -175,7 +177,7 @@ def classify(name: str, args: dict, cfg: dict) -> Decision:
         return Decision("read" if act in ("list", "status") else "change")
     if name == "create_skill":
         return Decision("external", ask=f"Let me add a new ability to myself: {a.get('name')}?")
-    if name in ("browser", "web_agent"):
+    if name == "browser":
         target = f"{a.get('target', '')} {a.get('text', '') if act in ('click', 'submit') else ''}"
         if act in ("click", "submit", "press") and BROWSER_EXTERNAL.search(target) and not re.search(
                 r"\b(search|accept|reject|cookie|got it|ok)\b", target, re.I):
@@ -199,15 +201,6 @@ def classify(name: str, args: dict, cfg: dict) -> Decision:
             if what and BROWSER_EXTERNAL.search(what):
                 return Decision("external", ask=f"Click {what[:80]}? It may send, buy or submit something.")
         return Decision("change")
-    if name in ("ui_act", "mouse_keyboard"):
-        target = f"{a.get('target', '')} {a.get('name', '')}"
-        if BROWSER_EXTERNAL.search(target) and act in ("click", "invoke", ""):
-            return Decision("external", ask=f"Click \"{target.strip()[:80]}\"? It may send or submit something.")
-        return Decision("change")
-    if name == "git" and act in ("push",):
-        return Decision("external", ask=f"Push the commits to {a.get('remote') or 'the remote'}?")
-    if name == "git" and act in ("reset_hard", "clean", "discard"):
-        return Decision("destructive", ask=f"Git {act}: this throws away uncommitted work. Go ahead?")
     return Decision("change")
 
 

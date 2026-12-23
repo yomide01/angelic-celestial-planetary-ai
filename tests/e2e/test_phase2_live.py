@@ -24,7 +24,7 @@ print("   tools used:", ", ".join(tools))
 r.check("the file exists with the text", target.exists() and "Junior phase two works" in target.read_text(
     encoding="utf-8", errors="replace"), target.read_text(errors="replace") if target.exists() else "no file")
 r.check("it worked through the app's controls (ui_tree/ui_act)", "ui_act" in tools and "ui_tree" in tools)
-blind = [a for a in t["actions"] if a["tool"] == "mouse_keyboard" and a["status"] == "ok"
+blind = [a for a in t["actions"] if a["tool"] == "computer" and a["status"] == "ok"
          and any(k in a["args"] for k in ('"click"', '"double_click"', '"right_click"'))]
 r.check("no blind pixel clicks", not blind, str(blind)[:300])
 r.check("task finished and verified", t["status"] == "done", f"{t['status']} / {t['verified']}")

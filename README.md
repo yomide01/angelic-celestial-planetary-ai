@@ -87,16 +87,19 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   "Skip" appears (unskippable ones play muted), and can *watch* a page until something changes - even in the
   background, telling you out loud when it happens. Picture-heavy pages (charts, maps) get a screenshot look
   automatically, with numbered tags on everything clickable.
-- **Eyes (live video):** the camera stays on (its light stays on too), so Junior always knows who's at the laptop
-  (offline face recognition, a few times a second; frames stay in memory, never saved) and says "welcome back"
-  when you return after 5+ minutes. "What am I holding?" looks at the live picture; "watch me / what am I
-  doing?" looks at a few seconds of video. "Junior, close your eyes" turns the camera off ("open your eyes"
-  back on). It pauses while the laptop is locked.
+- **Eyes:** the camera is off until you ask ("what am I holding?", "what am I doing?" looks at a few seconds of
+  video). "Junior, open your eyes" keeps it on, so Junior knows who's at the laptop (offline face recognition,
+  frames are never saved) and says "welcome back" when you return; "close your eyes" turns it off again.
+  `eyes_live: true` in `config.yaml` makes always-on the default.
 - **Singing and music:** "Junior, sing me a song" (its own lyrics, a sing-song synthetic voice over a little
   backing track) or "play Burna Boy" (finds it on YouTube in its browser and plays it).
-- **Long jobs:** for big tasks Junior keeps a work notebook (`data/tasks.json`: goal, plan, progress) and
-  works in rounds, so it can keep going for hours without losing track, and after a restart it tells you about
-  the unfinished job ("say continue"). The real limit is the free AI quota: roughly a few hundred steps a day.
+- **Long jobs:** every task, its plan and each finished step are saved (`data/tasks.db`), so after a stop or a
+  restart Junior offers to pick the job up where it was ("say continue"). The real limit is the free AI quota:
+  roughly a few hundred steps a day.
+- **Instant answers:** battery, time, volume, brightness, timers, "open Notepad", "close Chrome" and similar need no
+  AI model: they happen at once and use no quota (`instant_answers` in `config.yaml`).
+- **Documents:** Word, PDF, PowerPoint and Excel files, made properly ("make me a 2-page PDF about...", "put this in
+  a spreadsheet"), and it reads them too. It also copies, zips and unzips, and finds big, old or duplicate files.
 - **Memory:** permanent, on this laptop (`data/memory.db`): facts about you ("remember that..."), and every
   conversation, searched each time you talk.
 - **Power and updates:** sleep, lock, sign out, restart, shut down, cancel, check/install Windows updates,
@@ -117,7 +120,7 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   to an alarm never stops a task Junior is doing.
 - **Battery, programs, Command Prompt:** warnings at 20% and 10% when unplugged and when it's full on the
   charger ("warn me at 30%" changes it). "What's slowing my laptop?" lists programs by CPU or memory; Junior can
-  end a program (it asks first, never ends Windows' core processes or itself). Classic `cmd` commands work too.
+  end a program (it asks first, never ends Windows' core processes or itself).
 - **Calendar:** Google Calendar (see Google Workspace below). The new Outlook app on this laptop has no way for
   other programs to read its calendar, so Outlook's calendar isn't connected.
 - **Trading (analyst):** "Junior, analyse gold on MT5", "give me a full report on EURUSD H1", "which trading
@@ -146,30 +149,20 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   (or run `.\install_shortcuts.ps1 -Remove`).
 - Problems? See `data/hud.log`.
 
-### Terminal mode (optional)
-`start_jarvis.bat` opens the original text version. Examples of things to ask (in either mode):
+### Things to ask
+`start_jarvis.bat` starts Junior (or opens its panel if it's already running).
 
 - `what's my battery health?` / `how much space is left on my drives?`
 - `open spotify` / `close chrome`
-- `find my CV in Downloads and summarise it`
+- `find my CV in Downloads and summarise it` / `turn it into a clean PDF`
 - `what's the latest news about AI?` (live web search)
 - `go to bbc.com in your browser and read me the top headline` (its own browser window)
 - `look at my screen: what does this error mean?`
-- `look through the camera: what am I holding?`
 - `remember that my sister's birthday is 3 March` / `what do you remember about me?`
+- `how are you running?` (its brains, limits and notices)
 - `make yourself a skill that tells me the weather for a city`
 
-| Command | What it does |
-|---|---|
-| `/voice` or `/v` | Talk instead of typing (press Enter to stop recording). Needs the Groq key. |
-| `/speak on` / `/speak off` | Read replies out loud (offline Windows voice) |
-| `/status` | Brains, models, deprecation notices, tools, memory |
-| `/refresh` | Re-check every brain's models now |
-| `/memory` / `/forget 12` | See or delete what Jarvis remembers |
-| `/exit` | Quit |
-
-**Emergency stop:** while Jarvis is using your mouse/keyboard, slam the mouse into any screen corner.
-`Ctrl+C` stops the current task.
+**Emergency stop:** press **Esc** while Junior is using the mouse and keyboard, or say "stop".
 
 ---
 
@@ -181,12 +174,12 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   started on one model continues on another. Each provider slot also has extra models, because free limits
   apply per model.
 - **Why it used to get rate-limited:** every step of a task is one request, and each request used to send
-  ~4,500 tokens (all tools + 40 old messages) while Groq's free tier allows 8,000 tokens a minute. Now only the
-  core tools are sent (~2,600 tokens), extra tool sets (coding, trading, Google...) only when a request needs
-  them, with the last 16 messages; and short per-minute limits are waited out instead of switching.
+  ~4,500 tokens (all tools + 40 old messages) while Groq's free tier allows 8,000 tokens a minute. Now each model
+  gets a prompt its limits can take: tool sets are picked by what the request is about, small-limit models get
+  shortened descriptions, and Junior can load another set mid-task when it needs one.
 - **Quotas last longer (Dec 2026 fixes):**
-  - A second model is asked "as well" only after **15 s**, once, and never an OpenRouter model. It used to be
-    after 4 s, which doubled usage: one answer was thrown away 60 times in a day.
+  - A second model is asked "as well" only when the first takes about 2.5x its usual time, once, and never an
+    OpenRouter model. A fixed 4 s used to throw away 60 answers in a day.
   - Junior reads each provider's own "requests left today / tokens left this minute" headers and rests a model
     *before* it fails.
   - It learns each model's real token count, so prompts are cut to fit Groq's 8,000-tokens-a-minute limit. A
@@ -196,11 +189,10 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
     instead of each one wasting a request.
   - Models that are about equally good share the work by how much allowance each has left. A dropped Wi-Fi
     connection no longer puts every model on a multi-minute rest.
-  - Ten USD of OpenRouter credit, added once, raises that account to 1,000 free-model requests a day.
 - **Helpers really work now:** when a page, file or listing comes back huge, a helper model (its own allowance)
   condenses it to what matters for your request before the main brain reads it. Code files are never condensed.
-- **Speed:** the best brain gets 15 seconds before another is asked as well. Speech starts after the first
-  sentence is ready, and your words are turned into text by the most accurate Whisper model, told your folder
+- **Speed:** look-ups that don't depend on each other run at the same time, your speech is turned into text while
+  you finish the sentence, and speaking starts as soon as the first sentence is ready. Your words are turned into text by the most accurate Whisper model, told your folder
   names and that you speak Nigerian English.
 - **Never on old models:** with `model: auto`, every day Jarvis lists each provider's models, drops deprecated
   ones, ranks the rest by the `prefer` list and version number, and tests its pick with one tiny request.
@@ -212,8 +204,9 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   backups means fewer "all brains busy" moments.
 
 **Honest note on free limits:** one request to Jarvis can take 2-10 brain calls (each tool step is one call).
-On free tiers that means a few dozen to a couple of hundred actions a day across all three brains. If you
-outgrow that, a paid key for any one brain removes the problem.
+On free tiers that means a few dozen to a couple of hundred actions a day across all three brains. Battery,
+time, volume, timers and opening apps don't count: they use no AI at all. **Junior only ever uses free models:** a
+paid model is refused even if one is written in `config.yaml`, so it can't cost you anything.
 
 ---
 
@@ -247,8 +240,8 @@ Some parts of the original idea can't exist as described. Here is what Jarvis do
 | Wish | Reality | What we do instead |
 |---|---|---|
 | Works when the laptop is **dead/off** | No software can run on, or control, a computer with no power. | Phase 4 below: a free 24/7 cloud copy of Jarvis you reach from your phone, which keeps chatting, searching and remembering while the laptop is off and queues laptop jobs for when it's back on. Wake-on-LAN can wake a *sleeping*, plugged-in laptop on Ethernet. |
-| **Self-aware** | No AI today is conscious. | Self-monitoring: it knows its brains, models, limits, tools, memory and deprecation warnings, and can report on itself (`/status` or "how are you running?"). |
-| **Improves itself** | Letting an AI rewrite its own core unsupervised is how it breaks itself. | It writes new skills (tools) for itself, which you review and approve, and logs improvement ideas in `data/improvement_ideas.md`. |
+| **Self-aware** | No AI today is conscious. | Self-monitoring: it knows its brains, models, limits, tools, memory and deprecation warnings, and can report on itself ("how are you running?"). |
+| **Improves itself** | Letting an AI rewrite its own core unsupervised is how it breaks itself. | It writes new skills (tools) for itself, which you review and approve. |
 | The **smartest models, free** | The top models (Claude, GPT, Gemini Pro-class) cost money through their APIs. | The best free models available, auto-upgraded daily, with failover. |
 | **Unlimited context** | Every model has a limit. | Gemini's ~1M-token window for big jobs, plus permanent local memory that's searched every time you talk. |
 | **Train the models** to be as capable as Claude/Codex | The free hosted models can't be fine-tuned, and a laptop can't train a model of that class. | Junior learns the way top agents do: a short rulebook (`data/lessons.json`) built from your corrections and the rules you give it ("Junior, remember this rule: ..."), read before every request. |
@@ -272,7 +265,7 @@ Junior can also work MT5 **by hand** with the `computer` tool:
 - Every click and key press in a trading terminal is checked first. It refuses New Order, Buy/Sell, close or
   modify, One Click Trading, Algo Trading, Depth of Market, the Toolbox, the Standard toolbar, the chart's
   top-left corner (the one-click panel), a double-click in Market Watch, Expert Advisors in the Navigator, F9 and
-  Ctrl+E. Drags on a chart are refused while the account has open positions.
+  Ctrl+E. Drags on a chart are refused while positions or pending orders are open, or when that can't be checked.
 
 ### Junior uses your screen like a person
 
@@ -348,14 +341,14 @@ connects to it whenever it's on; when it's off, cloud Jarvis keeps working and q
 |---|---|
 | `config.yaml` | Brains, safety switches, voice and on-screen (`hud:`) settings |
 | `.env` | Your API keys (private) |
-| `jarvis/` | The code: `brains.py` (failover), `model_watch.py` (deprecation watching), `agent.py` (thinking loop), `memory.py`, `laptop.py`, `tools/` |
+| `jarvis/` | The code: `brains.py` (failover), `model_watch.py` (deprecation watching), `agent.py` (thinking loop), `instant.py` (answers without a model), `memory.py`, `laptop.py`, `tools/` |
 | `jarvis/hud/` | Junior on screen: `app.py` (dot, panel, tray, hotkey), `listen.py` ("Junior" trigger, recording), `speak.py` (voice), `web/` (dot and panel pages) |
 | `jarvis/tools/power.py` | Sleep, lock, restart, shut down, Windows and app updates |
 | `install_shortcuts.ps1` | Adds AAT Junior to Startup, the desktop and the Start menu (`-Remove` undoes it) |
 | `skills/` | Skills Jarvis wrote for itself |
 | `data/` | Memory database, audit log, notices, browser profile, captures (private) |
 | `tests/test_offline.py` | Checks failover, tools and memory without needing any API key |
-| `tests/test_*.py` | One suite per area: `core` (safety, records), `orchestrator`, `desktop`, `web`, `voice`, `coding`, `productivity`, `trading` (never trades) |
+| `tests/test_*.py` | One suite per area: `agent_loop`, `files_docs`, `core` (safety, records), `orchestrator`, `desktop`, `web`, `voice`, `coding`, `productivity`, `trading` (never trades) |
 | `tests/e2e/test_phase*_live.py` | Live checks against the running Junior (it does the work with its real models) |
 | `vscode-junior/` | Junior's VS Code extension (`scripts\build_vsix.py --install` rebuilds and installs it) |
 | `data/schedule.db` | Reminders, alarms, timers and battery-alert levels |

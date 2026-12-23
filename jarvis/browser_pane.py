@@ -1,6 +1,6 @@
 """Junior's own browser: a real Microsoft Edge (WebView2) window with its own profile, driven directly.
 
-Not Playwright and not your browser: a dedicated window titled "Junior's Browser" with back / forward /
+Not your own browser: a dedicated window titled "Junior's Browser" with back / forward /
 reload / address bar, its own sign-ins and cookies (data/junior_browser), and downloads saved to
 Downloads\\Junior. Junior controls it through the Chrome DevTools Protocol built into WebView2, so its clicks
 and typing are real mouse and keyboard events inside the page - the same way the big AI browsers work.
@@ -24,14 +24,15 @@ from .config import DATA
 log = logging.getLogger("junior.browser")
 PROFILE = DATA / "junior_browser"
 PORT_FILE = PROFILE / "EBWebView" / "DevToolsActivePort"
+DOWNLOADS = Path(os.path.expanduser("~")) / "Downloads" / "Junior"
+HOME = "https://www.google.com/"
+
+
 def _rt_sleep(seconds: float):
     """A pause that ends early when the user stops the task (plain sleep outside a tool call)."""
     from .core import runtime
     runtime.sleep(seconds)
 
-
-DOWNLOADS = Path(os.path.expanduser("~")) / "Downloads" / "Junior"
-HOME = "https://www.google.com/"
 
 MARK_JS = r"""
 ((prefix, limit) => {

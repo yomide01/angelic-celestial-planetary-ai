@@ -196,18 +196,6 @@ check("a coding rule isn't shown for desktop work", "tests passed" not in desk a
 check("a trading rule isn't shown for desktop work", "gold chart" not in desk)
 check("the coding rule is shown for coding work", "tests passed" in lessons.for_prompt({"coding"}))
 
-print("blind clicking only after reading the controls")
-db5 = TaskDB()
-ctx5 = ToolContext(cfg=cfg, memory=mem, confirm=lambda q: True)
-ctx5.extra.update(taskdb=db5, task_id=db5.new_task("type hello in notepad"))
-out = toolreg.run_tool("mouse_keyboard", {"action": "type", "text": "x"}, ctx5)
-check("refused before ui_tree was tried", out.startswith("Not run") and "ui_tree" in out, out)
-db5.add_action(ctx5.extra["task_id"], "ui_tree", {"window": "notepad"}, "read", "ok", "no controls")
-from jarvis.tools import screen as screen_tools  # noqa: E402
-check("allowed once the controls were read", screen_tools._looked_first(ctx5))
-check("plain mouse moves are never gated", not toolreg.run_tool("mouse_keyboard", {"action": "move", "x": 5, "y": 5},
-                                                         ctx5).startswith("Not run"))
-
 print()
 print("All checks passed." if not FAILS else f"{len(FAILS)} FAILED: {', '.join(FAILS)}")
 sys.exit(1 if FAILS else 0)

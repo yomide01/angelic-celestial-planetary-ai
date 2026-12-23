@@ -73,6 +73,19 @@ class RawClient(FakeClient):
 
 OR = "https://openrouter.ai/api/v1"
 reset_ms = int((time.time() + 5 * 3600) * 1000)
+# ── free models only ──
+OR, GG = "https://openrouter.ai/api/v1", "https://generativelanguage.googleapis.com/v1beta/openai/"
+check("paid OpenRouter models are refused", not any(B.is_free(OR, m) for m in (
+    "anthropic/claude-opus-5.6", "openai/gpt-6.3-astra", "google/gemini-4-hydrogen", "z-ai/glm-5.3", "", None)))
+check("free OpenRouter models are allowed", B.is_free(OR, "z-ai/glm-5.3:free") and B.is_free(OR, "openrouter/free"))
+check("paid-only Gemini models are refused", not B.is_free(GG, "gemini-4-carbon") and not B.is_free(GG, "gemini-3-pro")
+      and B.is_free(GG, "gemini-4-helium"))
+paid = brain("p", "openai/gpt-6.3-astra", [], base=OR)
+check("a paid model written in the config never runs", not paid.ready() and "not a free model" in paid.state())
+from jarvis.config import load_config  # noqa: E402
+check("every configured model is free", all(B.is_free(b.base_url, b.configured_model) for b in
+                                            B.build_brains(load_config()) + B.build_helpers(load_config())))
+
 print("whole-account daily limit (OpenRouter free)")
 e = err(429, "Rate limit exceeded: free-models-per-day. Add 10 credits to unlock 1000 free model requests per day "
              f'{{"headers":{{"X-RateLimit-Limit":"50","X-RateLimit-Remaining":"0","X-RateLimit-Reset":"{reset_ms}"}}}}')

@@ -1,6 +1,7 @@
 """Singing and music."""
 from __future__ import annotations
 
+import time
 import urllib.parse
 
 from . import tool
@@ -14,7 +15,7 @@ from . import tool
       "read them, open a lyrics page for that song in your browser and leave it on screen. Don't write out or "
       "sing a real song's full lyrics yourself; you may sing an original song in that style. After singing, reply "
       "briefly; don't repeat the lyrics.",
-      {"lyrics": {"type": "string"}, "mood": {"type": "string", "enum": ["happy", "sad"]}}, ["lyrics"])
+      {"lyrics": {"type": "string"}, "mood": {"type": "string", "enum": ["happy", "sad"]}}, ["lyrics"], group="media")
 def sing(ctx, lyrics: str, mood: str = "happy"):
     hud = ctx.extra.get("hud")
     if hud is None:
@@ -34,7 +35,7 @@ def sing(ctx, lyrics: str, mood: str = "happy"):
       "the user sees the words while the artist sings: use it when they want the lyrics of a real song or want "
       "you to 'sing' one. action stop pauses it.",
       {"query": {"type": "string"}, "action": {"type": "string", "enum": ["play", "stop"]},
-       "sing_along": {"type": "boolean"}}, [])
+       "sing_along": {"type": "boolean"}}, [], group="media")
 def play_music(ctx, query: str = "", action: str = "play", sing_along: bool = False):
     from ..browser_pane import get_browser
     b = get_browser()
@@ -53,13 +54,11 @@ def play_music(ctx, query: str = "", action: str = "play", sing_along: bool = Fa
                     " return a ? a.href : null; })()")
         if href:
             break
-        import time
         time.sleep(0.5)
     if not href:
         return "I couldn't find that on YouTube."
     b.open(href)
     b.wait_loaded()
-    import time
     for _ in range(12):
         state = b.js("(() => { const v = document.querySelector('video'); if (!v) return 'none';"
                      " if (v.paused) v.play(); return v.paused ? 'paused' : 'playing'; })()")

@@ -115,6 +115,24 @@ check("lists platforms, running state and the execution switch", "running:" in r
       res)
 print("   " + res.replace("\n", "\n   "))
 
+print("drawing on a chart by hand: open trades, pending orders, or no answer = no dragging")
+from types import SimpleNamespace as NS  # noqa: E402
+from jarvis.env import trade_guard as tg  # noqa: E402
+_real_mt5 = sys.modules.get("MetaTrader5")
+def trades_with(**k):
+    tg._pos_cache.update(t=0.0, n=None)
+    sys.modules["MetaTrader5"] = NS(initialize=lambda **a: True, **k)
+    return tg._open_trades()
+check("nothing open: 0", trades_with(terminal_info=lambda: 1, positions_total=lambda: 0, orders_total=lambda: 0) == 0)
+check("pending orders count too", trades_with(terminal_info=lambda: 1, positions_total=lambda: 0, orders_total=lambda: 2) == 2)
+check("MT5 not answering = unknown, not 'none'",
+      trades_with(terminal_info=lambda: None, positions_total=lambda: None, orders_total=lambda: None) is None)
+tg._pos_cache.update(t=0.0, n=None)
+if _real_mt5 is not None:
+    sys.modules["MetaTrader5"] = _real_mt5
+else:
+    sys.modules.pop("MetaTrader5", None)
+
 print("report (real MT5, read-only)")
 import psutil  # noqa: E402
 if any((p.info["name"] or "").lower() == "terminal64.exe" for p in psutil.process_iter(["name"])):

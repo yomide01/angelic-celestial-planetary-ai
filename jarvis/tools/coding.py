@@ -5,7 +5,9 @@ projects never break each other. Junior writes files with write_file and runs/te
 """
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -165,8 +167,8 @@ def code_run(ctx, project: str, command: str, timeout: int = 180, background: bo
 @tool("install",
       "Install or find software and packages. manager: winget (Windows apps & dev tools, e.g. Git.Git, "
       "Python.Python.3.13, OpenJS.NodeJS.LTS, Microsoft.VisualStudioCode), pip, npm. action install / search / "
-      "uninstall. For pip/npm, give project to install into that project (else Junior's own environment for pip, "
-      "global for npm).",
+      "uninstall. For pip/npm give the project to install into (pip needs one; npm without one installs "
+      "globally).",
       {"manager": {"type": "string", "enum": ["winget", "pip", "npm"]},
        "action": {"type": "string", "enum": ["install", "search", "uninstall"]},
        "package": {"type": "string"}, "project": {"type": "string"}},
@@ -179,6 +181,11 @@ def install(ctx, manager: str, package: str, action: str = "install", project: s
     if not project and manager in ("pip", "npm") and ctx.extra.get("last_project"):
         project = ctx.extra["last_project"]   # the project being worked on, not Junior's own environment
     cwd = _project(project) if project else None
+    if manager == "pip" and action != "search" and (cwd is None or not cwd.exists()):
+        return ("Error: which project is it for? pip packages go into a project's own environment (code_project "
+                "create makes one), never into mine: that could break me.")
+    if cwd is not None and not cwd.exists():
+        return f"Error: no project at {cwd}. Create it first with code_project."
     env = _env_for(cwd) if cwd else None
     if manager == "winget":
         flags = "--accept-source-agreements"
@@ -205,9 +212,8 @@ def install(ctx, manager: str, package: str, action: str = "install", project: s
         else:
             verb = "uninstall" if action == "uninstall" else "install"
             code, out = _run(f"npm {verb} {'' if cwd else '-g '}{pkg}", cwd, 900, env)
-    import re
-    out = "\n".join(l for l in out.splitlines()   # drop winget's spinner and progress-bar lines
-                    if l.strip() and not re.fullmatch(r"\s*[-\\|/]\s*", l) and "█" not in l and "▒" not in l)
+    out = "\n".join(ln for ln in out.splitlines()   # drop winget's spinner and progress-bar lines
+                    if ln.strip() and not re.fullmatch(r"\s*[-\\|/]\s*", ln) and "█" not in ln and "▒" not in ln)
     tail = truncate(out, 3500)
     return f"{'OK' if code == 0 else f'Failed (exit {code})'}: {manager} {action} {pkg}\n{tail}"
 
@@ -240,12 +246,11 @@ def _actions(ctx) -> list[dict]:
 
 
 def _approved(ctx, proj: Path) -> bool:
-    import json as _json
     for a in _actions(ctx):
         if a["tool"] == "code_proposal" and a["status"] == "ok" and \
                 (a.get("result") or "").startswith(("Approved", "Plan shown")):
             try:
-                if _project(_json.loads(a["args"]).get("project", "")).resolve() == proj.resolve():
+                if _project(json.loads(a["args"]).get("project", "")).resolve() == proj.resolve():
                     return True
             except (ValueError, OSError):
                 continue
@@ -253,12 +258,11 @@ def _approved(ctx, proj: Path) -> bool:
 
 
 def _new_files_written(ctx, proj: Path) -> set[str]:
-    import json as _json
     seen = set()
     for a in _actions(ctx):
         if a["tool"] == "write_file" and a["status"] == "ok":
             try:
-                path = _json.loads(a["args"]).get("path", "")
+                path = json.loads(a["args"]).get("path", "")
             except ValueError:
                 continue
             if project_root(path) == proj:
@@ -315,7 +319,6 @@ def code_proposal(ctx, project: str, structure: str, summary: str = "", dependen
         from ..core import runtime
         runtime.check()
         return "Error: stopped before the user answered."
-    import re
     if not answer.strip():
         return "Error: no answer from the user in time. Don't build it yet: tell them the plan waits for their OK."
     if re.search(r"\b(go ahead|yes|yeah|yep|ok|okay|sure|do it|proceed|fine|looks good|approve)", answer, re.I) \
@@ -340,15 +343,22 @@ def _check_python(p: Path, tests: bool) -> list[tuple[str, bool | None, str]]:
         res.append(("tests", None, "no test files (test_*.py) found"))
         return res
     has_pytest = _run(f'& "{py}" -c "import pytest"', p, 60, env)[0] == 0
+    if not has_pytest and py.startswith(str(p)) and any(
+            re.search(r"^\s*(import pytest|from pytest)|^(async )?def test_", f.read_text(encoding="utf-8", errors="replace"),
+                      re.M) for f in test_files):
+        # pytest-style tests: unittest would find "0 tests". It goes into the project's own environment only.
+        has_pytest = _run(f'& "{py}" -m pip install -q --disable-pip-version-check pytest', p, 240, env)[0] == 0
+    start = "tests" if (p / "tests").is_dir() else "."
+    top = start if not (p / start / "__init__.py").exists() else "."      # a plain folder is its own starting point
+    env = {**env, "PYTHONPATH": str(p) + os.pathsep + env.get("PYTHONPATH", "")}
     cmd = (f'& "{py}" -m pytest -q --no-header -p no:cacheprovider' if has_pytest
-           else f'& "{py}" -m unittest discover -q -t . -s {"tests" if (p / "tests").is_dir() else "."} -p "test*.py"')
+           else f'& "{py}" -m unittest discover -q -t {top} -s {start} -p "test*.py"')
     code, out = _run(cmd, p, 600, env)
     res.append((f"tests ({'pytest' if has_pytest else 'unittest'}, {len(test_files)} files)", code == 0, out))
     return res
 
 
 def _check_node(p: Path, tests: bool) -> list[tuple[str, bool | None, str]]:
-    import json as _json
     res = []
     env = _env_for(p)
     js = _sources(p, (".js", ".mjs", ".cjs"))
@@ -364,7 +374,7 @@ def _check_node(p: Path, tests: bool) -> list[tuple[str, bool | None, str]]:
         res.append(("TypeScript type check", code == 0, out))
     if tests and (p / "package.json").exists():
         try:
-            script = (_json.loads((p / "package.json").read_text(encoding="utf-8")).get("scripts") or {}).get("test", "")
+            script = (json.loads((p / "package.json").read_text(encoding="utf-8")).get("scripts") or {}).get("test", "")
         except (OSError, ValueError):
             script = ""
         if script and "no test specified" not in script:

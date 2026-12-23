@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 import openai
 
-from .brains import Brain, classify
+from .brains import Brain, classify, is_free
 
 CHECK_EVERY = 24 * 3600
 BAD_FOR = 24 * 3600
@@ -96,10 +96,7 @@ class ModelWatcher:
         r.raise_for_status()
         out = []
         for m in r.json().get("data", []):
-            p = m.get("pricing") or {}
-            free = m["id"].endswith(":free") or (
-                str(p.get("prompt")) in ("0", "0.0") and str(p.get("completion")) in ("0", "0.0"))
-            if not free or m["id"].startswith("openrouter/"):
+            if not is_free(brain.base_url, m["id"]) or m["id"].startswith("openrouter/"):
                 continue
             params = m.get("supported_parameters")
             if params is not None and "tools" not in params:
@@ -130,7 +127,8 @@ class ModelWatcher:
     def rank(self, brain: Brain, models: list[dict]) -> list[dict]:
         avoid = [re.compile(a, re.I) for a in brain.avoid]
         prefer = [re.compile(p, re.I) for p in brain.prefer]
-        usable = [m for m in models if not any(a.search(m["id"]) for a in avoid)]
+        usable = [m for m in models if is_free(brain.base_url, m["id"])
+                  and not any(a.search(m["id"]) for a in avoid)]
 
         def score(m):
             mid = m["id"].lower()

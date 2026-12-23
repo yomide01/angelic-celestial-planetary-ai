@@ -6,14 +6,19 @@ import re
 from ..util import run_powershell
 from . import ask_if, tool
 
-READ_ONLY_START = re.compile(
-    r"^\s*(get-|test-|select-|measure-|resolve-|format-|where-|sort-|ls\b|dir\b|whoami\b|hostname\b|ipconfig\b|"
-    r"systeminfo\b|ping\b|tracert\b|nslookup\b|netstat\b|tasklist\b|driverquery\b|nvidia-smi\b|wmic\b.*\bget\b|"
-    r"powercfg\s+/(list|query|batteryreport)|winget\s+(list|search|show)\b|\$psversiontable)", re.I)
+# Every part of a pipeline must start with one of these for the command to count as "only looks".
+READ_ONLY_PART = re.compile(
+    r"^\s*(get-|test-|select-|measure-|resolve-|format-(table|list|wide|custom|hex)\b|where-object|where\b|\?|"
+    r"sort-|sort\b|group-object|compare-object|convertto-|out-string|ls\b|dir\b|gci\b|gc\b|cat\b|type\b|gps\b|ps\b|"
+    r"ft\b|fl\b|whoami\b|hostname\b|ipconfig\s*(/all)?\s*$|systeminfo\b|ping\b|tracert\b|nslookup\b|netstat\b|"
+    r"tasklist\b|driverquery\b|nvidia-smi\b|wmic\b.*\bget\b|powercfg\s+/(list|query|batteryreport)|"
+    r"winget\s+(list|search|show)\b|git\s+(status|log|diff|show)\b|\$psversiontable)", re.I)
+# ...and nothing in it may chain, redirect, call methods or change things.
 DANGER = re.compile(
-    r"(;|&&|\|\||`|\$\(|>|\b(remove|set|stop|start|new|invoke|restart|clear|format-volume|rename|move|copy|"
-    r"add|disable|enable|uninstall|install|out-file|del|rm|rmdir|erase|shutdown|reg|takeown|icacls|"
-    r"bcdedit|diskpart|cipher)\b)", re.I)
+    r"[;&`>\r\n]|\$\(|\.\w+\(|::|"
+    r"\b(remove|set|stop|start|new|invoke|restart|clear|rename|move|copy|add|disable|enable|uninstall|install|"
+    r"register|unregister|update|export|import|suspend|resume|reset|out)-(?!string)\w+|"
+    r"\b(iex|del|rm|ri|rmdir|erase|shutdown|reg|takeown|icacls|bcdedit|diskpart|cipher|foreach|kill|spps)\b", re.I)
 
 
 # Junior runs as pythonw and draws its orb, panel and browser with Edge WebView2: killing those kills Junior.
@@ -32,7 +37,8 @@ def kills_junior(command: str) -> bool:
 
 
 def is_read_only(command: str) -> bool:
-    return bool(READ_ONLY_START.match(command)) and not DANGER.search(command)
+    cmd = command.strip()
+    return bool(cmd) and not DANGER.search(cmd) and all(READ_ONLY_PART.match(part) for part in cmd.split("|"))
 
 
 def _confirm(a, ctx):
@@ -43,7 +49,7 @@ def _confirm(a, ctx):
 
 
 @tool("run_powershell", "Run a PowerShell command on this laptop and get its output. Use for system details, "
-      "settings, drivers, Wi-Fi, installing apps with winget, etc. Prefer read-only commands; changes need approval.",
+      "settings, drivers, Wi-Fi and anything the other tools don't cover. A cmd.exe-only command: cmd /c '...'.",
       {"command": {"type": "string"}, "timeout_seconds": {"type": "integer", "description": "Default 60"}},
       ["command"], confirm=_confirm)
 def run_powershell_tool(ctx, command: str, timeout_seconds: int = 60):

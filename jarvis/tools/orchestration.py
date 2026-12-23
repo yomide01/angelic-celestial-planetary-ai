@@ -1,4 +1,5 @@
-"""Tools for the orchestrated way of working: marking plan steps, and asking the user a clarifying question."""
+"""Tools for the orchestrated way of working: making a plan for a long job, marking its steps, and asking the user a
+clarifying question. Plans live in data/tasks.db, so an interrupted job can be resumed."""
 from __future__ import annotations
 
 from . import tool
@@ -13,10 +14,43 @@ def _refresh(ctx):
             pass
 
 
-@tool("step", "Mark progress on your plan for this request: status 'running' when you start a step, then 'done' "
-      "(note = the evidence, e.g. 'file exists, 2 tests passed') or 'failed' (note = why). Only when a plan was given.",
+def start_next(ctx) -> dict | None:
+    """The next pending step becomes the running one (nobody has to spend a turn announcing it)."""
+    db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
+    steps = db.steps(tid) if db and tid else []
+    if any(s["status"] == "running" for s in steps):
+        return None
+    nxt = next((s for s in steps if s["status"] == "pending"), None)
+    if nxt:
+        db.set_step(tid, nxt["idx"], "running", nxt["note"])
+        ctx.extra["step_idx"] = nxt["idx"]
+    return nxt
+
+
+@tool("plan", "Write down a plan for a long job (more than about ten actions) that has none yet: 2-12 concrete steps, "
+      "each an outcome you can check. It's shown to the user and saved, so the job survives long sessions and "
+      "restarts. Then work through it and mark finished steps with `step`.",
+      {"steps": {"type": "array", "items": {"type": "string"}}}, ["steps"])
+def plan(ctx, steps: list):
+    db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
+    if not (db and tid):
+        return "No task is running."
+    if any(s["status"] == "done" for s in db.steps(tid)):
+        return "This job already has a plan that is under way: carry on with it."
+    steps = [str(s).strip() for s in steps if str(s).strip()][:12]
+    if not steps:
+        return "Error: give the steps."
+    db.set_plan(tid, [{"text": s, "status": "pending"} for s in steps])
+    start_next(ctx)
+    _refresh(ctx)
+    return f"Plan saved ({len(steps)} steps). Step 1 is running: start on it now."
+
+
+@tool("step", "Mark a finished step of your plan: 'done' (note = the evidence, e.g. 'file exists, 2 tests passed'), "
+      "'failed' (note = why) or 'skipped'. The next step then starts by itself. Send it together with the next "
+      "step's first action, not on its own.",
       {"number": {"type": "integer", "description": "The step number in the plan"},
-       "status": {"type": "string", "enum": ["running", "done", "failed", "skipped"]},
+       "status": {"type": "string", "enum": ["done", "failed", "skipped", "running"]},
        "note": {"type": "string", "description": "Short evidence or reason"}}, ["number", "status"])
 def step(ctx, number: int, status: str, note: str = ""):
     db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
@@ -27,21 +61,25 @@ def step(ctx, number: int, status: str, note: str = ""):
         n = int(number)
     except (TypeError, ValueError):
         return "Error: number must be a step number."
-    if not any(s["idx"] == n for s in steps):
+    cur = next((s for s in steps if s["idx"] == n), None)
+    if cur is None:
         return f"Error: the plan has steps 1 to {len(steps)}."
     if status not in ("running", "done", "failed", "skipped"):
-        return "Error: status must be running, done, failed or skipped."
-    cur = next(s for s in steps if s["idx"] == n)
+        return "Error: status must be done, failed, skipped or running."
     if cur["status"] == status:
         return f"Step {n} is already {status}. Don't mark it again: get on with the work."
-    db.set_step(tid, n, status, note)
     if status == "running":
+        for s in steps:                     # only one step runs at a time
+            if s["status"] == "running":
+                db.set_step(tid, s["idx"], "pending", s["note"])
         ctx.extra["step_idx"] = n
+    db.set_step(tid, n, status, note)
+    nxt = start_next(ctx) if status != "running" else None
     _refresh(ctx)
-    nxt = next((s for s in db.steps(tid) if s["status"] in ("pending", "running") and s["idx"] != n), None)
     if status == "running":
         return f"Step {n} is running."
-    return f"Step {n} marked {status}." + (f" Next: step {nxt['idx']}: {nxt['text']}" if nxt else
+    left = nxt or next((s for s in db.steps(tid) if s["status"] in ("pending", "running")), None)
+    return f"Step {n} marked {status}." + (f" Now step {left['idx']}: {left['text']}" if left else
                                           " That was the last step: check the result, then answer.")
 
 

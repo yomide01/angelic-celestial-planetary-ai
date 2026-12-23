@@ -211,7 +211,7 @@ class Speaker:
         day = time.strftime("%Y-%m-%d")
         cap = int(self.fish.get("fish_daily", 0) or 0)
         key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
-        if not (cap and key and self.fish.get("model")) or self.fish_used.get(day, 0) >= cap or len(text) > 400:
+        if not (cap and key and str(self.fish.get("model") or "").endswith(":free")) or self.fish_used.get(day, 0) >= cap or len(text) > 400:
             return None       # (long replies: the usual voice starts sooner, sentence by sentence)
         from ..brains import PROVIDER_REST
         base = "https://openrouter.ai/api/v1"
@@ -223,7 +223,7 @@ class Speaker:
             body = {"model": self.fish["model"], "input": text, "response_format": "mp3"}
             if self.fish.get("voice") and str(self.fish["voice"]).lower() != "default":
                 body["voice"] = self.fish["voice"]      # a Fish voice id; none = the model's own voice
-            r = httpx.post(base + "/audio/speech", timeout=20, headers={"Authorization": f"Bearer {key}"}, json=body)
+            r = httpx.post(base + "/audio/speech", timeout=8, headers={"Authorization": f"Bearer {key}"}, json=body)
             ctype = r.headers.get("content-type", "")
             if r.status_code != 200 or "json" in ctype or len(r.content) < 500:
                 body = r.text[:200] if "json" in ctype else ""

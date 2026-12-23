@@ -11,7 +11,8 @@ action and key press in a trading terminal is checked here first. Refused:
   - the top-left corner of every chart (where the One Click Trading BUY/SELL panel sits);
   - double-clicks in Market Watch (they open a new order) and double-clicks/drags in the Navigator (that
     attaches Expert Advisors, which trade on their own);
-  - dragging on a chart while the account has open positions (dragging their SL/TP lines changes the trade);
+  - dragging on a chart while positions or pending orders are open, or when that can't be checked (dragging
+    their lines changes the trade);
   - keys: F9 (new order), Alt+B (depth of market), Alt+T (one-click panel), Ctrl+E (algo trading), Ctrl+O.
 Placing orders stays with the trade_execute tool, which is off unless the user switches it on.
 """
@@ -31,7 +32,7 @@ DENY_NAME = re.compile(r"\b(new order|buy|sell|close( by| all| position)?|modify
 DENY_DIALOG = re.compile(r"order|position|one[- ]?click|trade|trading|options|account|login|password|deposit|"
                          r"withdraw|depth of market|signal|market|payment|expert|algo|close|modify|confirm", re.I)
 DENY_KEYS = {"f9", "alt+b", "alt+t", "ctrl+e", "ctrl+o", "shift+f9"}
-_pos_cache = {"t": 0.0, "n": 0}
+_pos_cache: dict = {"t": 0.0, "n": None}
 
 
 def _class(h) -> str:
@@ -95,17 +96,20 @@ def _uia_name(x: int, y: int) -> str:
         return ""
 
 
-def _open_positions() -> int:
-    if time.time() - _pos_cache["t"] < 60:
+def _open_trades() -> int | None:
+    """Open positions + pending orders (both have lines on the chart that a drag can move). None = can't tell."""
+    if time.time() - _pos_cache["t"] < 5:
         return _pos_cache["n"]
-    n = 0
+    n = None
     try:
         import MetaTrader5 as mt5
         if mt5.terminal_info() is None:
             mt5.initialize(timeout=15000)       # attaches to the terminal that's already running
-        n = int(mt5.positions_total() or 0)
+        positions, orders = mt5.positions_total(), mt5.orders_total()
+        if mt5.terminal_info() is not None and positions is not None and orders is not None:
+            n = int(positions) + int(orders)
     except Exception:
-        n = 0
+        n = None
     _pos_cache.update(t=time.time(), n=n)
     return n
 
@@ -151,9 +155,14 @@ def check_point(action: str, x: int, y: int) -> str | None:
         if action not in ("scroll", "hover") and x - left < 300 and y - top_y < 100:
             return refuse + ("that's the chart's top-left corner, where the One Click Trading BUY/SELL panel sits. "
                              "Click or draw further into the chart.")
-        if action == "drag" and _open_positions() > 0:
-            return refuse + ("the account has open positions: dragging on the chart could move their stop-loss / "
-                             "take-profit lines. Draw only when no trades are open.")
+        if action == "drag":
+            n = _open_trades() if app == "MetaTrader 5" else None
+            if n is None:
+                return refuse + ("I can't confirm that no trades or pending orders are open, and dragging on the chart "
+                                 "could move their lines.")
+            if n:
+                return refuse + ("the account has open positions or pending orders: dragging on the chart could move "
+                                 "their price, stop-loss or take-profit lines. Draw only when none are open.")
     return None
 
 

@@ -144,13 +144,6 @@ def work_area() -> tuple[int, int, int, int]:
     return rect.left, rect.top, rect.right, rect.bottom
 
 
-def scale_factor() -> float:
-    try:
-        return ctypes.windll.shcore.GetScaleFactorForDevice(0) / 100.0
-    except Exception:
-        return 1.0
-
-
 def make_icon(size: int = 256):
     """Draw Junior's glowing dot (for the tray and shortcuts)."""
     from PIL import Image, ImageDraw, ImageFilter

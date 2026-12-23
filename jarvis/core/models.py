@@ -12,7 +12,7 @@ Scores (0-10) come from three places, later ones winning:
   1. PRIORS below: what is publicly known about each model family;
   2. data/model_bench.json: measured by scripts/bench_models.py on this machine (tool calls, JSON plans,
      verification judgement, speed);
-  3. config.yaml: a brain's own `roles: {planner: 10, ...}` (e.g. a paid key you add for planning).
+  3. config.yaml: a brain's own `roles: {planner: 10, ...}`.
 Models are chosen by capability; when the best one is resting the next best answers.
 """
 from __future__ import annotations
@@ -41,10 +41,6 @@ PRIORS: list[tuple[str, dict]] = [
     (r"nemotron.*(lightning|nano)", dict(planner=5, executor=5.5, coder=5, verifier=5, vision=5, fast=8)),
     (r"glm-5", dict(planner=8, executor=7.5, coder=8, verifier=7.5, vision=0, fast=5)),
     (r"openrouter/free", dict(planner=5, executor=5, coder=5, verifier=5, vision=0, fast=4)),
-    # paid models, if you ever add a key for one (see config.yaml)
-    (r"claude-(opus|fable)", dict(planner=10, executor=10, coder=10, verifier=10, vision=9.5, fast=6)),
-    (r"claude-sonnet", dict(planner=9.5, executor=9.5, coder=9.5, verifier=9.5, vision=9, fast=8)),
-    (r"claude-haiku", dict(planner=8, executor=8, coder=8, verifier=8, vision=8, fast=9.5)),
 ]
 DEFAULT = dict(planner=5, executor=5, coder=5, verifier=5, vision=5, fast=5)
 

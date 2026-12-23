@@ -30,7 +30,7 @@ def learn_my_voice(ctx, reset: bool = False):
     for i, s in enumerate(SENTENCES, 1):
         hud.emit(type="reply", text=f"({i}/3) After the beep, please read: \u201c{s}\u201d")
         hud.speaker.say(f"After the beep, please read sentence {i}." if i > 1 else
-                        f"Let's learn your voice. After each beep, read the sentence on screen. Sentence one.")
+                        "Let's learn your voice. After each beep, read the sentence on screen. Sentence one.")
         chime(True)
         hud.set_state("listening")
         audio = ears.capture(6.5)
@@ -65,7 +65,7 @@ def voice_status(ctx):
 @tool("listening",
       "Turn your ears on or off. on=false when the user tells you to stop listening to them / their voice "
       "(it stays off until they say or type 'start listening'); on=true to listen again.",
-      {"on": {"type": "boolean"}}, ["on"])
+      {"on": {"type": "boolean"}}, ["on"], group="self")
 def listening(ctx, on: bool):
     hud = ctx.extra.get("hud")
     if hud is None:

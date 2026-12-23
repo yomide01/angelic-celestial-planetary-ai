@@ -115,9 +115,25 @@ def _when(s: str) -> dict:
 
 
 def _send_question(a, ctx):
-    if a.get("action") in ("gmail_send", "gmail_reply", "calendar_create", "drive_delete"):
+    if a.get("action") in ("gmail_send", "gmail_reply", "calendar_create"):
         return ask_if(ctx, "ask_before_sending", f"Google: {a.get('action')} {a.get('to') or a.get('summary') or ''}?")
     return None
+
+
+def _headers(g, ids: list[str]) -> list[dict]:
+    """Sender, subject and date of several emails with one request per ten (Gmail limits how many run at once)."""
+    got: dict[str, dict] = {}
+
+    def keep(rid, msg, err):
+        if err is None:
+            got[rid] = msg
+    for n in range(0, len(ids), 10):
+        batch = svc("gmail", "v1").new_batch_http_request(callback=keep)
+        for i in ids[n:n + 10]:
+            batch.add(g.messages().get(userId="me", id=i, format="metadata",
+                                       metadataHeaders=["From", "Subject", "Date"]), request_id=i)
+        batch.execute()
+    return [got[i] for i in ids if i in got]
 
 
 @tool("google",
@@ -155,11 +171,9 @@ def google(ctx, action: str, query: str = "", id: str = "", to: str = "", cc: st
         if action == "gmail_search":
             res = g.messages().list(userId="me", q=query or "in:inbox", maxResults=min(max or 10, 25)).execute()
             out = []
-            for m in res.get("messages", []):
-                msg = g.messages().get(userId="me", id=m["id"], format="metadata",
-                                       metadataHeaders=["From", "Subject", "Date"]).execute()
-                out.append(f"[{m['id']}] {_header(msg, 'date')[:22]} | {_header(msg, 'from')[:40]} | "
-                           f"{_header(msg, 'subject')[:80]} | {msg.get('snippet', '')[:110]}")
+            for m in _headers(g, [m["id"] for m in res.get("messages", [])]):
+                out.append(f"[{m['id']}] {_header(m, 'date')[:22]} | {_header(m, 'from')[:40]} | "
+                           f"{_header(m, 'subject')[:80]} | {m.get('snippet', '')[:110]}")
             return "\n".join(out) or "No emails match."
         if action == "gmail_read":
             msg = g.messages().get(userId="me", id=id, format="full").execute()

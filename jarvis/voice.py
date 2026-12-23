@@ -1,48 +1,29 @@
-"""Talking to Jarvis: microphone in (free Groq Whisper), voice out (offline Windows voices)."""
+"""Speech to text (Groq's free Whisper) and the word list that helps it spell the user's own names."""
 from __future__ import annotations
 
 import os
 import re
-import wave
+import time
 from pathlib import Path
 
 from openai import OpenAI
 
-_engine = None
+_client: tuple[str, OpenAI] | None = None      # kept open: a new connection costs ~0.5 s on every request
 
 
-def record_until_enter(path: Path, samplerate: int = 16000) -> float:
-    """Record from the microphone until the user presses Enter. Returns seconds recorded."""
-    import numpy as np
-    import sounddevice as sd
-    chunks = []
-
-    def callback(indata, frames, t, status):
-        chunks.append(indata.copy())
-
-    with sd.InputStream(samplerate=samplerate, channels=1, dtype="int16", callback=callback):
-        input()
-    data = np.concatenate(chunks) if chunks else np.zeros((0, 1), dtype="int16")
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(samplerate)
-        w.writeframes(data.tobytes())
-    return len(data) / samplerate
-
-
-def transcribe(path: Path, cfg: dict) -> str:
+def transcribe(wav: bytes, cfg: dict) -> str:
+    global _client
     v = cfg.get("voice", {})
     env = v.get("stt_api_key_env", "GROQ_API_KEY")
     key = os.getenv(env)
     if not key:
         raise RuntimeError(f"voice input needs {env} in .env (it's free)")
-    client = OpenAI(api_key=key, base_url=v.get("stt_base_url", "https://api.groq.com/openai/v1"), max_retries=1,
-                    timeout=20)
-    with open(path, "rb") as f:
-        r = client.audio.transcriptions.create(
-            model=v.get("stt_model", "whisper-large-v3"), file=f, language=v.get("language", "en"),
-            prompt=speech_hint(cfg), temperature=0)
+    if _client is None or _client[0] != key:
+        _client = (key, OpenAI(api_key=key, base_url=v.get("stt_base_url", "https://api.groq.com/openai/v1"),
+                               max_retries=1, timeout=12))
+    r = _client[1].audio.transcriptions.create(
+        model=v.get("stt_model", "whisper-large-v3"), file=("speech.wav", wav), language=v.get("language", "en"),
+        prompt=speech_hint(cfg), temperature=0)
     return (r.text or "").strip()
 
 
@@ -52,7 +33,6 @@ _hint_cache: tuple[float, str] = (0.0, "")
 def speech_hint(cfg: dict) -> str:
     """A short 'what you might hear' note for Whisper: Junior's name, the user's own folder/app names and words
     they use. Whisper spells these correctly far more often when it's told about them first."""
-    import time
     global _hint_cache
     if time.time() - _hint_cache[0] < 600:
         return _hint_cache[1]
@@ -76,15 +56,3 @@ def speech_hint(cfg: dict) -> str:
             + ", ".join(out))[:700]
     _hint_cache = (time.time(), hint)
     return hint
-
-
-def speak(text: str, rate: int = 185):
-    global _engine
-    import pyttsx3
-    if _engine is None:
-        _engine = pyttsx3.init()
-        _engine.setProperty("rate", rate)
-    clean = re.sub(r"```.*?```", " (code shown on screen) ", text, flags=re.S)
-    clean = re.sub(r"[`*_#>|\[\]]", "", clean)
-    _engine.say(clean[:1500])
-    _engine.runAndWait()

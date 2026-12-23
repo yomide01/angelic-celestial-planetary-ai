@@ -22,6 +22,8 @@ PAGES = {
 
 
 def _volume():
+    import comtypes
+    comtypes.CoInitialize()          # every tool call runs on a thread of its own
     from pycaw.pycaw import AudioUtilities
     dev = AudioUtilities.GetSpeakers()
     ev = getattr(dev, "EndpointVolume", None)
@@ -71,7 +73,7 @@ def _key(vk: int):
        "level": {"type": "integer", "description": "0-100 for set"},
        "step": {"type": "integer", "description": "for up/down, default 10"},
        "page": {"type": "string", "description": "for open_settings"}},
-      ["what"])
+      ["what"], group="pc")
 def pc_settings(ctx, what: str, action: str = "get", level: int | None = None, step: int = 10, page: str = ""):
     action = (action or "get").lower().replace(" ", "_")
     step = max(1, min(int(step or 10), 100))
@@ -118,3 +120,49 @@ def pc_settings(ctx, what: str, action: str = "get", level: int | None = None, s
         _key(vk)
         return f"Pressed {action.replace('_', '/')}."
     return "Unknown setting."
+
+
+@tool("clipboard", "The user's clipboard. get: the text they copied. set: put `text` there, ready to paste.",
+      {"action": {"type": "string", "enum": ["get", "set"]}, "text": {"type": "string"}}, ["action"], group="pc")
+def clipboard(ctx, action: str, text: str = ""):
+    import pyperclip
+    if action == "set":
+        pyperclip.copy(text)
+        return f"Copied to the clipboard ({len(text)} characters)."
+    return pyperclip.paste() or "The clipboard has no text (it may hold a picture or files)."
+
+
+@tool("take_screenshot", "Save a screenshot of the user's screen as a picture file (Pictures\\Screenshots). To SEE the "
+      "screen yourself use look_at_screen.",
+      {"path": {"type": "string", "description": "optional .png path"}}, [], group="pc")
+def take_screenshot(ctx, path: str = ""):
+    import time
+
+    import mss
+    import mss.tools
+
+    from ..core import runtime
+    from .documents import free_name
+    from .files import resolve
+    p = resolve(path) if path else resolve("pictures") / "Screenshots" / f"Screenshot {time.strftime('%Y-%m-%d %H%M%S')}.png"
+    if p.suffix.lower() != ".png":
+        p = p.with_suffix(".png")
+    p = free_name(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    runtime.sleep(0.5)                # my own windows have just stepped aside
+    with mss.mss() as s:
+        shot = s.grab(s.monitors[0])
+        mss.tools.to_png(shot.rgb, shot.size, output=str(p))
+    return f"Saved the screenshot: {p} ({shot.size[0]}x{shot.size[1]})."
+
+
+@tool("set_wallpaper", "Set the desktop background to a picture file.", {"path": {"type": "string"}}, ["path"], group="pc")
+def set_wallpaper(ctx, path: str):
+    import ctypes
+
+    from .files import resolve
+    p = resolve(path)
+    if p.suffix.lower() not in (".jpg", ".jpeg", ".png", ".bmp") or not p.is_file():
+        return f"Error: {p} isn't a picture I can use (jpg, png or bmp)."
+    ok = ctypes.windll.user32.SystemParametersInfoW(20, 0, str(p), 3)
+    return f"The wallpaper is now {p.name}." if ok else "Error: Windows didn't accept that picture."

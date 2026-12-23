@@ -8,6 +8,7 @@ free Whisper when a key is set, otherwise the local model) and handed to Junior.
 from __future__ import annotations
 
 import collections
+import io
 import logging
 import queue
 import re
@@ -83,6 +84,7 @@ class Listener:
         self._whisper = None
         self._trigger = None
         self._lock = threading.Lock()
+        self._early: tuple | None = None      # (speech frames so far, box): a transcript started during your pause
         self.stats = {"frames": 0, "loud": 0, "peak": 0.0, "phrases": 0, "checked": 0, "names": 0,
                       "you": 0, "others": 0}
         self.vid = None                       # voiceprint (VoiceID), when available
@@ -97,6 +99,7 @@ class Listener:
         self.seg_start = 0
         self.strip_name = False
         self.end_silence = float(h.get("end_of_speech_seconds", 1.4))  # pause that means "I've finished"
+        self.early_after = min(0.7, self.end_silence)     # ...and after this much, start transcribing already
         self.max_request = float(h.get("max_request_seconds", 40))
         self.use_vad = bool(h.get("vad", True))           # Silero speech detection (else loudness)
         self.vad = None
@@ -197,6 +200,7 @@ class Listener:
             self.t0 = time.time()
             self.voiced = 0
             self.silent = 0.0
+            self._early = None
             self.follow_up = follow_up
             self.no_speech_timeout = float(self.hud.hcfg.get("follow_up_seconds", 5)) if follow_up else 7.0
             self.mode = "record"
@@ -470,6 +474,7 @@ class Listener:
             self.t0 = time.time() - len(self.buf) * FRAME / SR
             self.voiced = max(3, sum(1 for _, loud in items if loud))
             self.silent = trailing * FRAME / SR
+            self._early = None
             self.follow_up = False
             self.strip_name = strip_name
             self.no_speech_timeout = 7.0
@@ -489,7 +494,11 @@ class Listener:
             else:
                 self.silent += FRAME / SR
             heard = self.voiced >= 3
-            done = ((heard and self.silent >= self.end_silence) or elapsed >= self.max_request
+            if heard and self.silent >= self.early_after and (self._early is None or self._early[0] != self.voiced):
+                # a pause: probably the end. Start turning it into text now; if you go on talking, it's redone.
+                self._early = (self.voiced, self._start_early(np.concatenate(self.buf)))
+            ready = self._early[1] if self._early and self._early[0] == self.voiced else None
+            done = ((heard and ready is not None and ready.get("complete")) or (heard and self.silent >= self.end_silence) or elapsed >= self.max_request
                     or (not heard and elapsed >= self.no_speech_timeout))
             if not done:
                 return
@@ -498,17 +507,37 @@ class Listener:
             follow, strip = self.follow_up, self.strip_name
             self.strip_name = False
             self.barging = False
+            self._early = None
         self.hud.level(0.0)
-        threading.Thread(target=self._finish, args=(audio, heard, follow, strip), daemon=True).start()
+        threading.Thread(target=self._finish, args=(audio, heard, follow, strip, ready), daemon=True).start()
 
-    def _finish(self, audio: np.ndarray, heard: bool, follow_up: bool, strip_name: bool = False):
+    def _start_early(self, audio: np.ndarray) -> dict:
+        box: dict = {"done": threading.Event()}
+
+        def run():
+            try:
+                box["text"] = self._cloud(audio)
+                from .. import instant
+                words = find_trigger(box["text"])
+                box["complete"] = instant.is_complete(words if words is not None else box["text"])
+            except Exception as e:
+                log.info("early transcript failed: %s", e)
+            finally:
+                box["done"].set()
+        threading.Thread(target=run, name="early-stt", daemon=True).start()
+        return box
+
+    def _finish(self, audio: np.ndarray, heard: bool, follow_up: bool, strip_name: bool = False,
+                early: dict | None = None):
         if not heard:
             self.hud.on_heard_nothing(follow_up)
             return
         chime(False)
         self.hud.set_state("thinking", "Understanding")
         try:
-            text = self.transcribe(audio)
+            if early is not None:
+                early["done"].wait(12)
+            text = early["text"] if early and early.get("text") else self.transcribe(audio)
         except Exception as e:
             log.exception("transcription failed")
             self.hud.on_heard_error(str(e))
@@ -523,18 +552,22 @@ class Listener:
 
     # ── speech to text ──
     def transcribe(self, audio: np.ndarray) -> str:
-        path = DATA / "captures" / "voice_latest.wav"
-        with wave.open(str(path), "wb") as w:
+        try:
+            return self._cloud(audio)
+        except Exception as e:
+            log.info("cloud speech-to-text unavailable (%s); using local Whisper", e)
+        return self._local(audio)
+
+    def _cloud(self, audio: np.ndarray) -> str:
+        """Groq's Whisper. The audio is sent from memory; nothing is written to disk."""
+        from ..voice import transcribe
+        out = io.BytesIO()
+        with wave.open(out, "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)
             w.setframerate(SR)
             w.writeframes(audio.astype(np.int16).tobytes())
-        try:
-            from ..voice import transcribe
-            return transcribe(path, self.cfg)
-        except Exception as e:
-            log.info("cloud speech-to-text unavailable (%s); using local Whisper", e)
-        return self._local(audio)
+        return transcribe(out.getvalue(), self.cfg)
 
     def _local(self, audio: np.ndarray) -> str:
         if self._whisper is None:

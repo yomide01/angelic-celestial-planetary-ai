@@ -103,12 +103,7 @@ def call(w: dict, action: str, timeout: float = 30.0, **params) -> dict:
     return data.get("result") or {}
 
 
-UNTRUSTED: set[str] = set()
-
-
-def _note_untrusted(project) -> None:
-    """VS Code's Restricted Mode: language servers only check syntax there (no type errors)."""
-    UNTRUSTED.add(_norm(project))
+UNTRUSTED: set[str] = set()      # folders in Restricted Mode: only syntax is checked there (no type errors)
 
 
 def restricted(project) -> bool:
@@ -120,8 +115,7 @@ def problems(project: str | Path, file: str | None = None, wait: float = 6.0) ->
     w = ensure(project)
     res = call(w, "diagnostics", file=str(file) if file else None, wait=int(wait * 1000),
                timeout=wait + 20)
-    if res.get("trusted") is False:
-        _note_untrusted(project)
-    root = _norm(project)
+    (UNTRUSTED.add if res.get("trusted") is False else UNTRUSTED.discard)(_norm(project))
+    root = _norm(project) + os.sep
     return [p for p in res.get("problems", []) if _norm(p["file"]).startswith(root)
             and os.sep + "node_modules" + os.sep not in p["file"] and os.sep + ".venv" + os.sep not in p["file"]]

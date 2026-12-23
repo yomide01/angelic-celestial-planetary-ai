@@ -3,7 +3,7 @@ assistant:
   name: AAT Junior
   short_name: Junior       # what it mostly calls itself
   user_name: ""            # what Junior should call you
-  speak_replies: false     # read answers out loud (toggle in chat with /speak)
+  instant_answers: true    # battery, time, volume, "open Notepad"...: done at once, without an AI model
   max_tool_steps: 30       # most actions Junior may take for one request
   history_messages: 16     # recent chat messages sent along with each request (fewer = fewer rate limits)
   tool_output_chars: 8000  # longest tool result passed to the brain
@@ -51,6 +51,7 @@ brains:
     prefer: ['gpt-oss-120b', 'qwen3', 'kimi', 'deepseek', 'llama-4-maverick', 'llama-4', 'gpt-oss-20b']
     avoid: [whisper, guard, safeguard, orpheus, tts, distil, compound, saba, allam]
     vision: false
+    timeout: 40
     max_prompt_tokens: 5600     # must fit inside 8K tokens/minute together with the reply
     max_output_tokens: 1500
 
@@ -59,7 +60,7 @@ brains:
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
     # OpenRouter's free tier: 50 requests a day for the WHOLE account (every free model, the helper and the Fish
-    # voice share them), 20 a minute. Adding 10 USD of credit once raises that to 1000 a day (free models stay free).
+    # voice share them), 20 a minute.
     # When it says the day's allowance is used, every OpenRouter model rests until OpenRouter's reset time.
     model: nvidia/nemotron-3.5-super-vl:free   # free; reads text, images and video; 1M context
     # when NVIDIA's servers are busy (503), these strong free models answer instead; openrouter/free picks any
@@ -68,12 +69,13 @@ brains:
     prefer: ['nemotron-3.5-super-vl', 'nemotron.*super', 'nemotron.*ultra', 'glm', 'qwen3', 'deepseek', 'gpt-oss-120b']
     avoid: []
     vision: auto
+    timeout: 60
     max_prompt_tokens: 40000
     max_output_tokens: 4096
 
 # --- Helpers ----------------------------------------------------------------
-# Smaller, fast (still very capable) models that Junior hands minor jobs to: summarising long pages or
-# files, pulling facts out of text, quick look-ups, describing screenshots. They have their OWN free
+# Smaller, fast (still very capable) models for side jobs that happen by themselves: condensing very long tool
+# results, and describing pictures when no main brain that can see is free. They have their OWN free
 # allowances, so the main brains' quotas last much longer. Same order rule: first = preferred.
 helpers:
   - name: helper
@@ -106,14 +108,12 @@ helpers:
     timeout: 30
     max_prompt_tokens: 40000
     max_output_tokens: 4096
-helper_max_steps: 10     # most actions a helper may take for one job
 
-# --- Safety -----------------------------------------------------------------
 # --- Orchestrator ---------------------------------------------------------------
 # Multi-step requests get a plan (shown in the panel), are worked step by step, then checked by a second model.
 # Each job goes to the model best at it (planner / executor / coder / verifier / vision / fast): see
 # scripts/bench_models.py, which measures the models and writes data/model_bench.json.
-# To add a paid model for the hard roles, add it as a brain with e.g.  roles: {planner: 10, verifier: 10, coder: 10}
+# Free models only: Junior refuses to use a paid model, even if one is written in this file.
 orchestrator:
   plan: true           # plan multi-step requests first
   verify: true         # check the work against the request before answering

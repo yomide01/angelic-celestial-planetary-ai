@@ -54,8 +54,9 @@ def read_tf(rates, live: float | None = None) -> dict:
     e20, e50 = ema(c, 20), ema(c, 50)
     e200 = ema(c, 200) if len(c) >= 200 else None
     ax, pdi, ndi = adx(h, l, c)
-    width = np.array([np.std(c[i - 20:i]) * 4 / c[i] for i in range(len(c) - 120, len(c))])
-    squeeze_pct = float((width < width[-1]).mean())            # 0 = narrowest of the last 120 bars
+    width = np.array([np.std(c[i - 20:i]) * 4 / c[i] for i in range(max(20, len(c) - 120), len(c))])
+    # 0 = narrowest of the last 120 bars (a young symbol has few monthly bars: then it's not judged)
+    squeeze_pct = float((width < width[-1]).mean()) if len(width) >= 20 else 0.5
     hi, lo = swings(h, l)
     hh = len(hi) >= 2 and h[hi[-1]] > h[hi[-2]]
     hl = len(lo) >= 2 and l[lo[-1]] > l[lo[-2]]

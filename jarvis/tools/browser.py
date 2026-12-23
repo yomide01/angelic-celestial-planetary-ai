@@ -171,7 +171,7 @@ def _rt_sleep_short():
        "x": {"type": "number"}, "y": {"type": "number"}, "dx": {"type": "number"}, "dy": {"type": "number"},
        "question": {"type": "string"}, "more": {"type": "boolean"}, "seconds": {"type": "number"},
        "gone": {"type": "string"}, "background": {"type": "boolean"}},
-      ["action"], confirm=_confirm)
+      ["action"], confirm=_confirm, group="browser")
 def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", to: str = "",
             submit: bool = False, paste: bool | None = None, keys: str = "", direction: str = "down",
             amount: float = 0, x: float | None = None, y: float | None = None, dx: float = 0, dy: float = 0,
@@ -179,7 +179,7 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
     from ..browser_pane import get_browser
     b = get_browser()
     x, y = _xy(x, y)
-    cancel = ctx.extra.get("cancel")
+    cancel = ctx.cancel
     if action == "hide":
         b.hide()
         return "Browser hidden (it keeps its pages and sign-ins)."

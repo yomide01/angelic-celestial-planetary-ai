@@ -49,7 +49,7 @@ def _shutdown_exe(*args: str) -> str:
       "pending restart/shutdown. Restart and shutdown wait delay_seconds (default 15) so they can be cancelled.",
       {"action": {"type": "string", "enum": POWER_ACTIONS},
        "delay_seconds": {"type": "integer", "description": "Wait before restart/shutdown (10-3600, default 15)."}},
-      ["action"], confirm=_power_question)
+      ["action"], confirm=_power_question, group="pc")
 def power(ctx, action: str, delay_seconds: int = 15):
     d = _delay({"delay_seconds": delay_seconds})
     if action == "lock":
@@ -111,7 +111,7 @@ def _update_question(a, ctx):
 @tool("updates", "Check for or install updates. check_windows lists pending Windows updates (can take a few "
       "minutes); install_windows downloads and installs them (user approves the admin prompt); check_apps lists "
       "apps with newer versions; update_apps upgrades them all with winget; open_settings opens Windows Update.",
-      {"action": {"type": "string", "enum": UPDATE_ACTIONS}}, ["action"], confirm=_update_question)
+      {"action": {"type": "string", "enum": UPDATE_ACTIONS}}, ["action"], confirm=_update_question, group="pc")
 def updates(ctx, action: str):
     if action == "open_settings":
         subprocess.Popen(["explorer.exe", "ms-settings:windowsupdate"])
@@ -152,7 +152,6 @@ def updates(ctx, action: str):
             if hud is not None:
                 hud.say("Your app updates have finished." if code == 0 else
                         "App updates finished; some apps couldn't be updated.")
-        import threading
         threading.Thread(target=tell_when_done, daemon=True).start()
         return "Updating all apps in the background (no windows); I'll say when it's finished."
     return f"Unknown action {action!r}. Use one of: {', '.join(UPDATE_ACTIONS)}."

@@ -47,7 +47,9 @@ class DesktopError(Exception):
 class _UiaThread:
     """All UI Automation calls run on this one long-lived thread. UIA's COM objects belong to the thread (COM
     apartment) that created them: using them from short-lived tool threads crashes Python once the first thread
-    exits. Callers block until their call is done; the caller's cancel event is carried over."""
+    exits. Callers block until their call is done; the caller's cancel event is carried over. An app that has
+    hung can block UI Automation for good: that thread is then left behind and the next call gets a new one."""
+    LIMIT = 120.0
 
     def __init__(self):
         import queue
@@ -55,12 +57,12 @@ class _UiaThread:
         self.thread: threading.Thread | None = None
         self.start_lock = threading.Lock()
 
-    def _loop(self):
+    def _loop(self, q):
         import uiautomation as auto
         from ..core import runtime
         with auto.UIAutomationInitializerInThread(debug=False):
             while True:
-                fn, args, kwargs, cancel, box, done = self.q.get()
+                fn, args, kwargs, cancel, box, done = q.get()
                 runtime.bind(cancel)
                 try:
                     box["value"] = fn(*args, **kwargs)
@@ -76,15 +78,34 @@ class _UiaThread:
             return fn(*args, **kwargs)
         with self.start_lock:
             if self.thread is None or not self.thread.is_alive():
-                self.thread = threading.Thread(target=self._loop, name="uia", daemon=True)
+                self.thread = threading.Thread(target=self._loop, args=(self.q,), name="uia", daemon=True)
                 self.thread.start()
         box: dict = {}
         done = threading.Event()
-        self.q.put((fn, args, kwargs, runtime.current(), box, done))
-        done.wait()
+        q = self.q
+        q.put((fn, args, kwargs, runtime.current(), box, done))
+        end = time.time() + self.LIMIT
+        while not done.wait(0.1):
+            try:
+                runtime.check()
+            except BaseException:        # "stop": the call sees it too; only a hung one doesn't come back
+                if not done.wait(3):
+                    self._abandon(q)
+                raise
+            if time.time() > end:
+                self._abandon(q)
+                raise DesktopError("that app isn't responding, so its controls can't be read right now")
         if "error" in box:
             raise box["error"]
         return box.get("value")
+
+
+    def _abandon(self, q):
+        import queue
+        with self.start_lock:
+            if self.q is q:
+                self.q, self.thread = queue.Queue(), None
+        log.warning("UI Automation was stuck: starting a fresh thread")
 
 
 _UIA = _UiaThread()
@@ -168,6 +189,20 @@ def monitors() -> list[tuple[int, int, int, int]]:
     return found or [(0, 0, user32.GetSystemMetrics(0), user32.GetSystemMetrics(1))]
 
 
+def work_area(m: tuple[int, int, int, int]) -> tuple[int, int, int, int]:
+    """The part of a monitor that isn't covered by the taskbar."""
+    class INFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                    ("dwFlags", wintypes.DWORD)]
+    info = INFO(cbSize=ctypes.sizeof(INFO))
+    r = wintypes.RECT(*m)
+    user32.MonitorFromRect.restype = wintypes.HMONITOR
+    if not user32.GetMonitorInfoW(wintypes.HMONITOR(user32.MonitorFromRect(ctypes.byref(r), 2)), ctypes.byref(info)):
+        return m
+    k = info.rcWork
+    return k.left, k.top, k.right, k.bottom
+
+
 def _monitor_of(rect) -> int:
     cx, cy = (rect[0] + rect[2]) // 2, (rect[1] + rect[3]) // 2
     for i, m in enumerate(monitors(), 1):
@@ -237,10 +272,6 @@ def trading_guard(w: Win):
                            f"market tool for charts and analysis.")
 
 
-def _root(h) -> int:
-    return user32.GetAncestor(h, 3) or h          # GA_ROOTOWNER: a dialog's owner app window
-
-
 def focus(w: Win) -> bool:
     """Bring a window to the front. Never taps Alt when it's already in front (that opens the app's menu bar
     and the next keys would go to the menu)."""
@@ -298,7 +329,9 @@ def type_text(text: str, delay: float = 0.004):
         elif ch == "\t":
             seq = [(0x09, 0, 0), (0x09, 0, KEYUP)]
         else:
-            seq = [(0, ord(ch), UNICODE), (0, ord(ch), UNICODE | KEYUP)]
+            raw = ch.encode("utf-16-le")             # an emoji is two units, sent one after the other
+            units = [int.from_bytes(raw[i:i + 2], "little") for i in range(0, len(raw), 2)]
+            seq = [(0, u, UNICODE) for u in units] + [(0, u, UNICODE | KEYUP) for u in units]
         arr = (_INPUT * len(seq))()
         for i, (vk, scan, flags) in enumerate(seq):
             arr[i].type = 1
@@ -327,17 +360,18 @@ def window_action(w: Win, action: str, x: int | None = None, y: int | None = Non
                 if still else f"Closed {w.title}.")
     elif action in ("snap_left", "snap_right", "move", "move_to_monitor"):
         mons = monitors()
-        m = mons[(monitor or w.monitor) - 1] if (monitor or w.monitor) <= len(mons) else mons[0]
+        n = int(monitor or w.monitor)
+        m = work_area(mons[n - 1] if 1 <= n <= len(mons) else mons[0])
         user32.ShowWindow(h, 9)
+        cur = _rect(h)                     # after restoring: a minimised window reports -32000, -32000
         if action == "snap_left":
             x, y, width, height = m[0], m[1], (m[2] - m[0]) // 2, m[3] - m[1]
         elif action == "snap_right":
             x, y, width, height = m[0] + (m[2] - m[0]) // 2, m[1], (m[2] - m[0]) // 2, m[3] - m[1]
         elif action == "move_to_monitor":
-            cw, ch = w.rect[2] - w.rect[0], w.rect[3] - w.rect[1]
+            cw, ch = cur[2] - cur[0], cur[3] - cur[1]
             x, y, width, height = m[0] + 40, m[1] + 40, min(cw, m[2] - m[0] - 80), min(ch, m[3] - m[1] - 80)
         else:
-            cur = w.rect
             x = cur[0] if x is None else x
             y = cur[1] if y is None else y
             width = cur[2] - cur[0] if width is None else width
@@ -684,12 +718,6 @@ def act(ref: int, action: str, value: str = "") -> str:
     changed = "changed" if after != before else "unchanged"
     return (f"{how.capitalize()} {SHORT.get(r.ctype, r.ctype)} \"{r.name or r.aid}\". Before: {before}. "
             f"After: {after} ({changed}). Window now: \"{title_now}\"; in front: \"{front}\".")
-
-
-def _escape_keys(text: str) -> str:
-    """uiautomation's SendKeys treats {...} as key names: escape literal braces."""
-    return re.sub(r"[{}]", lambda m: "{" + m.group() + "}", text).replace("\r\n", "\n").replace("\n", "{Enter}")
-# (kept for callers that need uiautomation key syntax; plain text goes through type_text)
 
 
 @on_uia_thread

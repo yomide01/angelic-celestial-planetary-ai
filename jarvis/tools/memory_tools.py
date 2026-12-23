@@ -2,7 +2,7 @@
 import datetime
 
 from ..memory import CATEGORIES
-from . import tool
+from . import ask_if, tool
 
 
 @tool("remember", "Save a lasting fact about the user or their life (preferences, people, projects, routines, "
@@ -27,9 +27,8 @@ def recall(ctx, query: str):
     return "\n\n".join(out) or "Nothing found in memory."
 
 
-@tool("forget", "Delete a saved fact by its number.", {"fact_id": {"type": "integer"}}, ["fact_id"],
-      confirm=lambda a, ctx: __import__("jarvis.tools", fromlist=["ask_if"]).ask_if(
-          ctx, "ask_before_file_changes", f"Forget memory #{a.get('fact_id')}?"))
+@tool("forget", "Delete a saved fact by its number.", {"fact_id": {"type": "integer"}}, ["fact_id"], group="self",
+      confirm=lambda a, ctx: ask_if(ctx, "ask_before_file_changes", f"Forget memory #{a.get('fact_id')}?"))
 def forget(ctx, fact_id: int):
     return "Forgotten." if ctx.memory.forget(int(fact_id)) else "No memory with that number."
 
@@ -40,7 +39,7 @@ def forget(ctx, fact_id: int):
       "own mistake; list; remove (index from list).",
       {"action": {"type": "string", "enum": ["add", "list", "remove"]}, "text": {"type": "string"},
        "index": {"type": "integer"}},
-      ["action"])
+      ["action"], group="self")
 def lesson(ctx, action: str, text: str = "", index: int = 0):
     from .. import lessons
     if action == "add":

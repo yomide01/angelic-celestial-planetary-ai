@@ -16,7 +16,7 @@ import time
 import numpy as np
 
 from ..config import DATA
-from . import TOOLS, tool
+from . import tool
 
 log = logging.getLogger("junior.eyes")
 MODELS = DATA / "models" / "face"
@@ -118,12 +118,6 @@ class LiveEyes:
 
     def start(self):
         threading.Thread(target=self._run, name="eyes", daemon=True).start()
-
-    def latest(self, max_age: float = 1.5):
-        with self._cond:
-            if self.history and time.time() - self.history[-1][0] <= max_age:
-                return self.history[-1][1]
-        return None
 
     def next_frame(self, timeout: float = 3.0):
         """Wait for a fresh frame."""
@@ -317,7 +311,7 @@ def check_owner(ctx) -> bool | None:
                                              "close", "open"]},
        "question": {"type": "string"}, "name": {"type": "string", "description": "for learn/forget; default owner"},
        "seconds": {"type": "number", "description": "for watch: 2-10, default 4"}},
-      ["action"])
+      ["action"], group="camera")
 def eyes(ctx, action: str, question: str = "", name: str = "", seconds: float = 4):
     import cv2
     eng = engine()
@@ -395,7 +389,3 @@ def eyes(ctx, action: str, question: str = "", name: str = "", seconds: float = 
               f"{question or 'Describe who and what you see: people, objects, setting.'} Be specific and concise.")
     answer, _ = ctx.router.vision(prompt, buf.tobytes())
     return f"[{summary}]\n{answer}"
-
-
-# the old plain camera tool is replaced by `eyes`
-TOOLS.pop("look_through_camera", None)

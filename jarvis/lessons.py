@@ -24,10 +24,15 @@ SHOWN = 12        # put in the instructions (newest first)
 _lock = threading.Lock()
 
 CORRECTION = re.compile(
-    r"^\s*(no\b|nope|wrong|that'?s (wrong|not (it|what|right))|not that|i (said|meant|mean|asked)|actually\b|"
-    r"instead\b|you (should|shouldn'?t|didn'?t|forgot|did it wrong)|don'?t\b|do not\b|never\b|always\b|"
-    r"stop (doing|using)|why did you|that'?s not)", re.I)
+    r"^\s*(no\b[ ,.]+(?!problem|thanks|thank)|nope\b|wrong\b|that'?s (wrong|not (it|what|right))|not that\b|"
+    r"i (meant|mean)\b|instead\b|you (shouldn'?t|didn'?t|forgot|did it wrong)|stop (doing|using)|why did you)", re.I)
+RULE = re.compile(r"^\s*(?:(?:please|junior|and|also)\W+)*(always|never|from now on|next time|in future|remember to|"
+                  r"whenever i|when i (?:say|ask))\b", re.I)      # a standing rule, told directly
 SECRET = re.compile(r"pass(word|code)|\bpin\b|otp|cvv|card number|one-time code", re.I)
+
+
+COMMON = set("the and you your for that this not was but with what how can did does from have are open close make want "
+             "meant mean said please junior should would could just then".split())
 
 
 def _load() -> list[dict]:
@@ -69,12 +74,20 @@ def add(text: str, source: str = "correction") -> str:
 
 
 def from_correction(previous_request: str, correction: str):
-    """Called when the user's message corrects the previous request."""
-    correction = correction.split("\n\n[I said this while", 1)[0].strip()
-    if not previous_request or not CORRECTION.search(correction) or len(correction.split()) < 4:
-        return   # a bare "no" is usually an answer to a question, not a lesson
-    add(f'When asked "{previous_request[:160]}", the user corrected me: "{correction[:220]}". '
-        f"Do it their way next time.")
+    """Learn from the user's message when it states a standing rule, or corrects the request just before it (the two
+    must be about the same thing: "no, open YouTube" after a question about HDDs is a new request, not a lesson)."""
+    correction = correction.strip()
+    if len(correction.split()) < 4:
+        return   # a bare "no" is usually an answer to a question
+    if RULE.search(correction):
+        add(correction, source="told")
+        return
+    if not previous_request or not CORRECTION.search(correction):
+        return
+    shared = (_words(previous_request) & _words(correction)) - COMMON
+    if shared:
+        add(f'When asked "{previous_request[:160]}", the user corrected me: "{correction[:220]}". '
+            f"Do it their way next time.")
 
 
 def remove(index: int) -> str:

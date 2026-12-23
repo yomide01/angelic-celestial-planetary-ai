@@ -9,5 +9,5 @@ python -m pip install --upgrade pip
 pip install -r requirements.txt
 if not exist .env copy .env.example .env
 echo.
-echo Setup done. Next: open the .env file, paste your free API keys, then double-click start_jarvis.bat
+echo Setup done. Next: open the .env file, paste your free API keys, then double-click start_jarvis.bat (or run install_shortcuts.ps1 to start with Windows)
 pause

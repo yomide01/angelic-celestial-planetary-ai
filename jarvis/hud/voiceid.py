@@ -17,8 +17,8 @@ import numpy as np
 
 log = logging.getLogger("junior.voiceid")
 SR = 16000
-MODEL_URL = ("https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/"
-             "wespeaker_en_voxceleb_resnet34_LM.onnx")
+# The model file: github.com/k2-fsa/sherpa-onnx, release "speaker-recongition-models",
+# wespeaker_en_voxceleb_resnet34_LM.onnx
 
 
 class VoiceID:

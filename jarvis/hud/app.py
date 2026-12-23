@@ -46,17 +46,30 @@ KEY_PAGES = {
 TOOL_LABELS = {
     "laptop_info": "Checking the laptop", "list_folder": "Looking through files", "read_file": "Reading a file",
     "find_files": "Searching files", "write_file": "Writing a file", "move_path": "Moving files",
-    "delete_path": "Deleting", "list_open_apps": "Checking open apps", "run_powershell": "Running a command",
+    "delete_path": "Deleting", "copy_path": "Copying files", "zip_files": "Working with a zip",
+    "scan_folder": "Going through the folder", "run_powershell": "Running a command",
     "web_search": "Searching the web", "read_webpage": "Reading a web page", "browser": "Browsing",
-    "look_at_screen": "Looking at the screen", "mouse_keyboard": "Using mouse & keyboard",
-    "look_through_camera": "Looking through the camera", "remember": "Remembering", "recall": "Checking memory",
-    "forget": "Forgetting", "self_status": "Checking myself", "create_skill": "Building a new skill",
-    "note_improvement": "Noting an idea", "open_target": "Opening", "power": "Power", "updates": "Updates",
+    "look_at_screen": "Looking at the screen", "computer": "Using the computer", "eyes": "Looking",
+    "remember": "Remembering", "recall": "Checking memory", "forget": "Forgetting", "lesson": "Learning",
+    "self_status": "Checking myself", "create_skill": "Building a new skill", "open_target": "Opening",
+    "power": "Power", "updates": "Updates", "pc_settings": "Changing a setting", "clipboard": "Using the clipboard",
+    "take_screenshot": "Taking a screenshot", "set_wallpaper": "Changing the wallpaper",
+    "make_document": "Writing a document", "windows": "Arranging windows", "ui_tree": "Reading the app",
+    "ui_act": "Working in the app", "ui_wait": "Waiting for the app", "reminder": "Setting a reminder",
+    "battery_alert": "Battery alerts", "processes": "Checking running programs", "google": "Using Google",
+    "market": "Checking the market", "trade_execute": "Preparing an order", "sing": "Singing",
+    "play_music": "Finding the music", "plan": "Planning", "step": "Next step", "use_tools": "Getting the right tools",
+    "ask_user": "Asking you", "code_project": "Setting up the project", "code_run": "Running the code",
+    "code_agent": "Coding", "code_check": "Testing the code", "code_proposal": "Planning the build",
+    "ide": "Working in VS Code", "install": "Installing", "listening": "Adjusting my ears",
+    "learn_my_voice": "Learning your voice", "voice_status": "Checking my ears",
 }
-# While using these, Junior hides its dot and panel so they aren't on screen or in the way.
-# Junior steps out of the way only when it needs a clean look at (or the mouse on) your screen. Its browser
-# lives inside the chat panel, and opening/closing apps leaves the orb where it is.
-HIDE_TOOLS = {"look_at_screen", "mouse_keyboard"}
+# Junior steps out of the way only when it needs a clean look at your screen. Its browser lives inside the chat
+# panel, and opening/closing apps leaves the orb where it is.
+HIDE_TOOLS = {"look_at_screen", "take_screenshot"}
+# Mid-task, one or two stray words picked up by the microphone aren't a correction unless they sound like one.
+CORRECTS = re.compile(r"\b(no|not|don'?t|wrong|instead|actually|rather|meant|mean|change|make|use|also|and|add|skip|"
+                      r"undo|again|faster|slower|bigger|smaller|other|different|open|close|play|try|junior)\b", re.I)
 YES = re.compile(r"\b(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|allow|confirm|proceed|affirmative|correct|"
                  r"please do)\b", re.I)
 NO = re.compile(r"\b(no|nope|nah|don'?t|do not|stop|cancel|deny|never|wait)\b", re.I)
@@ -237,7 +250,9 @@ class Hud:
         if self._state_get("ears_off"):
             self.listener.wake_enabled = False            # you told Junior to stop listening: stays off
         self._current: str | None = None                  # the request being worked on right now
+        self._chain: list[str] = []                       # that request plus what it corrected, oldest first
         self._superseded = False                          # it was replaced by your correction
+        self._unfinished = ""                             # the job the last shutdown cut off, if any
         self.replying = False                             # the work is done; I'm just saying the answer
         self.ctx.extra["hud"] = self
         from ..screen_context import ScreenContext
@@ -811,6 +826,12 @@ class Hud:
                 self.stop()
                 self.listener.resume()
                 return
+            if self._side_answer(text, voice):
+                return
+            if voice and len(text.split()) <= 2 and not CORRECTS.search(text):
+                log.info("ignored a stray word mid-task: %r", text[:40])
+                self.listener.resume()
+                return
             log.info("correction while working on %r: %r", self._current[:60], text[:80])
             self._superseded = True
             self.agent.cancel.set()
@@ -821,13 +842,34 @@ class Hud:
                 so_far = orch.stop_report(self.agent.db, self.agent.task_id).replace("Okay, I stopped. ", "")
             except Exception:
                 so_far = ""
-            text = (f"{text}\n\n[I said this while you were still working on my previous request "
-                    f"(\"{self._current[:300]}\"), so you stopped that. Where it got to: {so_far} If this "
-                    f"corrects or changes it, redo the request the corrected way: keep what's still right, don't "
-                    f"repeat finished steps, and undo or redo only what the change affects. If it's something new, "
-                    f"just do this.]")
+            chain = list(dict.fromkeys(self._chain))[-3:]     # the request and its corrections, in your own words
+            context = ("[I said this while you were still working on my previous request (" +
+                       ", then ".join(f'"{c[:300]}"' for c in chain) + f"), so you stopped that. Where it got to: "
+                       f"{so_far} If this corrects or changes it, redo the request the corrected way: keep what's "
+                       "still right, don't repeat finished steps, and undo or redo only what the change affects. If "
+                       "it's something new, just do this.]")
             self.listener.resume()
+            self.jobs.put({"kind": "ask", "text": text, "voice": voice, "context": context, "chain": chain})
+            return
         self.jobs.put({"kind": "ask", "text": text, "voice": voice})
+
+    def _side_answer(self, text: str, voice: bool) -> bool:
+        """"What's the time?", "volume down" in the middle of a task: answered on the side, the task carries on."""
+        from .. import instant
+        if not instant.is_side_request(text):
+            return False
+
+        def run():
+            reply = instant.answer(text, self.ctx)
+            if reply:
+                self.memory.add_message("user", text)
+                self.memory.add_message("assistant", reply)
+                self.emit(type="reply", text=reply)
+                if voice:
+                    self._announce(reply)
+        threading.Thread(target=run, name="side-answer", daemon=True).start()
+        self.listener.resume()
+        return True
 
     def say(self, text: str):
         self.jobs.put({"kind": "say", "text": text})
@@ -878,8 +920,9 @@ class Hud:
                     # the ears stay on while Junior works, so you can stop or correct it mid-task (a spoken
                     # request leaves them in "busy" after recording: switch them back on here)
                     self._current, self._superseded = job["text"], False
+                    self._chain = [*job.get("chain", []), job["text"]]
                     self.listener.resume()
-                    follow = self._answer(job["text"], job["voice"])
+                    follow = self._answer(job["text"], job["voice"], job.get("context", ""))
             except Exception:
                 log.exception("job failed")
             finally:
@@ -904,11 +947,11 @@ class Hud:
                 if self.state != "error":
                     self.set_state("idle")
 
-    def _answer(self, text: str, voice: bool) -> bool:
+    def _answer(self, text: str, voice: bool, context: str = "") -> bool:
         self.set_state("thinking")
         failed = False
         try:
-            reply = self.agent.handle(text, voice=voice)
+            reply = self.agent.handle(text, voice=voice, context=context)
         except Exception as e:
             log.exception("agent failed")
             reply, failed = f"Sorry, something went wrong: {e}", True
@@ -916,7 +959,7 @@ class Hud:
         self.leave_stealth()
         b = self.agent.last_brain
         if b:
-            log.info("answered with %s (%s)", b.name, b.model)  # kept out of the chat: Junior is one mind
+            log.info("last model used: %s (%s)", b.name, b.model)  # kept out of the chat: Junior is one mind
         if stopped and self._superseded:
             return False          # replaced by your correction: say nothing, the next job takes over
         self.emit(type="reply", text=reply)
@@ -954,9 +997,9 @@ class Hud:
             self.emit(type="reply", text=f"🗓 Scheduled task #{item['id']}{rep}: {item['text']}{late}")
             threading.Thread(target=windows_notification, args=("AAT Junior - Scheduled task", item["text"] + late),
                              daemon=True).start()
-            self.jobs.put({"kind": "ask", "voice": not self.locked,
-                           "text": f"{item['text']}\n\n[This is scheduled task #{item['id']}{rep} that the user set "
-                                   f"up earlier{late}; it's due now: do it, then report the result briefly.]"})
+            self.jobs.put({"kind": "ask", "voice": not self.locked, "text": item["text"],
+                           "context": f"[This is scheduled task #{item['id']}{rep} that the user set up earlier{late}; "
+                                      "it's due now: do it, then report the result briefly.]"})
             return
         self.memory.add_message("assistant", f"[{label.lower()}] {item['text']}{late}")
         ring = item["kind"] in ("alarm", "timer") and not missed
@@ -1096,7 +1139,9 @@ class Hud:
         elif name == "install":
             title = f"install {args.get('package', '')} ({args.get('manager', '')})"
         else:
-            title = f"project {args.get('action', '')} {args.get('name', '')}".strip()
+            what = {"code_project": "project", "code_check": "checks", "code_agent": "coding", "ide": "VS Code",
+                    "code_proposal": "plan"}.get(name, name)
+            title = " ".join(str(x) for x in (what, args.get("action"), args.get("name") or args.get("project")) if x)
         self.emit(type="code", title=title[:200], out=str(out)[-4000:], project=proj,
                   files=self.project_files(proj), ok=not str(out).lower().startswith(("error", "refused")))
 
@@ -1188,7 +1233,7 @@ class Hud:
         self.emit(type="setup", brains=self.key_rows())
 
     def save_keys(self, keys: dict) -> str:
-        from ..brains import build_brains
+        from ..brains import build_brains, build_helpers, build_reserves
         allowed = {b.get("api_key_env") for b in self.cfg["brains"]}
         env_path = ROOT / ".env"
         lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
@@ -1211,7 +1256,9 @@ class Hud:
             return "Those didn't look like keys. Nothing saved."
         env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         log.info("saved %d API key(s)", changed)
-        self.router.brains = build_brains(self.cfg)
+        reserves = build_reserves(self.cfg) if self.cfg.get("reserve_helpers", True) else []
+        self.router.brains = build_brains(self.cfg) + reserves
+        self.ctx.extra["helpers"].brains = build_helpers(self.cfg)
         self.watcher.refresh_all(self.router.brains)
         ready = [f"{b.name} ({b.model})" for b in self.router.brains if b.ready()]
         trouble = [f"{b.name}: {b.state()}" for b in self.router.brains if b.api_key and not b.ready()]
@@ -1233,11 +1280,8 @@ class Hud:
                 except Exception as e:
                     log.info("face check skipped: %s", e)
             extra = " Good to see you." if seen else ""
-            if kind == "start":
-                from ..tasks import active
-                job = active()
-                if job:
-                    extra += f" I still have an unfinished job: {job['goal'][:80]}. Say continue to pick it up."
+            if kind == "start" and self._unfinished:
+                extra += f" I still have an unfinished job: {self._unfinished[:80]}. Say continue to pick it up."
             text = (f"Good {part}{who}. {self.short} is online.{extra}" if kind == "start"
                     else f"Welcome back{who}.{extra}")
             self.say(text)
@@ -1274,7 +1318,6 @@ class Hud:
 
     def _watch(self):
         from . import winutil
-        last_rect = None
         dead, seen_alive = 0, False
         while True:
             time.sleep(1.5)
@@ -1437,6 +1480,7 @@ class Hud:
         self.ctx.extra["handoff"] = self.handoff
         self.ctx.extra["on_plan"] = self.show_plan
         interrupted = self.agent.db.mark_interrupted()   # tasks cut off by the last shutdown / crash
+        self._unfinished = interrupted[0]["request"].split("\n")[0] if interrupted else ""
         try:
             self._start_scheduler()
         except Exception:

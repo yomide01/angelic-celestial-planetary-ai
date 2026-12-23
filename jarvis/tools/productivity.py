@@ -1,4 +1,4 @@
-"""Windows productivity: reminders / alarms / timers, battery alerts, running programs (processes) and CMD.
+"""Windows productivity: reminders / alarms / timers, battery alerts and running programs (processes).
 
 Calendar lives in the `google` tool (Google Calendar). The new Outlook app on this laptop has no automation
 interface, so Outlook's calendar isn't wired up.
@@ -6,7 +6,6 @@ interface, so Outlook's calendar isn't wired up.
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import time
 from datetime import datetime
@@ -286,34 +285,3 @@ def _safe(fn):
         return fn()
     except Exception:
         return ""
-
-
-# ── CMD ──
-CMD_READ_ONLY = re.compile(r"^\s*(dir|type|echo|ver|vol|where|tree|findstr|whoami|hostname|ipconfig|systeminfo|"
-                           r"ping|tracert|nslookup|netstat|tasklist|driverquery|getmac|path)\b", re.I)
-
-
-def cmd_read_only(command: str) -> bool:
-    from .shell import DANGER
-    return bool(CMD_READ_ONLY.match(command)) and not DANGER.search(command) and "&" not in command
-
-
-@tool("run_cmd",
-      "Run a classic Command Prompt (cmd.exe) command and get its output - for batch files and cmd-only commands. "
-      "Prefer run_powershell for everything else. Changes need approval like PowerShell.",
-      {"command": {"type": "string"}, "cwd": {"type": "string"},
-       "timeout_seconds": {"type": "integer", "description": "Default 60"}},
-      ["command"], group="productivity")
-def run_cmd(ctx, command: str, cwd: str = "", timeout_seconds: int = 60):
-    from ..util import run_process
-    from .shell import kills_junior
-    if kills_junior(command):
-        return ("Not run: that command would also stop me (I run as Python and draw myself with Edge WebView2). "
-                "Use processes end with a specific program instead.")
-    folder = os.path.expanduser(cwd) if cwd else os.path.expanduser("~")
-    if not os.path.isdir(folder):
-        return f"Error: no folder {folder}."
-    code, out, err = run_process(f'cmd.exe /d /s /c "{command}"', timeout=min(int(timeout_seconds or 60), 600),
-                                 cwd=folder)
-    out = truncate(((out or "") + ("\n" + err if (err or "").strip() else "")).strip(), 12000)
-    return f"(exit code {code})\n{out}" if out else f"(exit code {code}, no output)"

@@ -1,10 +1,9 @@
 """Desktop computer use: windows, the controls inside any app, and acting on them by name (UI Automation).
 
-Prefer these over mouse_keyboard + look_at_screen: they read the app's real controls and verify every action.
+They read the app's real controls and verify every action; `computer` is for apps that expose no controls.
 """
 from __future__ import annotations
 
-from ..config import DATA
 from ..env import desktop
 from ..env.desktop import DesktopError
 from . import tool
@@ -86,24 +85,3 @@ def ui_act(ctx, ref: int, action: str, value: str = ""):
                                        "seconds": {"type": "number"}}, ["window"], group="desktop")
 def ui_wait(ctx, window: str, name: str = "", seconds: float = 10):
     return desktop.wait_for(window, name, min(float(seconds or 10), 60))
-
-
-@tool("screen_marks", "A screenshot of an app window with a numbered box on every control (the same numbers ui_act "
-      "uses), looked at by your vision: ask a question like 'which number is the blue Export button?'. Use it when "
-      "ui_tree's names aren't enough to tell controls apart.",
-      {"window": {"type": "string"}, "question": {"type": "string"}}, ["question"], group="desktop")
-def screen_marks(ctx, question: str, window: str = ""):
-    try:
-        from ..env import marks
-        w = desktop.find_window(window)
-        desktop.trading_guard(w)
-        data, legend, _ = marks.marked_window(w)
-        (DATA / "captures").mkdir(parents=True, exist_ok=True)
-        (DATA / "captures" / "marks_latest.jpg").write_bytes(data)
-        prompt = (f"This is a screenshot of the window \"{w.title}\" with a numbered box on each control. "
-                  f"Controls (number, type, name, state):\n{legend[:5000]}\n\nQuestion: {question}\n"
-                  "Answer with the control numbers that matter.")
-        answer, _ = ctx.router.vision(prompt, data)
-        return answer
-    except Exception as e:
-        return _err(e)

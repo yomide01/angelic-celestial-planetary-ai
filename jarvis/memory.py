@@ -100,10 +100,6 @@ class Memory:
             return self.db.execute(f"SELECT id, category, text FROM facts WHERE category IN ({marks}) "
                                    f"ORDER BY id DESC LIMIT ?", (*ALWAYS_KNOWN, limit)).fetchall()
 
-    def all_facts(self) -> list[tuple[int, str, str]]:
-        with self.lock:
-            return self.db.execute("SELECT id, category, text FROM facts ORDER BY id").fetchall()
-
     def stats(self) -> dict:
         with self.lock:
             m = self.db.execute("SELECT COUNT(*) FROM messages").fetchone()[0]

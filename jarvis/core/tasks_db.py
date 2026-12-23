@@ -49,8 +49,8 @@ class TaskDB:
 
     def resumable(self, max_age_hours: float = 24) -> dict | None:
         """The most recent task, if it was left unfinished (interrupted, paused, stopped or incomplete)."""
-        last = self.recent_tasks(1)
-        t = last[0] if last else None
+        # an instant answer in between ("what's the time?") doesn't make it forget the job
+        t = next((x for x in self.recent_tasks(8) if x["kind"] != "instant"), None)
         if (t and t["status"] in ("interrupted", "paused", "cancelled", "incomplete", "failed")
                 and time.time() - t["updated"] < max_age_hours * 3600):
             return t
@@ -144,7 +144,7 @@ class TaskDB:
 
     def summary(self, task_id: int, limit: int = 12) -> str:
         """One line per action: what Junior did and how it ended (for history and reports)."""
-        acts = self.actions(task_id)
+        acts = [a for a in self.actions(task_id) if a["tool"] not in ("step", "plan", "use_tools")]
         mark = {"ok": "done", "error": "failed", "cancelled": "cancelled", "timeout": "timed out",
                 "denied": "not allowed", "refused": "refused"}
         lines = []

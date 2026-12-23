@@ -2,15 +2,15 @@
 from .. import laptop
 from . import tool
 
-SECTIONS = ["summary", "hardware", "storage", "battery", "network", "apps", "processes", "startup"]
+SECTIONS = ["summary", "hardware", "storage", "battery", "network", "apps", "startup"]
 
 
 @tool("laptop_info",
       "Facts about this laptop. section: summary (live status: time, CPU, RAM, battery, Wi-Fi), hardware (full "
-      "specs), storage, battery (charge + health), network, apps (installed programs), processes (top by memory), "
-      "startup (programs that run at boot). For anything else, use run_powershell.",
+      "specs), storage, battery (charge + health), network, apps (installed programs), startup (programs that run at "
+      "boot).",
       {"section": {"type": "string", "enum": SECTIONS},
-       "filter": {"type": "string", "description": "Optional text filter for apps/processes"}},
+       "filter": {"type": "string", "description": "Optional text filter for apps"}},
       ["section"])
 def laptop_info(ctx, section: str = "summary", filter: str = ""):
     if section == "summary":
@@ -25,8 +25,6 @@ def laptop_info(ctx, section: str = "summary", filter: str = ""):
         return laptop.network()
     if section == "apps":
         return laptop.installed_apps(filter)
-    if section == "processes":
-        return laptop.processes(filter)
     if section == "startup":
         return laptop.startup_items()
     return f"Unknown section. Use one of: {', '.join(SECTIONS)}"

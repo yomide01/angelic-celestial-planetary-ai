@@ -1,5 +1,5 @@
 """Phase 6 checks: time parsing, the reminder scheduler (firing, repeats, snooze, restarts, missed ones), battery
-alerts, and the reminder / processes / run_cmd tools. Offline; it starts and ends one throw-away process of its own.
+alerts, and the reminder and processes tools. Offline; it starts and ends one throw-away process of its own.
 Run:  .venv\\Scripts\\python tests\\test_productivity.py"""
 from __future__ import annotations
 
@@ -163,15 +163,6 @@ check("'no' leaves it running", "said no" in res and d2.poll() is None, res)
 d2.kill()
 ctx.confirm = lambda q: asked.append(q) or True
 
-asked.clear()
-res = run("run_cmd", command="ver")
-check("cmd: a read-only command runs without asking", "Windows" in res and not asked, res)
-res = run("run_cmd", command="echo hello & echo there")
-check("cmd: chained commands aren't treated as read-only", policy.classify("run_cmd", {"command": "echo a & del x"},
-                                                                          cfg).tier == "destructive")
-check("cmd: deleting asks first", policy.decide("run_cmd", {"command": "del C:\\x.txt"}, cfg).ask is not None)
-res = run("run_cmd", command="taskkill /im pythonw.exe /f")
-check("cmd: can't kill Junior", res.startswith("Not run"), res)
 ctx.extra["groups"] = {"productivity"}
 res = run("use_tools", set="productivity")
 check("use_tools on a set that's already there says so (no wasted steps)", "already unlocked" in res, res)

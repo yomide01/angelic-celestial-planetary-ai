@@ -17,8 +17,10 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -62,8 +64,8 @@ def _emit(ctx, proj: Path, title: str, out: str, ok: bool = True):
     if hud is None:
         return
     try:
-        hud.emit(type="code", title=("OpenCode: " + title)[:200], out=out[-4000:], project=proj.name,
-                 files=hud.project_files(proj.name) if hasattr(hud, "project_files") else [], ok=ok)
+        hud.emit(type="code", title=("OpenCode: " + title)[:200], out=out[-4000:], project=str(proj),
+                 files=hud.project_files(str(proj)) if hasattr(hud, "project_files") else [], ok=ok)
     except Exception:
         pass
 
@@ -87,17 +89,25 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
     p = subprocess.Popen(cmd, cwd=proj, env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", creationflags=0x08000000)
     res = {"model": model, "text": [], "tools": [], "errors": [], "tests": "", "tokens": 0}
-    start = time.time()
+    end = time.time() + timeout
+    lines: queue.Queue = queue.Queue()
+
+    def pump():
+        for ln in p.stdout:
+            lines.put(ln)
+        lines.put(None)
+    threading.Thread(target=pump, name="opencode-output", daemon=True).start()
     try:
-        for line in p.stdout:
-            try:
-                runtime.check()
-            except BaseException:
-                _kill(p)
-                raise
-            if time.time() - start > timeout:
-                _kill(p)
+        while True:                  # "stop" and the time limit work even while the agent is silent
+            runtime.check()
+            if time.time() > end:
                 res["errors"].append(f"stopped after {int(timeout)} s")
+                break
+            try:
+                line = lines.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if line is None:
                 break
             line = line.strip()
             if not line.startswith("{"):
@@ -127,7 +137,10 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
                 res["tokens"] += int((part.get("tokens") or {}).get("total") or 0)
             elif kind == "error" or ev.get("error"):
                 res["errors"].append(json.dumps(ev.get("error") or ev)[:400])
-        p.wait(timeout=30)
+        if time.time() < end:
+            p.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        pass                         # it finished talking but didn't exit: ended below
     finally:
         if p.poll() is None:
             _kill(p)
@@ -170,6 +183,7 @@ def _plan_first(args, ctx) -> str | None:
        "continue": {"type": "boolean"}},
       ["project", "task"], group="coding")
 def code_agent(ctx, project: str, task: str, model: str = "", **kw):
+    from ..core import runtime
     from .coding import _project
     exe = opencode_exe()
     if not exe:
@@ -178,7 +192,7 @@ def code_agent(ctx, project: str, task: str, model: str = "", **kw):
     proj = _project(project)
     if not proj.exists():
         return f"Error: {proj} doesn't exist. Create it first with code_project create."
-    ctx.extra["last_project"] = proj.name
+    ctx.extra["last_project"] = str(proj)
     cfg = (ctx.cfg.get("coding") or {})
     models = [model] if model else list(cfg.get("agent_models") or DEFAULT_MODELS)
     timeout = float(cfg.get("agent_timeout", 1200))
@@ -197,7 +211,7 @@ def code_agent(ctx, project: str, task: str, model: str = "", **kw):
             if offline and not res["tools"] and net_waits < 3:
                 net_waits += 1           # the internet dropped for a moment: wait and try again, same model
                 _emit(ctx, proj, "no internet - waiting to retry", "\n".join(res["errors"])[-500:], ok=False)
-                time.sleep(15)
+                runtime.sleep(15)
                 continue
             break
         tried.append(m)

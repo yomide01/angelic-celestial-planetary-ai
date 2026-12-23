@@ -15,10 +15,7 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
        "news": {"type": "boolean", "description": "Search recent news instead"}},
       ["query"])
 def web_search(ctx, query: str, max_results: int = 6, news: bool = False):
-    try:
-        from ddgs import DDGS
-    except ImportError:
-        from duckduckgo_search import DDGS  # older package name
+    from ddgs import DDGS
     with DDGS() as d:
         results = list((d.news if news else d.text)(query, max_results=max_results))
     if not results:
@@ -31,20 +28,46 @@ def web_search(ctx, query: str, max_results: int = 6, news: bool = False):
     return "\n".join(lines)
 
 
-@tool("read_webpage", "Fetch a web page and return its readable text.",
+@tool("read_webpage", "Read a web page or an online PDF: the main text without menus and ads. Several pages can be read "
+      "at once.",
       {"url": {"type": "string"}, "max_chars": {"type": "integer", "description": "Default 8000"}},
       ["url"])
 def read_webpage(ctx, url: str, max_chars: int = 8000):
-    from bs4 import BeautifulSoup
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
-    r = httpx.get(url, headers={"User-Agent": UA}, follow_redirects=True, timeout=25)
+    r = httpx.get(url, headers={"User-Agent": UA, "Accept-Language": "en"}, follow_redirects=True, timeout=25)
     ctype = r.headers.get("content-type", "")
-    if "html" not in ctype and "text" not in ctype:
+    if "pdf" in ctype or r.content[:5] == b"%PDF-":
+        import io
+
+        from pypdf import PdfReader
+        pages = PdfReader(io.BytesIO(r.content)).pages
+        return f"PDF, {len(pages)} pages\n{r.url}\n\n" + truncate("\n".join(p.extract_text() or "" for p in pages[:60]),
+                                                                  max_chars)
+    if "html" not in ctype and "text" not in ctype and "json" not in ctype and "xml" not in ctype:
         return f"{url} is not a web page ({ctype}, {len(r.content)} bytes)."
-    soup = BeautifulSoup(r.text, "html.parser")
-    for tag in soup(["script", "style", "noscript", "svg", "header", "footer", "nav", "form"]):
-        tag.decompose()
+    status = f" (the site answered {r.status_code})" if r.status_code >= 400 else ""
+    title, text = "", r.text
+    if "html" in ctype or "<html" in text[:2000].lower():
+        title, text = _readable(text, str(r.url))
+    if len(text) < 200 and "html" in ctype:
+        status += " (almost no text: it's probably built by scripts, so open it in your browser instead)"
+    return f"{title}{status}\n{r.url}\n\n{truncate(text, max_chars)}"
+
+
+def _readable(html: str, url: str) -> tuple[str, str]:
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(html, "html.parser")
     title = soup.title.get_text(strip=True) if soup.title else ""
-    text = "\n".join(line.strip() for line in soup.get_text("\n").splitlines() if line.strip())
-    return f"{title}\n{r.url}\n\n{truncate(text, max_chars)}"
+    try:
+        import trafilatura            # finds the article itself and keeps its headings, lists and tables
+        text = trafilatura.extract(html, url=url, include_tables=True, include_links=False, favor_recall=True,
+                                   output_format="markdown") or ""
+    except Exception:
+        text = ""
+    if len(text) < 300:               # not an article (a listing, a small page): all the visible text
+        for tag in soup(["script", "style", "noscript", "svg", "header", "footer", "nav", "form"]):
+            tag.decompose()
+        plain = "\n".join(line.strip() for line in soup.get_text("\n").splitlines() if line.strip())
+        text = plain if len(plain) > len(text) else text
+    return title, text

@@ -78,7 +78,8 @@ function showPermission(id, question) {
   actions.append(no, yes); card.append(actions);
   card.dataset.id = id;
   card.classList.remove('hidden');
-  yes.focus();
+  // never put the focus on Allow: an Enter meant for the chat box would approve it
+  if (document.activeElement !== $('input')) no.focus();
 }
 function answer(id, ok) { closeCard(); const a = api(); if (a) a.answer_permission(id, ok); }
 

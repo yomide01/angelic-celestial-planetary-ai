@@ -14,7 +14,6 @@ import os
 import re
 import threading
 import time
-from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -26,7 +25,18 @@ from openai import OpenAI
 from .util import fmt_seconds
 
 log = logging.getLogger("junior.brains")
-_POOL = cf.ThreadPoolExecutor(max_workers=8, thread_name_prefix="brain")
+_POOL = cf.ThreadPoolExecutor(max_workers=16, thread_name_prefix="brain")
+
+
+def is_free(base_url: str, model: str | None) -> bool:
+    """Free models only: the user has no budget. A paid model is never asked, whatever config.yaml says.
+    (Gemini and Groq keys without billing can't be charged; their paid-only models are refused here all the same.)"""
+    m = (model or "").lower()
+    if "openrouter.ai" in base_url:
+        return m.endswith(":free") or m == "openrouter/free"
+    if "googleapis.com" in base_url:
+        return not re.search(r"gemini-4-(carbon|neon|argon)|gemini-[\d.]+-pro\b", m)
+    return not re.search(r"api\.(openai|anthropic)\.com", base_url)      # these have no free tier
 
 
 @dataclass
@@ -61,6 +71,7 @@ class Brain:
     daily_limit: int | None = None  # requests a day, when known (from the provider's headers or config)
     daily_left: int | None = None
     used: int = 0            # answers given since Junior started
+    avg_seconds: float = 0.0  # how long this model usually takes (smoothed), so "slow" is judged per model
 
     @property
     def label(self) -> str:
@@ -82,13 +93,15 @@ class Brain:
     def ready(self, now: float | None = None) -> bool:
         now = now or time.time()
         return (self.disabled is None and bool(self.model) and self.cooldown_until <= now
-                and self.provider_rest(now) is None)
+                and is_free(self.base_url, self.model) and self.provider_rest(now) is None)
 
     def state(self) -> str:
         if self.disabled:
             return f"off: {self.disabled}"
         if not self.model:
             return "no model picked yet"
+        if not is_free(self.base_url, self.model):
+            return "off: not a free model"
         pr = self.provider_rest()
         left = self.cooldown_until - time.time()
         if pr and pr[0] - time.time() > left:
@@ -212,6 +225,19 @@ def _retry_after(exc: Exception, text: str) -> float | None:
     return None
 
 
+MIN_TPM = 2000     # no provider has a usable model with fewer tokens a minute: a smaller number is a misread message
+
+
+def _tpm_from_error(detail: str) -> tuple[int, int] | None:
+    """(limit, requested) from Groq's "tokens per minute (TPM): Limit 8000, Requested 9512"; None if the message
+    is about something else (requests, output tokens...) or the numbers make no sense."""
+    m = re.search(r"\(TPM\)\D{0,4}limit\D{0,3}([\d,]+)\D{1,24}requested\D{0,3}([\d,]+)", detail, re.I)
+    if not m:
+        return None
+    limit, asked = (int(g.replace(",", "") or 0) for g in m.groups())
+    return (limit, asked) if limit >= MIN_TPM and asked > limit else None
+
+
 def _duration(v: str | None) -> float | None:
     """Groq-style durations in headers: '18h14m24s', '577ms', '7.66s'."""
     if not v:
@@ -315,8 +341,15 @@ class BrainRouter:
         self.max_hedges = 1
         self.band = 0.5         # models within this score of the best share the work (spreads the free quotas)
         self.slow_rest = 45.0   # a brain that lost a race: just that model, briefly
+        self.min_hedge = 6.0    # a model that normally answers in 2 s gets company after 6 s, not 15
         self.stick_for = 90.0   # the brain that just answered keeps the next steps of the task
         self._load_rests()
+
+    def _hedge_delay(self, brain: Brain) -> float:
+        """How long to wait before asking a second model too: about 2.5x this model's usual time."""
+        if not brain.avg_seconds:
+            return self.hedge_after
+        return min(self.hedge_after, max(self.min_hedge, 2.5 * brain.avg_seconds))
 
     # ── remembering used-up quotas across restarts ──
     def _load_rests(self):
@@ -450,6 +483,7 @@ class BrainRouter:
             kwargs["extra_body"] = brain.extra
         est_in = est_tokens(messages) + (est_tokens(tools) if tools else 0)
         brain._last_est = est_in
+        t0 = time.time()
         if brain.tpm_limit and est_in * brain.token_ratio + out_tokens > brain.tpm_limit:
             # it can't fit in the provider's per-minute limit: don't spend a request finding that out
             raise TooLarge(f"needs about {int(est_in * brain.token_ratio + out_tokens)} tokens; "
@@ -461,6 +495,8 @@ class BrainRouter:
             resp = raw.parse()
         else:
             resp = brain.client.chat.completions.create(**kwargs)
+        took = time.time() - t0
+        brain.avg_seconds = 0.7 * brain.avg_seconds + 0.3 * took if brain.avg_seconds else took
         usage = getattr(resp, "usage", None)
         real = getattr(usage, "prompt_tokens", None) if usage is not None else None
         if isinstance(real, int) and real > 0 and est_in > 200:
@@ -475,10 +511,12 @@ class BrainRouter:
             raise EmptyResponse(f"provider returned an empty message ({choices[0].finish_reason})")
         return resp
 
-    def complete(self, build_messages: Callable[[Brain], list], tools: list | None = None,
+    def complete(self, build_messages: Callable[[Brain], list], tools: list | Callable | None = None,
                  need_vision: bool = False, max_tokens: int | None = None, cancel: threading.Event | None = None,
                  stick: bool = False, role: str | None = None, prefer_not: frozenset = frozenset()):
         """Send a chat request to the best available brain. Returns (brain, response).
+
+        `tools` is a list, or a function of the brain (small models get a shorter list that fits them).
 
         Speed: the best brain gets the first `hedge_after` seconds. If it hasn't answered by then, the next
         brain from another provider is asked too, and whichever answers first wins. The slower one then
@@ -490,6 +528,15 @@ class BrainRouter:
         pending: dict[cf.Future, Brain] = {}
         hedge_at = float("inf")
         hedges = 0
+        failed_groups: dict[str, int] = {}     # provider slot -> overloads seen during this request
+
+        def ask(b: Brain) -> cf.Future:
+            return _POOL.submit(self._call, b, build_messages(b), tools(b) if callable(tools) else tools, max_tokens)
+
+        def congested() -> set[str]:
+            """Providers that were overloaded twice just now: their sister models usually are too, so go to
+            another provider instead of trying each of them in turn."""
+            return {g for g, n in failed_groups.items() if n >= 2}
 
         def nap(seconds: float):   # a wait you can cut short by stopping or correcting Junior
             end = time.time() + seconds
@@ -502,7 +549,8 @@ class BrainRouter:
             if cancel is not None and cancel.is_set():
                 raise AllBrainsBusy("Okay, I stopped.")
             if not pending:
-                brain = self._next(need_vision, skip, stick=stick, role=role, prefer_not=prefer_not)
+                brain = self._next(need_vision, skip, avoid_groups=congested(), stick=stick, role=role,
+                                   prefer_not=prefer_not)
                 if brain is None:
                     # Every brain is resting. Free tiers often recover in seconds: wait if it's short.
                     soon = [b.cooldown_until - time.time() for b in self.brains
@@ -514,8 +562,8 @@ class BrainRouter:
                         waited += pause
                         continue
                     break
-                pending[_POOL.submit(self._call, brain, build_messages(brain), tools, max_tokens)] = brain
-                hedge_at = time.time() + (self.hedge_after if hedges < self.max_hedges else float("inf"))
+                pending[ask(brain)] = brain
+                hedge_at = time.time() + (self._hedge_delay(brain) if hedges < self.max_hedges else float("inf"))
             while True:   # wait for an answer, the time to ask a second brain, or you stopping me
                 timeout = None if hedge_at == float("inf") else max(0.0, hedge_at - time.time())
                 if cancel is not None:
@@ -535,7 +583,7 @@ class BrainRouter:
                 hedge_at = time.time() + self.hedge_after if hedges < self.max_hedges else float("inf")
                 if other is not None:
                     log.info("%s is slow; asking %s too", ", ".join(b.name for b in pending.values()), other.name)
-                    pending[_POOL.submit(self._call, other, build_messages(other), tools, max_tokens)] = other
+                    pending[ask(other)] = other
                 continue
             for fut in done:
                 brain = pending.pop(fut)
@@ -545,6 +593,8 @@ class BrainRouter:
                     kind, wait, detail = classify(exc)
                     problems.append(f"{brain.name}: {FRIENDLY.get(kind, kind)}")
                     log.info("%s failed: %s (%s)", brain.name, kind, detail[:160])
+                    if kind in ("server", "slow"):
+                        failed_groups[brain.group] = failed_groups.get(brain.group, 0) + 1
                     if (kind == "rate_limit" and wait <= 8 and not repicks.get("short:" + brain.name)
                             and not pending and self._next(need_vision, skip | {brain.name}) is None):
                         # a per-minute limit that clears in seconds, and nobody else free: wait for it
@@ -606,10 +656,9 @@ class BrainRouter:
             skip.add(brain.name)  # just for this request
             # Groq says the real numbers ("Limit 8000, Requested 9512"): learn them, so the next prompt is cut
             # to fit instead of being refused again
-            m = re.search(r"limit\D{0,3}(\d+)\D{1,12}requested\D{0,3}(\d+)", detail, re.I)
+            m = _tpm_from_error(detail)
             if m:
-                limit, asked = int(m.group(1)), int(m.group(2))
-                brain.tpm_limit = brain.tpm_limit or limit
+                brain.tpm_limit, asked = m
                 est = getattr(brain, "_last_est", 0)
                 if est > 200:
                     brain.token_ratio = min(3.0, max(brain.token_ratio, asked / est * 1.05))

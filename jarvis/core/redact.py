@@ -57,6 +57,14 @@ def _luhn(digits: str) -> bool:
     return total % 10 == 0
 
 
+def _hide(m) -> str:
+    """"password is X" / "pin: X" hide any X; "password X" only when X looks like one (it has a digit or symbol),
+    so ordinary talk ("password manager", "pin the tab") stays readable in Junior's memory."""
+    if not m.group(2).strip() and not re.search(r"[\d@#$%^&*!]", m.group(3)):
+        return m.group(0)
+    return f"{m.group(1)}{m.group(2)}[hidden]"
+
+
 def redact(text) -> str:
     if text is None:
         return ""
@@ -68,7 +76,7 @@ def redact(text) -> str:
             s = s.replace(value, f"[secret:{name}]")
     for rx in SHAPES:
         s = rx.sub(lambda m: m.group(0).replace(m.group(1), "[secret]") if m.re.groups else "[secret]", s)
-    s = CREDENTIAL.sub(lambda m: f"{m.group(1)}{m.group(2)}[hidden]", s)
+    s = CREDENTIAL.sub(_hide, s)
 
     def card(m):
         digits = re.sub(r"\D", "", m.group(0))

@@ -76,7 +76,10 @@ def main():
         cv.coords(arrow, *[v + (x if i % 2 == 0 else y) for i, v in enumerate(arrow_shape)])
         cv.coords(tag, x + 16, y + 20)
 
+    shown = [False]
+
     def visible(on: bool):
+        shown[0] = on
         st = "normal" if on else "hidden"
         for item in (*border, banner_bg, banner, arrow, tag):
             cv.itemconfigure(item, state=st)
@@ -138,7 +141,7 @@ def main():
             cv.coords(r[0], r[1] - rad, r[2] - rad, r[1] + rad, r[2] + rad)
         cv.tag_raise(arrow)
         cv.tag_raise(tag)
-        root.after(15, tick)
+        root.after(15 if shown[0] or ripples else 80, tick)    # hidden: hardly any work
     root.after(15, tick)
     root.mainloop()
 

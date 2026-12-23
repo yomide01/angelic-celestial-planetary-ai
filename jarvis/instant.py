@@ -1,0 +1,267 @@
+"""Instant answers and actions: the everyday requests that need no AI model at all.
+
+"What's my battery?", "volume up", "mute", "lock the laptop", "open Notepad", "set a timer for 10 minutes" are done
+here directly in a few milliseconds, with the real value read from the laptop. They keep working when every AI
+service is busy or the internet is down, and they never spend the free quotas.
+
+The rule that keeps this safe: a pattern must match the WHOLE request (after polite words are removed). Anything
+extra ("open Notepad and write a poem") doesn't match and goes to the thinking loop as usual. Actions go through
+tools.run_tool, so the safety policy, the audit log and the task record apply exactly as when a model asks.
+"""
+from __future__ import annotations
+
+import datetime
+import re
+
+POLITE = re.compile(r"^\W*(?:(?:please|junior|hey|hi|ok(?:ay)?|so|now|um+|uh+|can you|could you|would you|will you|"
+                    r"help me(?: to)?|i want you to|i need you to|just|kindly|quickly|tell me|do you know|"
+                    r"let me know)\b\W*)+", re.I)
+TAIL = re.compile(r"(?:\W+(?:please|junior|now|right now|for me|at the moment|currently|again|thanks?|thank you))+\W*$",
+                  re.I)
+NUMS = {"zero": 0, "five": 5, "ten": 10, "fifteen": 15, "twenty": 20, "twenty five": 25, "thirty": 30, "forty": 40,
+        "fifty": 50, "half": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100,
+        "a hundred": 100, "one hundred": 100, "full": 100, "max": 100, "maximum": 100}
+NUM = r"(\d{1,3}|" + "|".join(sorted(NUMS, key=len, reverse=True)) + r")"
+MY = r"(?:the |my |your |this )?"
+PC = r"(?:(?:the |my |this )?(?:laptop|computer|pc|system|screen|machine))"
+
+
+def _clean(text: str) -> str:
+    t = re.sub(r"\s+", " ", (text or "").strip()).rstrip(" .!?,")
+    t = POLITE.sub("", t)
+    return TAIL.sub("", t).strip(" .!?,").lower().replace("\u2019", "'")
+
+
+def _num(s: str) -> int:
+    return int(s) if s.isdigit() else NUMS[s]
+
+
+def _battery(run, m):
+    import psutil
+    b = psutil.sensors_battery()
+    if b is None:
+        return "I can't find a battery on this laptop."
+    left = ""
+    if not b.power_plugged and 0 < b.secsleft < 86400:
+        left = f", about {b.secsleft // 3600} h {b.secsleft % 3600 // 60} min left"
+    return f"Your battery is at {b.percent:.0f}%, {'plugged in' if b.power_plugged else 'not charging' + left}."
+
+
+def _time(run, m):
+    return f"It's {datetime.datetime.now():%H:%M}."
+
+
+def _date(run, m):
+    d = datetime.datetime.now()
+    return f"Today is {d:%A}, {d.day} {d:%B %Y}."
+
+
+def _disk(run, m):
+    import psutil
+    parts = []
+    for p in psutil.disk_partitions(all=False):
+        try:
+            u = psutil.disk_usage(p.mountpoint)
+        except OSError:
+            continue
+        parts.append(f"{p.device.rstrip(chr(92))} has {u.free / 2**30:.0f} GB free of {u.total / 2**30:.0f} GB")
+    return "Drive " + "; ".join(parts) + "." if parts else "I couldn't read the drives."
+
+
+def _ram(run, m):
+    import psutil
+    v = psutil.virtual_memory()
+    return (f"{v.used / 2**30:.1f} of {v.total / 2**30:.1f} GB of memory is in use ({v.percent:.0f}%), "
+            f"and the processor is at {psutil.cpu_percent(0.3):.0f}%.")
+
+
+def _wifi(run, m):
+    from .laptop import wifi_name
+    n = wifi_name()
+    return f"You're connected to {n}." if n else "You're not connected to Wi-Fi."
+
+
+def _volume(action, **kw):
+    def go(run, m):
+        out = run("pc_settings", {"what": "volume", "action": action, **kw})
+        got = re.search(r"-> (\d+)%", out)
+        if got:
+            return f"Volume {got.group(1)}%."
+        return {"mute": "Muted.", "unmute": "Sound is back on."}.get(action, out) if not out.startswith("Error") else None
+    return go
+
+
+def _level(what):
+    def go(run, m):
+        level = max(0, min(100, _num(m.group("n"))))
+        out = run("pc_settings", {"what": what, "action": "set", "level": level})
+        got = re.search(r"-> (\d+)%", out)
+        return f"{what.capitalize()} {got.group(1)}%." if got else (None if out.startswith("Error") else out)
+    return go
+
+
+def _bright(action):
+    def go(run, m):
+        out = run("pc_settings", {"what": "brightness", "action": action, "step": 20})
+        got = re.search(r"-> (\d+)%", out)
+        return f"Brightness {got.group(1)}%." if got else (None if out.startswith("Error") else out)
+    return go
+
+
+def _media(action, said):
+    def go(run, m):
+        out = run("pc_settings", {"what": "media", "action": action})
+        return said if out.startswith("Pressed") else None
+    return go
+
+
+def _power(action, said):
+    def go(run, m):
+        out = run("power", {"action": action})
+        return said if out.startswith(("Locking", "The laptop will", "Cancelled", "Signing")) else out
+    return go
+
+
+def _open(run, m):
+    name = m.group("app").strip()
+    from .tools.apps import match
+    app, _ = match(name)
+    if not app or not app["Name"].casefold().startswith(name.casefold()):
+        return None
+    out = run("open_app", {"name": app["Name"]})
+    return f"{app['Name']} is opening." if out.startswith("Opened") else None
+
+
+def _close(run, m):
+    from .tools.apps import running
+    name = m.group("app").strip()
+    if not running(name):
+        return None
+    out = run("close_app", {"name": name})
+    return f"Closed {name}." if out.startswith("Closed") else out
+
+
+def _timer(run, m):
+    span = m.group("t").strip()
+    out = run("reminder", {"action": "add", "kind": "timer", "when": f"in {span}", "text": f"{span} timer"})
+    return f"Timer set for {span}." if out.startswith("Set:") else None
+
+
+def _alarm(run, m):
+    out = run("reminder", {"action": "add", "kind": "alarm", "when": m.group("t").strip(), "text": "Alarm"})
+    got = re.search(r"alarm (.+?): Alarm", out)
+    return f"Alarm set {got.group(1)}." if out.startswith("Set:") and got else None
+
+
+RULES: list[tuple[str, object]] = [
+    (r"(?:what(?:'s| is)? (?:the )?time(?: is it)?|what time is it|(?:the )?(?:current )?time|"
+     r"what does the clock say)", _time),
+    (r"(?:what(?:'s| is)? (?:the |today'?s )?(?:date|day)(?: (?:is it|today|is today))?|what day is (?:it|today)(?: today)?|"
+     r"(?:today'?s|the) date)", _date),
+    (rf"(?:what(?:'s| is)?|how(?:'s| is)?|check|show)?\s*{MY}(?:laptop'?s? |computer'?s? |pc'?s? )?battery"
+     r"(?: (?:level|percent(?:age)?|status|life|left|charge|like|at|doing))*", _battery),
+    (r"how much (?:battery|charge|power) (?:do i have|is|have i got|have we got|does it have)(?: left| remaining)?", _battery),
+    (r"(?:is|am) (?:my |the )?(?:laptop|battery|computer|pc|i) (?:plugged in|charging)", _battery),
+    (rf"(?:how much )?(?:free )?(?:disk |storage |hard ?drive )?space (?:do i have|is|have i got)(?: left| free)?"
+     rf"(?: on {PC})?", _disk),
+    (rf"(?:what(?:'s| is)?|check) {MY}(?:storage|disk space|free space)(?: (?:like|left|status))?", _disk),
+    (rf"(?:what(?:'s| is)?|check|how much) {MY}(?:ram|memory|cpu)(?: (?:usage|use|is in use|is used|am i using))?", _ram),
+    (r"(?:what|which) (?:wi-?fi|network) (?:am i|is it|are we|is my laptop) (?:on|connected to|using)", _wifi),
+    (r"am i (?:online|connected(?: to (?:the )?(?:wi-?fi|internet))?)", _wifi),
+    (r"(?:un-?mute|turn (?:the )?sound (?:back )?on)(?: (?:it|the sound|the volume|the laptop|my laptop))?", _volume("unmute")),
+    (r"(?:mute|silence)(?: (?:it|the sound|the volume|the laptop|my laptop|sound))?|turn (?:the )?sound off",
+     _volume("mute")),
+    (rf"(?:(?:set|put|turn|change|make) )?{MY}(?:volume|sound) (?:to|at) {NUM.replace('(', '(?P<n>', 1)} ?(?:%|per ?cent)?",
+     _level("volume")),
+    (rf"(?:(?:turn|put|push|bring) )?{MY}(?:volume|sound) up|(?:turn|put) (?:it |up )(?:up |the volume|the sound)|"
+     rf"(?:increase|raise) {MY}(?:volume|sound)|(?:make it )?louder", _volume("up", step=10)),
+    (rf"(?:(?:turn|put|bring) )?{MY}(?:volume|sound) down|(?:turn|put) (?:it |down )(?:down |the volume|the sound)|"
+     rf"(?:reduce|lower|decrease) {MY}(?:volume|sound)|(?:make it )?quieter", _volume("down", step=10)),
+    (rf"(?:(?:set|put|turn|change|make) )?{MY}(?:screen )?brightness (?:to|at) "
+     rf"{NUM.replace('(', '(?P<n>', 1)} ?(?:%|per ?cent)?", _level("brightness")),
+    (rf"(?:(?:turn|put) )?{MY}(?:screen )?brightness up|(?:increase|raise) {MY}(?:screen )?brightness|"
+     r"(?:make )?(?:the |my )?screen brighter|brighter", _bright("up")),
+    (rf"(?:(?:turn|put) )?{MY}(?:screen )?brightness down|(?:reduce|lower|decrease) {MY}(?:screen )?brightness|"
+     r"(?:make )?(?:the |my )?screen (?:dimmer|darker)|dim (?:the |my )?screen|dimmer", _bright("down")),
+    (r"(?:pause|resume|unpause)(?: (?:the |my )?(?:music|song|video|media|it))|play/pause", _media("play_pause", "Done.")),
+    (r"(?:play |skip (?:to )?)?(?:the )?next (?:song|track)|skip (?:this |the )?(?:song|track)",
+     _media("next", "Next track.")),
+    (r"(?:play |go back to )?(?:the )?previous (?:song|track)", _media("previous", "Previous track.")),
+    (rf"lock (?:up )?{PC}|lock it", _power("lock", "Locking the laptop.")),
+    (rf"(?:put {PC} to sleep|sleep {PC})", _power("sleep", "Going to sleep in a few seconds.")),
+    (r"(?:cancel|stop|abort) (?:the |that )?(?:shut ?down|restart|reboot)", _power("cancel", "Cancelled the shutdown.")),
+    (r"(?:set|start|give me|put) (?:a |an |me a )?(?:timer (?:for|of) (?P<t>.+)|(?P<t2>.+?) timer)", _timer),
+    (r"(?:set|put) (?:an? )?alarm (?:for|at) (?P<t>.+)|wake me (?:up )?(?:at|by) (?P<t2>.+)", _alarm),
+    (r"(?:open|launch|start)(?: up)? (?P<app>[\w .+&'-]{2,40})", _open),
+    (r"(?:close|quit|exit) (?P<app>[\w .+&'-]{2,40})", _close),
+]
+# "open X and ...", a folder, a site, "close it": the thinking loop works those out
+_NOT_AN_APP = re.compile(r"\b(and|then|in|on|with|to|from|for|folder|file|website|site|browser|page|window|tab|my|your|"
+                         r"it|this|that|the|all|every\w*|current|new)\b|\.\w{2,4}$|/", re.I)
+
+
+def _has_time(m) -> bool:
+    from .core import when
+    return bool(when.duration(m.group("t")))
+
+
+def _is_app(m) -> bool:
+    name = m.group("app")
+    return len(name.split()) <= 4 and not _NOT_AN_APP.search(name)
+
+
+WHOLE = {_open: _is_app, _close: _is_app, _timer: _has_time}      # what the captured words must look like
+_COMPILED = [(re.compile(p, re.I), fn) for p, fn in RULES]
+
+
+class _Match:
+    """A regex match where the group `t` also covers its alternative `t2`."""
+
+    def __init__(self, m):
+        self.m = m
+
+    def group(self, name):
+        d = self.m.groupdict()
+        return d.get(name) if d.get(name) is not None else d.get(name + "2")
+
+
+def find(text: str):
+    """(handler, match) when the whole request is one of the instant ones, else None."""
+    t = _clean(text)
+    if not t or len(t) > 80 or "\n" in (text or "").strip():
+        return None
+    for pat, fn in _COMPILED:
+        m = pat.fullmatch(t)
+        if m and WHOLE.get(fn, lambda m: True)(_Match(m)):
+            return fn, _Match(m)
+    return None
+
+
+def is_side_request(text: str) -> bool:
+    """A quick question or setting that can be handled while another task keeps running. Opening, closing and
+    locking things could be a correction of that task, so those aren't."""
+    hit = find(text)
+    return hit is not None and not re.match(r"(open|launch|start|close|quit|exit|lock|put|sleep|play|skip)\b",
+                                            _clean(text)) or bool(hit and hit[0] in (_timer, _alarm))
+
+
+def is_complete(text: str) -> bool:
+    """Nothing could sensibly follow ("what's the time", "mute"): no need to wait for more speech."""
+    hit = find(text)
+    return hit is not None and not hit[1].m.groupdict()
+
+
+def answer(text: str, ctx) -> str | None:
+    """Do it / answer it right away. None = not an instant request, or it didn't work out: let a brain handle it."""
+    hit = find(text)
+    if hit is None:
+        return None
+    from . import tools as toolreg
+    fn, m = hit
+    try:
+        out = fn(lambda name, args: toolreg.run_tool(name, args, ctx), m)
+    except Exception:
+        import logging
+        logging.getLogger("junior.instant").exception("instant answer failed for %r", text[:60])
+        return None
+    return out or None
