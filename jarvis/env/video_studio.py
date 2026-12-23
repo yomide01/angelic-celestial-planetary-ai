@@ -101,8 +101,10 @@ def is_link(source: str) -> bool:
 
 def _ydl(**more):
     import yt_dlp
+    from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+    FFmpegPostProcessor._ffmpeg_location.set(ffmpeg())       # the option alone isn't seen by the part that fetches only a stretch
     return yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True, "ffmpeg_location": ffmpeg(), "retries": 10,
-                             "fragment_retries": 20, "socket_timeout": 30, "logger": log, **more})
+                             "fragment_retries": 20, "socket_timeout": 30, "logger": log, "js_runtimes": {"deno": {}, "node": {}}, **more})
 
 
 def about_link(url: str) -> dict:
