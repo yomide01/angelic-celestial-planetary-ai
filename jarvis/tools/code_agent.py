@@ -18,9 +18,11 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from . import gate, tool
@@ -30,6 +32,12 @@ DEFAULT_MODELS = ["opencode/deepseek-v4.1-flash-free", "opencode/glm-5.3-flash-f
 DENY = ["git push*", "git reset --hard*", "rm -rf*", "rm -r *", "rmdir /s*", "rd /s*", "del /s*", "del /q /s*",
         "Remove-Item*-Recurse*", "format *", "shutdown*", "Restart-Computer*", "Stop-Computer*", "reg delete*",
         "*config.yaml*", "*AI BOT*", "*\\.junior\\*", "curl*| *sh*", "iwr*|*iex*"]
+
+
+CODE = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".html", ".css", ".json", ".java", ".c", ".cpp", ".cs", ".go", ".rs", ".php", ".sql",
+        ".mq5", ".mqh", ".ps1", ".sh", ".vue", ".svelte", ".yaml", ".yml", ".toml", ".md"}
+ONLY_LOOKING = re.compile(r"^\W*(explain|review|describe|read|look|find|check|why|what|how|list|summari[sz]e)\b", re.I)
+_offer: dict = {"at": 0.0, "models": []}
 
 
 def opencode_exe() -> str | None:
@@ -69,16 +77,6 @@ def _emit(ctx, proj: Path, title: str, out: str, ok: bool = True):
         pass
 
 
-def _changed(proj: Path) -> str:
-    try:
-        r = subprocess.run(["git", "status", "--porcelain"], cwd=proj, capture_output=True, text=True, timeout=20,
-                           creationflags=0x08000000)
-        lines = [ln for ln in r.stdout.splitlines() if ln.strip()]
-        return "\n".join(lines[:40]) if lines else "(no changes git can see)"
-    except Exception:
-        return "(git status unavailable)"
-
-
 def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, timeout: float) -> dict:
     from ..core import runtime
     cmd = [exe, "run", "--format", "json", "--model", model, "--dir", str(proj)]
@@ -87,7 +85,7 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
     cmd.append(task)
     p = subprocess.Popen(cmd, cwd=proj, env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", creationflags=0x08000000)
-    res = {"model": model, "text": [], "tools": [], "errors": [], "tests": "", "tokens": 0, "late": False}
+    res = {"model": model, "text": [], "tools": [], "errors": [], "tests": "", "tokens": 0, "late": False, "closed": False}
     end = runtime.awake() + timeout
     lines: queue.Queue = queue.Queue()
 
@@ -121,6 +119,7 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
             part = ev.get("part") or {}
             kind = ev.get("type")
             if kind == "tool_use":
+                res["closed"] = False
                 st = part.get("state") or {}
                 name, inp = part.get("tool", "?"), st.get("input") or {}
                 out = str(st.get("output") or st.get("error") or "")
@@ -132,6 +131,7 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
                       ok=st.get("status") != "error")
             elif kind == "text" and part.get("text"):
                 res["text"].append(part["text"])
+                res["closed"] = True             # it ended with words, not in the middle of the work
                 _emit(ctx, proj, "says", part["text"])
             elif kind == "step_finish":
                 res["tokens"] += int((part.get("tokens") or {}).get("total") or 0)
@@ -146,6 +146,37 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
             _kill(p)
     res["code"] = p.returncode
     return res
+
+
+def _sources(proj: Path) -> dict:
+    """The project's own code files with size and time: what really changed, whatever the agent says."""
+    from .coding import SKIP_DIRS
+    out = {}
+    for f in proj.rglob("*"):
+        if f.suffix.lower() in CODE and not any(p in SKIP_DIRS for p in f.relative_to(proj).parts):
+            try:
+                st = f.stat()
+                out[str(f.relative_to(proj))] = (st.st_size, st.st_mtime)
+            except OSError:
+                pass
+    return out
+
+
+def _free_now(models: list[str]) -> list[str]:
+    """OpenCode's free models come and go: drop the ones it no longer offers, add new ones at the end."""
+    if time.time() - _offer["at"] > 6 * 3600:
+        try:
+            r = subprocess.run([opencode_exe(), "models", "opencode"], capture_output=True, text=True, timeout=40, creationflags=0x08000000)
+            got = [ln.strip() for ln in r.stdout.splitlines() if re.fullmatch(r"opencode/\S+", ln.strip())]
+            if got:
+                _offer.update(at=time.time(), models=got)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    now = _offer["models"]
+    if not now:
+        return models
+    free = [m for m in now if m.endswith("-free") or m == "opencode/big-pickle"]
+    return [m for m in models if not m.startswith("opencode/") or m in now] + [m for m in free if m not in models]
 
 
 def _kill(p):
@@ -201,46 +232,53 @@ def code_agent(ctx, project: str, task: str, model: str = "", **kw):
     rules = ("\n\nOrder of work: first write a complete working version of everything asked for (every page and feature), then test "
              "it, and only then polish. Don't spend the first minutes on pictures, fonts or research: use simple ones (SVG or CSS) "
              "until it all works.\nRules: work only inside this project folder. Use the project's own environment (.venv for Python: "
-             ".venv\\Scripts\\python.exe; npm for Node). Write tests for the logic and run them until they pass. "
+             ".venv\\Scripts\\python.exe; npm for Node). Write ONE file per step and keep files under 300 lines (split bigger "
+             "ones): long answers get cut off. Write tests for the logic and run them until they pass. "
              "Don't push to git or delete folders. When finished, reply with: what you built or changed, the files, "
              "how to run it, and the exact test result.")
-    tried = []
-    net_waits = rounds = 0
-    for m in models:
+    tried, done, before = [], [], _sources(proj)
+    must_write = not ONLY_LOOKING.search(task)
+    net_waits = 0
+    for m in _free_now(models)[:6]:
         _emit(ctx, proj, f"starting ({m})", task[:1500])
-        say, cont, earlier = task + rules, bool(kw.get("continue")), []
+        say, cont, rounds = task + rules, bool(kw.get("continue")), 0
         while True:
             res = _run_once(ctx, exe, proj, m, say, cont, timeout)
+            done += res["tools"]
             offline = any(w in " ".join(res["errors"]).lower()
                           for w in ("enotfound", "getaddrinfo", "econnreset", "econnrefused", "network", "etimedout"))
-            if res["late"] and res["tools"] and rounds < 2:      # still busy when its time ran out: it carries on where it was
-                rounds += 1
-                earlier += res["tools"]
-                _emit(ctx, proj, "carrying on", "The job needs more time.")
-                say, cont = "Carry on where you stopped. Everything asked for must exist and work before any polish." + rules, True
-                continue
             if offline and not res["tools"] and net_waits < 3:
                 net_waits += 1           # the internet dropped for a moment: wait and try again, same model
                 _emit(ctx, proj, "no internet - waiting to retry", "\n".join(res["errors"])[-500:], ok=False)
                 runtime.sleep(15)
                 continue
+            changed = sorted(f for f, v in _sources(proj).items() if before.get(f) != v)
+            # out of time, or its answer was cut off in the middle (free models drop long answers): it carries on
+            if (res["late"] or not res["closed"]) and res["tools"] and rounds < (4 if changed else 1):
+                rounds += 1
+                _emit(ctx, proj, "carrying on", f"Cut off before the end; {len(changed)} files written so far.")
+                say, cont = (("Written so far: " + ", ".join(changed) if changed else "You were cut off and NOTHING is written yet") +
+                             ". Carry on: write ONE file per step, under 250 lines each (split bigger ones), starting now. Everything "
+                             "asked for must exist and work before any polish." + rules), True
+                continue
             break
-        res["tools"] = earlier + res["tools"]
         tried.append(m)
-        worked = bool(res["text"] or res["tools"]) and not (res["errors"] and not res["tools"])
-        if worked:
-            break
+        if res["text"] or res["tools"]:
+            if changed or not must_write:
+                break
+            res["errors"].append("it wrote nothing")
         _emit(ctx, proj, f"{m} didn't work", "\n".join(res["errors"])[-1500:] or "no output", ok=False)
     else:
-        return ("Error: the coding agent couldn't run with any model (" + ", ".join(tried) + "): " +
-                "; ".join(res["errors"])[:600] + ". Do the job yourself with write_file / ide.")
+        return ("Error: the coding agent wrote nothing with any model (" + ", ".join(tried) + "): " +
+                "; ".join(res["errors"])[:600] + ". Do the job yourself with write_file, one file at a time.")
+    res["tools"] = done
     summary = "\n".join(res["text"])[-3000:] or "(it gave no summary)"
     steps = res["tools"]
     shown = steps if len(steps) <= 25 else steps[:10] + [f"... {len(steps) - 20} more ..."] + steps[-10:]
-    return (f"Coding agent finished (model {res['model']}, {len(steps)} actions"
+    return (("" if res["closed"] and not res["late"] else "NOT FINISHED: it was cut off. Call code_agent again with continue=true for the "
+             "rest.\n") + f"Files written or changed: {', '.join(changed[:40]) or 'none'}\n" + f"Coding agent finished (model {res['model']}, {len(steps)} actions"
             + (f", {res['tokens']} tokens" if res["tokens"] else "") + ").\n"
             f"Its report:\n{summary}\n\nWhat it did:\n- " + "\n- ".join(shown or ["(nothing)"]) +
             (f"\n\nLast test run it saw:\n{res['tests']}" if res["tests"] else "") +
-            f"\n\nFiles changed (git):\n{_changed(proj)}" +
             ("\n\nProblems:\n" + "\n".join(res["errors"])[:800] if res["errors"] else "") +
             "\n\nNEXT: run code_check on this project and look at the key files yourself before saying it works.")
