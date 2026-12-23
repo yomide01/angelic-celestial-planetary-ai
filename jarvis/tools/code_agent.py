@@ -32,7 +32,10 @@ DEFAULT_MODELS = ["opencode/hy4-flash-free", "opencode/muse-ember-1.1-free", "op
                   "opencode/deepseek-v4.1-flash-free", "google/gemini-3.8-flash", "groq/openai/gpt-oss-120b"]   # measured 23 Dec 2026, fastest first
 DENY = ["git push*", "git reset --hard*", "rm -rf*", "rm -r *", "rmdir /s*", "rd /s*", "del /s*", "del /q /s*",
         "Remove-Item*-Recurse*", "format *", "shutdown*", "Restart-Computer*", "Stop-Computer*", "reg delete*",
-        "*config.yaml*", "*AI BOT*", "*\\.junior\\*", "curl*| *sh*", "iwr*|*iex*"]
+        "*config.yaml*", "*AI BOT*", "*\\.junior\\*", "curl*| *sh*", "iwr*|*iex*",
+        # it never closes programs: "every Chrome" is the user's Chrome too. What it starts itself ends with it (_tie)
+        "*Stop-Process*", "*spps *", "*taskkill*", "*tskill*", "kill *", "*| kill*", "*; kill*", "*pkill*", "*killall*", "*.Kill(*", "*.Terminate(*",
+        "*Win32_Process*Terminate*", "*wmic*process*", "*Stop-Service*", "*process.kill*"]
 
 
 CODE = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".html", ".css", ".json", ".java", ".c", ".cpp", ".cs", ".go", ".rs", ".php", ".sql",
@@ -43,14 +46,14 @@ _offer: dict = {"at": 0.0, "models": []}
 
 
 def opencode_exe() -> str | None:
+    """The real program first: npm's opencode.cmd cuts the instructions off at the first line break."""
     found = shutil.which("opencode")
-    if found:
-        return found
-    for p in (Path(os.environ.get("APPDATA", "")) / "npm" / "node_modules" / "opencode-ai" / "bin" / "opencode.exe",
-              Path(os.environ.get("APPDATA", "")) / "npm" / "opencode.cmd"):
-        if p.exists():
-            return str(p)
-    return None
+    roots = [Path(os.environ.get("APPDATA", "")) / "npm"] + ([Path(found).parent] if found else [])
+    for r in roots:
+        exe = r / "node_modules" / "opencode-ai" / "bin" / "opencode.exe"
+        if exe.exists():
+            return str(exe)
+    return found
 
 
 def _config() -> str:
@@ -87,7 +90,7 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
     cmd.append(task)
     p = subprocess.Popen(cmd, cwd=proj, env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", creationflags=0x08000000)
-    _tie(p)
+    job = _tie(p)
     res = {"model": model, "text": [], "tools": [], "errors": [], "tests": "", "tokens": 0, "late": False, "closed": False, "stalled": False}
     end = runtime.awake() + timeout
     lines: queue.Queue = queue.Queue()
@@ -153,6 +156,8 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
     finally:
         if p.poll() is None:
             _kill(p)
+        if job is not None:
+            job.Close()              # its test servers and test browsers end too, and nothing else
     res["code"] = p.returncode
     return res
 
@@ -189,22 +194,21 @@ def _free_now(models: list[str]) -> list[str]:
 
 
 log = logging.getLogger("junior.coder")
-_job = None
 
 
 def _tie(p):
-    """The coder ends when Junior does, however that happens: a left-over one keeps writing into the same project."""
-    global _job
+    """A group for the coder and everything it starts. It ends when the run does, or when Junior does, however that happens."""
     try:
         import win32job
-        if _job is None:
-            _job = win32job.CreateJobObject(None, "")
-            info = win32job.QueryInformationJobObject(_job, win32job.JobObjectExtendedLimitInformation)
-            info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            win32job.SetInformationJobObject(_job, win32job.JobObjectExtendedLimitInformation, info)
-        win32job.AssignProcessToJobObject(_job, int(p._handle))
+        job = win32job.CreateJobObject(None, "")
+        info = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
+        info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(job, win32job.JobObjectExtendedLimitInformation, info)
+        win32job.AssignProcessToJobObject(job, int(p._handle))
+        return job
     except Exception as e:
         log.info("coder not tied to me: %s", e)
+        return None
 
 
 def _kill(p):
@@ -263,7 +267,9 @@ def code_agent(ctx, project: str, task: str, model: str = "", **kw):
              "postcodes, card numbers, dates and prices each get their own check; a wrong one shows a clear message beside that box and "
              "stops the form. A back end checks everything again itself. Try each box with nothing, only spaces, letters where numbers "
              "belong, and good values.\nPictures: look at each one before using it; its name, colour and description must match what it "
-             "shows. Install only packages the code really uses.\nRules: work only inside this project folder. Use the project's own environment (.venv for Python: "
+             "shows. Install only packages the code really uses.\nNever close or stop "
+             "any program: the user is working on this laptop. For tests start your own server on a free port and your own headless browser "
+             "with its own profile folder; they end by themselves when you finish.\nRules: work only inside this project folder. Use the project's own environment (.venv for Python: "
              ".venv\\Scripts\\python.exe; npm for Node). Write ONE file per step and keep files under 300 lines (split bigger "
              "ones): long answers get cut off. Write tests for the logic and run them until they pass. "
              "Don't push to git or delete folders. When finished, reply with: what you built or changed, the files, "

@@ -666,7 +666,7 @@ class Agent:
         """Carry out one request. `context` is background only the models see (e.g. the request it corrects)."""
         self.voice = voice
         self.context = context
-        self.cancel.clear()
+        self.cancel = threading.Event()     # a new one each time: clearing it would take back a stop that a tool hasn't seen yet
         self.ctx.cancel = self.cancel
         self._kits, self._seen_calls = {}, {}
         self._local_header = ""

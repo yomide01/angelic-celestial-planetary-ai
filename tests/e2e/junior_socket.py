@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import socket
+import sys
 import sqlite3
 import time
 from pathlib import Path
@@ -82,3 +83,7 @@ class Report:
     def done(self):
         print("\nAll checks passed." if not self.fails else f"\n{len(self.fails)} FAILED: {', '.join(self.fails)}")
         return 1 if self.fails else 0
+
+
+if __name__ == "__main__":
+    print(send(" ".join(sys.argv[1:]) or "status") or "sent")
