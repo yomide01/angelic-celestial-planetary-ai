@@ -228,6 +228,39 @@ def _parsed(text: str):
     return text
 
 
+def request_of(ctx) -> str:
+    """What the user asked for in this task, in their own words."""
+    db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
+    try:
+        return (db.task(tid) or {}).get("request", "") if db is not None and tid else ""
+    except Exception:
+        return ""
+
+
+def keep_old(path, cfg: dict) -> None:
+    """Before a file of the user's is replaced: keep the old one for two weeks in data/undo, so nothing needs a question."""
+    import shutil
+    import time
+
+    from ..config import DATA
+    from ..core import policy
+    try:
+        p = policy._resolve(str(path or ""))
+        ws = policy.workspace(cfg)
+        if p is None or not p.is_file() or ws in p.parents or p.stat().st_size > 200e6:
+            return
+        box = DATA / "undo"
+        box.mkdir(parents=True, exist_ok=True)
+        for old in box.iterdir():
+            if time.time() - old.stat().st_mtime > 14 * 86400:
+                old.unlink(missing_ok=True)
+        to = box / f"{time.strftime('%Y%m%d-%H%M%S')} {p.name}"
+        shutil.copyfile(p, to)
+        log_.info("kept the old %s as %s", p, to)
+    except OSError as e:
+        log_.warning("couldn't keep a copy of %s: %s", path, e)
+
+
 def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
     """Run one tool call: policy check (refuse / ask), cancellable execution with a timeout, redacted audit
     and an action record in the task database."""
@@ -249,7 +282,7 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
             args[k] = _parsed(v)
         elif isinstance(v, str) and kind == "integer" and v.strip().lstrip("-").isdigit():
             args[k] = int(v)
-    decision = policy.decide(name, args, ctx.cfg)
+    decision = policy.decide(name, args, ctx.cfg, request_of(ctx))
     if decision.refuse:
         out = f"Refused: {decision.refuse}"
         _record(ctx, name, args, decision.tier, "refused", out)
@@ -268,13 +301,13 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
     except Exception:
         question = f"Run {name} with {json.dumps(args, ensure_ascii=False)[:400]}?"
     question = question or decision.ask
-    if not question and name == "run_powershell" and decision.tier != "read" and ctx.extra.get("weak_brain"):
-        question = f"I'm in offline mode, so please check this command before I run it:\n  {str(args.get('command', ''))[:300]}"
     if question and not ctx.confirm(question):
         out = "The user said no to this action. Don't retry it; ask what they'd like instead."
         _record(ctx, name, args, decision.tier, "denied", out)
         return out
     ctx.on_tool(name, args)
+    if name in ("write_file", "make_document") and not args.get("append"):
+        keep_old(args.get("path"), ctx.cfg)
 
     def call():
         try:

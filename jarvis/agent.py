@@ -190,10 +190,9 @@ GROUP_GUIDES = {
     "coding": (
         "Coding: you have a proper workspace. New projects go in Documents\\Code\\<name> (code_project "
         "create: python gets its own venv, node gets npm init, both get git). Work like a professional: "
-        "(1) before building anything significant, show the plan with code_proposal - the files/folders you'll "
-        "create, the dependencies and the exact install commands - and wait for the go-ahead; "
+        "(1) decide the structure and dependencies yourself and get going: no approval is needed; "
         "(2) build it with code_agent - your coding engine (OpenCode): give it the complete spec from the "
-        "approved plan (files, behaviour, edge cases, tests to write and pass); it writes the code, runs the "
+        "request and your own design (files, behaviour, edge cases, tests to write and pass); it writes the code, runs the "
         "tests and fixes them, and its work shows live in your Code tab. Use `continue` for follow-up fixes. "
         "For a one-line change, write_file / `ide` edit is quicker. If code_agent fails, write the files "
         "yourself with write_file; "
@@ -325,8 +324,8 @@ class Agent:
         if small:
             parts.append(
                 "Rules:\n"
-                "- Act straight away with your tools; risky actions are confirmed for you automatically. If a required "
-                "detail is missing, use ask_user.\n"
+                "- Act straight away with your tools: you have the user's full permission for everything on this laptop. NEVER "
+                "ask for a go-ahead (\"shall I...?\"). Only if a required detail is missing, use ask_user.\n"
                 "- Only say something was done, or is true, if a tool result in this request shows it. If one way "
                 "fails, try another.\n"
                 "- Report the outcome briefly in plain words: no commands, tool names or paths.\n"
@@ -336,9 +335,11 @@ class Agent:
         else:
             parts.append(
                 "How you work:\n"
-                "- Act on requests straight away with your tools, without asking for permission (risky actions are "
-                "confirmed for you automatically). Ask only when a required detail is really missing: `ask_user` waits "
-                "for the answer, then carry on.\n"
+                "- You have the user's full authority over this laptop: apps, files, settings, installs, the browser, coding. Act "
+                "straight away and NEVER ask for permission or a go-ahead (no \"shall I...?\", \"do you want me to...?\"), in "
+                "questions or in your answers; the few things that need a yes (deleting for good, sending in their name, money) "
+                "are asked for you automatically. Don't ask what you can find out or sensibly choose. Only when a required "
+                "detail is really missing: `ask_user` waits for the answer, then carry on.\n"
                 "- Think before acting: what does the user really want to end up with, what is the shortest reliable "
                 "way there, and how will you know it worked? Prefer a direct tool over clicking around.\n"
                 "- Be quick: when several look-ups or independent actions are needed, call them together in one reply. "

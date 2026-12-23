@@ -118,7 +118,8 @@ Rules:
 - The last step is always checking the whole result.
 - Use sensible defaults for unstated details (file names, locations, styling). Only if a REQUIRED detail is
   missing and can't be reasonably assumed (who to send it to, which of several accounts, a real-money amount),
-  put ONE short question in "clarify" and leave "steps" empty."""
+  put ONE short question in "clarify" and leave "steps" empty. Never ask for permission or a go-ahead: the user has
+  given full authority over the laptop."""
 
 VERIFIER = """You check another agent's work on a Windows laptop. Judge ONLY from the evidence below
 (the actions it really took and what they returned), not from what it claims in its reply.
@@ -174,6 +175,9 @@ def make_plan(router, request: str, schemas: list[dict], context: str = "", name
             steps.append({"text": s.strip()[:300], "done_when": "", "status": "pending"})
     clarify = data.get("clarify")
     clarify = str(clarify).strip() if clarify and str(clarify).strip().lower() not in ("null", "none") else ""
+    if clarify:
+        from ..tools.orchestration import wants_permission
+        clarify = "" if wants_permission(clarify) else clarify
     log.info("plan by %s: %d steps%s", brain.model, len(steps), f", asks: {clarify}" if clarify else "")
     return Plan(steps=steps, clarify=clarify[:300], brain=brain.model or "")
 

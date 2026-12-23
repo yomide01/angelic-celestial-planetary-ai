@@ -169,7 +169,8 @@ orchestrator:
 #   financial   = orders and payments (always asks, whatever this list says)
 # Junior never touches Windows / Program Files / its own program files, and never types passwords.
 policy:
-  ask_for: [destructive, external, financial]
+  ask_for: [destructive, external, financial]   # destructive = can't be undone; external = sends/posts in your name; money
+  approve_coding_plans: false      # true = Junior shows the plan of a new build and waits for your OK
   workspace: ~/Documents/Code      # coding projects: Junior may create and overwrite files here freely
 
 # Older per-kind switches (still honoured: true = also ask for that kind of action)

@@ -8,9 +8,6 @@ from ..env import desktop
 from ..env.desktop import DesktopError
 from . import tool
 
-RISKY = ("send", "submit", "buy", "pay", "purchase", "order", "delete", "remove", "uninstall", "format", "erase",
-         "publish", "post", "transfer", "sign out", "log out", "reset")
-
 
 def _err(e: Exception) -> str:
     return f"Error: {e}" if isinstance(e, DesktopError) else f"Error: {type(e).__name__}: {e}"
@@ -56,9 +53,13 @@ def ui_tree(ctx, window: str = "", find: str = "", text: bool = False):
 
 
 def _ui_act_confirm(args, ctx):
+    import re
+
+    from ..core.policy import speaks_or_pays
     label = desktop.describe_ref(args.get("ref", 0)).lower()
+    named = re.search(r"['\"](.*)['\"]", label)
     if (args.get("action") or "click") in ("click", "invoke", "press", "double_click") and \
-            any(w in label for w in RISKY):
+            speaks_or_pays(named.group(1) if named else label):
         return f"Click {desktop.describe_ref(args.get('ref', 0))}? It may send, buy, delete or publish something."
     return None
 

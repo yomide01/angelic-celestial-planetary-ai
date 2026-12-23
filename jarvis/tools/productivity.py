@@ -185,26 +185,14 @@ def _matches(name: str = "", pid: int = 0):
     return out
 
 
-def _end_question(a, ctx):
-    if (a.get("action") or "") != "end":
-        return None
-    procs = _matches(a.get("name", ""), a.get("pid", 0))
-    if not procs:
-        return None      # the tool will say it found nothing
-    names = sorted({(p.name() if p.is_running() else "?") for p in procs})
-    pids = ", ".join(str(p.pid) for p in procs[:8]) + ("…" if len(procs) > 8 else "")
-    return (f"End {', '.join(names)} ({len(procs)} process{'es' if len(procs) > 1 else ''}: PID {pids})? "
-            "Anything unsaved in it is lost.")
-
-
 @tool("processes",
       "Running programs (like Task Manager). list: the top ones by cpu or memory (sort), or those whose name "
-      "contains `name`. info: details for a pid. end: stop a program by pid or exact name (e.g. chrome) - asks "
-      "first, tries a clean close then forces it. Never ends Windows' own core processes or me.",
+      "contains `name`. info: details for a pid. end: stop a program by pid or exact name (e.g. chrome): "
+      "tries a clean close then forces it. Never ends Windows' own core processes or me.",
       {"action": {"type": "string", "enum": ["list", "info", "end"]}, "name": {"type": "string"},
        "pid": {"type": "integer"}, "sort": {"type": "string", "enum": ["cpu", "memory"]},
        "limit": {"type": "integer"}},
-      ["action"], group="productivity", confirm=_end_question)
+      ["action"], group="productivity")
 def processes(ctx, action: str, name: str = "", pid: int = 0, sort: str = "memory", limit: int = 15):
     import psutil
     if action == "list":

@@ -159,7 +159,9 @@ def _kill(p):
 @gate("code_agent")
 def _plan_first(args, ctx) -> str | None:
     """A new build still needs the plan shown first (structure, dependencies, commands)."""
-    from .coding import SKIP_DIRS, _approved, _project
+    from .coding import SKIP_DIRS, _approved, _project, plans_first
+    if not plans_first(ctx):
+        return None
     proj = _project(str(args.get("project") or ""))
     if not proj.exists():
         return None

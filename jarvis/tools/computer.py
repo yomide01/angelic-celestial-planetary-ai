@@ -186,15 +186,13 @@ def _do(ctx, steps: list) -> str:
     return _after(ctx, f"Done: all {len(done)} actions{more}: " + "; ".join(done) + ".", before)
 
 
-RISKY = re.compile(r"\b(send|submit|post|publish|tweet|buy|purchase|pay|checkout|place order|delete|uninstall|transfer|"
-                   r"withdraw|deposit|sign out|log ?out|erase|factory reset)\b", re.I)
-
-
 def _allowed(ctx, act: str, what: str) -> bool:
     """A click on something that sends, buys, posts or deletes asks the user first (once per thing and request)."""
+    from ..core.policy import speaks_or_pays
     said = re.search(r"'(.*)'", what)
     label = (said.group(1) if said else what).strip()
-    if act not in ("click", "double_click") or len(label) > 60 or not RISKY.search(label):
+    if act not in ("click", "double_click") or len(label) > 60 or not speaks_or_pays(label) or (
+            label.lower() == "delete" and re.search(r"explorer|recycle|program manager", _window_name() or "", re.I)):
         return True
     key = (ctx.extra.get("task_id"), label.lower())
     ok = ctx.extra.setdefault("pc_allowed", set())
@@ -312,7 +310,7 @@ def _one(ctx, a: dict) -> str:
         if chosen is not None:                 # renaming / deleting acts on whatever is selected: be sure what that is
             if not chosen:
                 return "Error: no file or folder is selected, so nothing was pressed. Click the right one first (on='its name')."
-            if keys.lower().replace(" ", "") != "f2" and not ctx.confirm(f"Delete '{chosen[:80]}' in File Explorer?"):
+            if keys.lower().startswith("shift") and not ctx.confirm(f"Delete '{chosen[:80]}' for good? It skips the Recycle Bin."):
                 return "The user said no to deleting it. Don't retry."
             return f"Done: pressed {pc.key(keys)} on '{chosen[:80]}' (check that this is the one you meant)."
         return f"Done: pressed {pc.key(keys)}."

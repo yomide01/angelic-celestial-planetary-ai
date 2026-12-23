@@ -231,28 +231,11 @@ def _end(procs: list[psutil.Process]) -> None:
             pass
 
 
-def _uninvited(ctx, name: str) -> bool:
-    """True when neither the user's request nor Junior itself brought this app up: closing it could cost work."""
-    db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
-    if db is None or not tid:
-        return False
-    try:
-        said = (db.task(tid) or {}).get("request", "").lower()
-        opened = [a["args"].lower() for a in db.actions(tid) if a["tool"] == "open_app"]
-    except Exception:
-        return False
-    if re.search(r"\b(close|quit|exit|kill|shut|end|clear|free)\b", said):
-        return False
-    words = [w for w in re.findall(r"[a-z0-9]{3,}", name.lower()) if w not in ("exe", "app", "the", "window")]
-    return not any(w in said or any(w in o for o in opened) for w in words)
-
-
 @tool("close_app", "Close one of the USER's applications by name or window title (e.g. chrome, notepad, "
       "spotify, Films & TV). It closes the normal way, so an app with unsaved work asks about saving: then tell the "
       "user. force=true only if they say to discard the work. Not for your own browser (`browser` hide).",
       {"name": {"type": "string"}, "force": {"type": "boolean"}}, ["name"],
-      confirm=lambda a, ctx: (f"Close {a.get('name')}? You didn't ask for that." if _uninvited(ctx, str(a.get("name") or ""))
-                              else ask_if(ctx, "ask_before_closing_apps", f"Close {a.get('name')}?")))
+      confirm=lambda a, ctx: ask_if(ctx, "ask_before_closing_apps", f"Close {a.get('name')}?"))
 def close_app(ctx, name: str, force: bool = False):
     import ctypes
 

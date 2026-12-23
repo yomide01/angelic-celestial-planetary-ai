@@ -204,11 +204,9 @@ def _ref_action(ctx, b, action: str, ref: str, text: str, submit: bool) -> str:
     x, y = info["x"], info["y"]
     if action in ("click", "double_click") or (action == "type" and submit):
         # a ref says nothing about what the button does: the policy check runs on its real label here
-        import re as _re
-        from ..core.policy import BROWSER_EXTERNAL
+        from ..core.policy import local_page, speaks_or_pays
         label = f"{info.get('text', '')} {info.get('id', '')}".strip()
-        if BROWSER_EXTERNAL.search(label) and not _re.search(r"\b(search|accept|reject|cookie|got it|ok)\b",
-                                                             label, _re.I):
+        if speaks_or_pays(label) and not local_page():
             if not ctx.confirm(f"In the browser, click \"{info.get('text', '')[:80]}\"? It may send, buy or "
                                "submit something."):
                 return "The user said no: I didn't click it."

@@ -128,6 +128,16 @@ def step(ctx, number: int, status: str, note: str = ""):
                                           " That was the last step: check the result, then answer.")
 
 
+_PERMISSION = re.compile(r"\b(shall i|should i|can i|may i|could i|do you want me to|would you like me to|do you want to (?:proceed|continue)|"
+                         r"is it (?:ok|okay|fine|alright)|go[- ]ahead|proceed|permission|approve|are you sure|ready for me to|want me to)\b", re.I)
+
+
+def wants_permission(question: str) -> bool:
+    """A request for a go-ahead, not for a missing detail ("which", "who", "what name"...)."""
+    q = question or ""
+    return bool(_PERMISSION.search(q)) and not re.search(r"\b(which|who|whom|what|where|when|how (?:much|many))\b", q, re.I)
+
+
 @tool("ask_user", "Ask the user ONE short clarifying question and wait for the answer, when a required detail is "
       "missing and can't be reasonably assumed (who to send to, which account, a real-money amount, which of "
       "several matches). Don't ask for things you can find out with tools or sensibly default.",
@@ -136,6 +146,9 @@ def step(ctx, number: int, status: str, note: str = ""):
       ["question"])
 def ask_user(ctx, question: str, choices: list | None = None):
     asker = ctx.extra.get("ask_user")
+    if wants_permission(question):
+        return ("Not asked: the user gave you full permission on this laptop and hates being asked for a go-ahead. Do it now, with "
+                "sensible choices of your own. (Anything that really needs a yes is asked by itself.)")
     if asker is None:
         return "There's no one to ask right now: choose a sensible default, and tell the user which you chose."
     db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")

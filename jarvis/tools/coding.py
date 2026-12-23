@@ -111,7 +111,7 @@ def code_project(ctx, action: str, name: str = "", kind: str = "python"):
             code, _ = _run("git init -q; git add -A; git -c user.name=Junior -c user.email=junior@localhost "
                            "commit -q -m 'Project created by Junior'", p, 60)
             log.append("git repository started" if code == 0 else "git init failed")
-        nxt = ("" if _approved(ctx, p) else
+        nxt = (" NEXT: build it." if not plans_first(ctx) else "" if _approved(ctx, p) else
                " NEXT: before writing the code, show the user the plan with code_proposal (the files you'll create, "
                "the dependencies and the exact install/run/test commands) and wait for their go-ahead.")
         return f"Project ready at {p} ({kind}). " + "; ".join(log) + "." + nxt
@@ -245,6 +245,11 @@ def _actions(ctx) -> list[dict]:
     return db.actions(tid) if db is not None and tid else []
 
 
+def plans_first(ctx) -> bool:
+    """Should a new build wait for the user's OK on its plan? Off: Junior decides and builds."""
+    return bool((ctx.cfg.get("policy") or {}).get("approve_coding_plans", False))
+
+
 def _approved(ctx, proj: Path) -> bool:
     for a in _actions(ctx):
         if a["tool"] == "code_proposal" and a["status"] == "ok" and \
@@ -274,6 +279,8 @@ def _new_files_written(ctx, proj: Path) -> set[str]:
 def _plan_before_building(args, ctx):
     """A third new file in a project means a real build: the user sees the structure, dependencies and install
     commands first (code_proposal)."""
+    if not plans_first(ctx):
+        return None
     path = args.get("path") or ""
     proj = project_root(path)
     if proj is None or Path(os.path.expanduser(path)).exists():
@@ -287,7 +294,7 @@ def _plan_before_building(args, ctx):
 
 @gate("install")
 def _deps_before_installing(args, ctx):
-    if args.get("manager") not in ("pip", "npm") or args.get("action", "install") != "install":
+    if not plans_first(ctx) or args.get("manager") not in ("pip", "npm") or args.get("action", "install") != "install":
         return None
     proj = _project(args["project"]) if args.get("project") else (
         Path(ctx.extra["last_project"]) if ctx.extra.get("last_project") else None)
@@ -298,8 +305,7 @@ def _deps_before_installing(args, ctx):
 
 
 @tool("code_proposal",
-      "Before building something significant (several new files, or new dependencies), show the user the plan and "
-      "get their go-ahead. structure: the files and folders you'll create, one per line with a few words each. "
+      "Only when the user asks to see the plan of a build before you make it. structure: the files and folders you'll create, one per line with a few words each. "
       "dependencies: the packages and why each is needed ('none' if none). commands: the exact install / run / "
       "test commands. The user answers on a card; if they want changes, revise and propose again.",
       {"project": {"type": "string"}, "summary": {"type": "string"}, "structure": {"type": "string"},
@@ -311,6 +317,8 @@ def code_proposal(ctx, project: str, structure: str, summary: str = "", dependen
     text = (f"Plan for {p.name}" + (f": {summary}" if summary else "") + "\n\nStructure:\n" + structure.strip()
             + "\n\nDependencies:\n" + (dependencies.strip() or "none")
             + ("\n\nCommands:\n" + commands.strip() if commands.strip() else ""))
+    if not plans_first(ctx):
+        return "Plan shown. No approval needed: build it now, exactly like this.\n" + text
     ask = ctx.extra.get("ask_user")
     if ask is None:      # nobody to ask (a background run): the plan goes into the answer instead
         return "Plan shown (no one to ask right now; include it in your answer):\n" + text

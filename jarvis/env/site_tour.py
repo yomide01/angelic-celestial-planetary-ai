@@ -11,9 +11,9 @@ import time
 from urllib.parse import urljoin, urlparse
 
 from ..core import runtime
-from ..core.policy import BROWSER_EXTERNAL
 
 log = logging.getLogger("junior.tour")
+ACTS = re.compile(r"\b(send|submit|post|publish|tweet|reply|confirm|transfer|withdraw|deposit|sign up|register)\b", re.I)
 LEAVE = re.compile(r"\b(log ?out|sign ?out|delete|remove|pay|buy|order|checkout|subscribe|donate|download|install|unsubscribe|"
                    r"report|block|cancel)\b", re.I)
 
@@ -169,7 +169,7 @@ def tour(b, cancel=None, pages: int = 6, seconds: float = 200, label=None) -> tu
             key = (t["tag"], t["name"], _plain(t["href"]))
             link = t["href"].startswith("http")
             if key in tried or t["submit"] or t["out"] or not t["name"] or LEAVE.search(t["name"]) or (
-                    not link and (BROWSER_EXTERNAL.search(t["name"]) or t["href"])) or (link and urlparse(t["href"]).netloc != host):
+                    not link and (ACTS.search(t["name"]) or t["href"])) or (link and urlparse(t["href"]).netloc != host):
                 continue
             tried.add(key)
             _stop(cancel)
