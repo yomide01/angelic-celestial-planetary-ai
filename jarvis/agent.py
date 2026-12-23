@@ -87,7 +87,8 @@ _WRITE = re.compile(r"^\W*(?:please |junior,? |can you |could you |help me )*(?:
 
 
 MARKETS = re.compile(r"\b(gold|xau\w*|silver|xag\w*|nasdaq\S*|us ?100|dow|dj30|us ?30|s&p|us ?500|dax|de ?[34]0|ftse|uk ?100|bitcoin|btc\w*|"
-                     r"ether\w*|eth\w*|(?:eur|gbp|aud|nzd|usd|cad|chf|jpy)/?(?:eur|gbp|aud|nzd|usd|cad|chf|jpy)|euro|pound|yen|oil)\b", re.I)
+                     r"ether\w*|eth\w*|(?:eur|gbp|aud|nzd|usd|cad|chf|jpy)/?(?:eur|gbp|aud|nzd|usd|cad|chf|jpy)|euro|pound|yen|oil|"
+                     r"stocks?|shares|crypto\w*|forex|tradingview|trading view|mt5|metatrader)\b", re.I)
 MORE_TO_DO = re.compile(r"\b(report|save|send|e-?mail|whatsapp|compare|then|after that|each|markets|both|remind|word|excel)\b", re.I)
 
 
@@ -105,7 +106,17 @@ def one_market(request: str) -> bool:
     return len({m.lower() for m in MARKETS.findall(request)}) <= 1 and not MORE_TO_DO.search(request)
 
 
-LOOK_NOW = re.compile(r"\b(analy[sz]\w*|draw|chart|set-?up|compare|look at)\b", re.I)
+LOOK_NOW = re.compile(r"\b(analy[sz]\w*|draw|charts?|set-?up|compare|look at|study|check)\b", re.I)
+_LEVEL = re.compile(r"\b(?:entry|stop(?:[- ]loss)?|target|tp ?\d?|sl|trading (?:at|around)|buy|sell|short|long|support|resistance|"
+                    r"price)\b[^\d\n]{0,40}?(\d[\d,]*\.?\d*)", re.I)
+
+
+def invented_prices(answer: str, known: str) -> bool:
+    """Entry, stop, target... with prices that appear nowhere before: nobody looked, so they are made up."""
+    plain = lambda s: s.replace(",", "").rstrip(".")
+    had = {plain(x) for x in re.findall(r"\d[\d,]*\.?\d*", known)}
+    new = {plain(x) for x in _LEVEL.findall(answer or "")} - had
+    return sum(1 for x in new if len(x.replace(".", "")) >= 3) >= 2
 OLD_VIEW = "An idea to study, not advice; I placed no order."
 
 
@@ -468,7 +479,8 @@ class Agent:
                     note = "[Action log, written by the system, of the previous request: " + \
                         truncate(m.group(0).strip()[1:-1], 500) + "]"
                     text = text[:m.start()]
-            text = truncate(text, limit)
+            if len(text) > limit:                  # (no "[cut...]" note here: models copy it into their answers)
+                text = text[:limit].rsplit(" ", 1)[0] + " ..."
             out.append({"role": h["role"], "content": f"{before}\n\n{text}" if before else text})
         return out, note
 
@@ -795,7 +807,10 @@ class Agent:
                         else "(I came back with an empty reply. Please try again.)")
             # ── code must be checked (compiles, tests pass) before it's called done ──
             acts = self.db.actions(self.task_id)
-            if orch.made_up(user_text, self.db.steps(self.task_id), acts, text, must_look(user_text)) and not self.cancel.is_set():
+            did = any(x["tool"] not in orch.BOOKKEEPING and x["status"] == "ok" for x in acts)
+            if not self.cancel.is_set() and (
+                    orch.made_up(user_text, self.db.steps(self.task_id), acts, text, must_look(user_text)) or not did and
+                    invented_prices(text, original + "\n" + "\n".join(str(h.get("content")) for h in history))):
                 log_.info("%s reported work that nobody did", brain.model)
                 if len(fakers) < 3 and brain.model not in fakers:
                     fakers.add(brain.model or "")
