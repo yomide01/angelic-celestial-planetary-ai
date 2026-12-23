@@ -135,7 +135,7 @@ else:
 
 print("playbook, and judging an analysis afterwards")
 import numpy as np  # noqa: E402
-from jarvis.tools import analyst, market_fit, playbook  # noqa: E402
+from jarvis.tools import market_fit, playbook  # noqa: E402
 check("every library entry is complete", all(len(e) == 7 for e in playbook.library().values()) and len(playbook.library()) > 40)
 check("it finds an entry by its short name", playbook.find("fvg")[:1] == ["Fair value gap (FVG, imbalance)"], playbook.find("fvg"))
 row = {"digits": 1, "atr": 1.0, "tf": "H1", "price": 100.0, "decision": "sell", "order": "market", "entry": 100.0, "stop": 102.0,
