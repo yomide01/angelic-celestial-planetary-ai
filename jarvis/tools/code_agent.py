@@ -27,8 +27,8 @@ from pathlib import Path
 
 from . import gate, tool
 
-DEFAULT_MODELS = ["opencode/mimo-v2.6-flash-free", "opencode/big-pickle", "opencode/deepseek-v4.1-flash-free",
-                  "opencode/hy4-flash-free", "google/gemini-3.8-flash", "groq/openai/gpt-oss-120b"]   # measured 23 Dec 2026, fastest first
+DEFAULT_MODELS = ["opencode/hy4-flash-free", "opencode/muse-ember-1.1-free", "opencode/mimo-v2.6-flash-free", "opencode/big-pickle",
+                  "opencode/deepseek-v4.1-flash-free", "google/gemini-3.8-flash", "groq/openai/gpt-oss-120b"]   # measured 23 Dec 2026, fastest first
 DENY = ["git push*", "git reset --hard*", "rm -rf*", "rm -r *", "rmdir /s*", "rd /s*", "del /s*", "del /q /s*",
         "Remove-Item*-Recurse*", "format *", "shutdown*", "Restart-Computer*", "Stop-Computer*", "reg delete*",
         "*config.yaml*", "*AI BOT*", "*\\.junior\\*", "curl*| *sh*", "iwr*|*iex*"]
@@ -36,6 +36,7 @@ DENY = ["git push*", "git reset --hard*", "rm -rf*", "rm -r *", "rmdir /s*", "rd
 
 CODE = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".html", ".css", ".json", ".java", ".c", ".cpp", ".cs", ".go", ".rs", ".php", ".sql",
         ".mq5", ".mqh", ".ps1", ".sh", ".vue", ".svelte", ".yaml", ".yml", ".toml", ".md"}
+STALL = 210
 ONLY_LOOKING = re.compile(r"^\W*(explain|review|describe|read|look|find|check|why|what|how|list|summari[sz]e)\b", re.I)
 _offer: dict = {"at": 0.0, "models": []}
 
@@ -85,9 +86,10 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
     cmd.append(task)
     p = subprocess.Popen(cmd, cwd=proj, env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", creationflags=0x08000000)
-    res = {"model": model, "text": [], "tools": [], "errors": [], "tests": "", "tokens": 0, "late": False, "closed": False}
+    res = {"model": model, "text": [], "tools": [], "errors": [], "tests": "", "tokens": 0, "late": False, "closed": False, "stalled": False}
     end = runtime.awake() + timeout
     lines: queue.Queue = queue.Queue()
+    heard = runtime.awake()
 
     def pump():
         for ln in p.stdout:
@@ -104,9 +106,14 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
             try:
                 line = lines.get(timeout=0.5)
             except queue.Empty:
+                if runtime.awake() - heard > STALL:      # one endless answer: it would be cut off anyway, and nothing would be saved
+                    res["errors"].append(f"nothing came for {STALL} s")
+                    res["late"] = res["stalled"] = True
+                    break
                 continue
             if line is None:
                 break
+            heard = runtime.awake()
             line = line.strip()
             if not line.startswith("{"):
                 if "error" in line.lower():
@@ -254,7 +261,7 @@ def code_agent(ctx, project: str, task: str, model: str = "", **kw):
                 continue
             changed = sorted(f for f, v in _sources(proj).items() if before.get(f) != v)
             # out of time, or its answer was cut off in the middle (free models drop long answers): it carries on
-            if (res["late"] or not res["closed"]) and res["tools"] and rounds < (4 if changed else 1):
+            if (res["late"] or not res["closed"]) and (res["tools"] or res["stalled"]) and rounds < (5 if changed else 1):
                 rounds += 1
                 _emit(ctx, proj, "carrying on", f"Cut off before the end; {len(changed)} files written so far.")
                 say, cont = (("Written so far: " + ", ".join(changed) if changed else "You were cut off and NOTHING is written yet") +
