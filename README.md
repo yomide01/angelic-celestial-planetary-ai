@@ -51,11 +51,11 @@ mouse towards it).
 When Junior listens, thinks or speaks it grows into the full face, with a voice waveform and rotating rings:
 blue = listening, purple = working, teal = speaking, amber = needs you, red = problem.
 
-- **Just does it:** Junior acts on what you ask without asking permission (you can turn asking back on per
-  kind of action in `config.yaml` > `safety`). Exceptions: deleting files, ending programs, installs and
-  sending/buying things ask first; trading is off unless you switch it on (and then asks); deleted files go to
-  the Recycle Bin, restart/shut down give 15 seconds to say "cancel", and Windows itself shows its admin
-  prompt (UAC) for installing Windows updates. Junior never types passwords or card numbers.
+- **Just does it:** Junior has full authority over the laptop: apps, files, settings, installs, updates, coding and the
+  browser, without asking. It asks only when something can't be undone (deleting for good, formatting, wiping), speaks in
+  your name (sending, posting) or costs money; trading is off unless you switch it on (and then asks). Deleted files go to
+  the Recycle Bin, a file it replaces is kept for two weeks in `data/undo`, and restart/shut down give 15 seconds to say
+  "cancel". Windows itself still shows its admin prompt (UAC) where it wants one. Junior never types passwords or card numbers.
 - **Plans, asks, checks:** bigger requests get a short plan first (shown in the panel, ticked off as it goes);
   if something is unclear Junior asks you on a card instead of guessing; when it finishes, a second model checks
   the work against what you asked, and anything not done is said plainly. "Continue" picks a task back up after
@@ -126,7 +126,7 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   to an alarm never stops a task Junior is doing.
 - **Battery, programs, Command Prompt:** warnings at 20% and 10% when unplugged and when it's full on the
   charger ("warn me at 30%" changes it). "What's slowing my laptop?" lists programs by CPU or memory; Junior can
-  end a program (it asks first, never ends Windows' core processes or itself).
+  end a program (never Windows' core processes or itself).
 - **Calendar:** Google Calendar (see Google Workspace below). The new Outlook app on this laptop has no way for
   other programs to read its calendar, so Outlook's calendar isn't connected.
 - **Trading (analyst):** "Junior, analyse gold on MT5", "give me a full report on EURUSD H1", "which trading
@@ -197,7 +197,10 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
     instead of each one wasting a request.
   - Models that are about equally good share the work by how much allowance each has left. A dropped Wi-Fi
     connection no longer puts every model on a multi-minute rest.
-- **Helpers really work now:** when a page, file or listing comes back huge, a helper model (its own allowance)
+- **A real team (`jarvis/tools/subagents.py`):** for a big job Junior hands parts to subagents: researcher, analyst, coder,
+  tester, writer, operator, organiser, critic, or a specialist it invents (and can save). Each has its own instructions,
+  tools, memory and model; three work at once, and one can wait for another's report. Junior puts the results together.
+- **Helpers:** when a page, file or listing comes back huge, a helper model (its own allowance)
   condenses it to what matters for your request before the main brain reads it. Code files are never condensed.
 - **Speed:** look-ups that don't depend on each other run at the same time, your speech is turned into text while
   you finish the sentence, and speaking starts as soon as the first sentence is ready. Your words are turned into text by the most accurate Whisper model, told your folder
@@ -220,12 +223,10 @@ paid model is refused even if one is written in `config.yaml`, so it can't cost 
 
 ## 4. Safety and privacy
 
-- Every action gets a risk level (`jarvis/core/policy.py`): read, change, destructive (deleting, ending
-  programs, overwriting outside your Code folder), external (installs, sending, publishing, buying) and
-  financial (trading). Destructive, external and financial actions ask first (`config.yaml` > `policy:
-  ask_for`). Windows, program folders, Junior's own code, `.env` and `config.yaml` are protected: Junior's
-  tools refuse to change them. Each other kind of action can also be switched to "ask first" in `config.yaml`
-  > `safety`.
+- Every action gets a risk level (`jarvis/core/policy.py`): read, change (can be undone), destructive (can't be undone),
+  external (sending, publishing, buying) and financial. Only the last three ask first (`config.yaml` > `policy: ask_for`).
+  Windows, program folders, Junior's own code, `.env` and `config.yaml` are protected: Junior's tools refuse to change
+  them. Any other kind of action can be switched to "ask first" in `config.yaml` > `safety`.
 - Every task is recorded step by step in `data/tasks.db` (what was planned, every action and its result, with
   keys and passwords blanked out), so "continue" resumes after a restart and "stop" reports exactly what was
   finished, cut off midway, or never started.

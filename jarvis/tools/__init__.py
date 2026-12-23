@@ -66,6 +66,9 @@ def register(t: Tool):
 # answers, and small models with tight per-minute limits can take part). A pattern that misses is not a dead end:
 # the brain can still ask for the set with `use_tools`.
 GROUPS = {
+    "team": ("your subagents: workers with their own tools who do parts of a bigger job at the same time",
+             r"\b(sub.?agents?|agents|specialists?|team|delegate|in parallel|at the same time|simultaneously|research\w*|"
+             r"investigat\w*|compar(e|ison)\w*|in.?depth|thorough\w*|deep dive|find out everything|each of|market analysis|audit)\b"),
     "browser": ("your own web browser: open sites, click, fill forms, sign-ins, downloads",
                 r"\b(browser|browse|website|web ?site|web ?page|webpage|https?|www|url|link|online|youtube|google|"
                 r"facebook|instagram|twitter|tiktok|linkedin|whatsapp web|amazon|jumia|netflix|chrome|edge|firefox|"
@@ -178,7 +181,7 @@ def use_tools(ctx, set: str):
 # How long a tool may run before the agent gives up on it (seconds). Long-running tools get more.
 TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "browser": 150, "find_files": 150, "market": 480,
             "google": 330, "look_at_screen": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120,
-            "ask_user": 660, "code_agent": 1800, "code_check": 600, "computer": 90}
+            "ask_user": 660, "code_agent": 4000, "subagents": 3000, "code_check": 600, "computer": 90}
 
 
 def _timeout(name: str, args: dict) -> float:
@@ -327,7 +330,7 @@ def load_builtin_tools():
     from . import apps, browser, files, memory_tools, orchestration, power, screen, selftools, shell, system, web  # noqa: F401,E501
     import importlib
     for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "pc_settings", "desktop", "productivity",
-                "computer", "code_agent", "documents"):  # optional: a missing package mustn't stop Junior
+                "computer", "code_agent", "documents", "subagents"):  # optional: a missing package mustn't stop Junior
         try:
             importlib.import_module(f"{__name__}.{mod}")
         except Exception as e:

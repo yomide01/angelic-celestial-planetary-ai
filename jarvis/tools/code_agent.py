@@ -21,7 +21,6 @@ import queue
 import shutil
 import subprocess
 import threading
-import time
 from pathlib import Path
 
 from . import gate, tool
@@ -88,8 +87,8 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
     cmd.append(task)
     p = subprocess.Popen(cmd, cwd=proj, env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", creationflags=0x08000000)
-    res = {"model": model, "text": [], "tools": [], "errors": [], "tests": "", "tokens": 0}
-    end = time.time() + timeout
+    res = {"model": model, "text": [], "tools": [], "errors": [], "tests": "", "tokens": 0, "late": False}
+    end = runtime.awake() + timeout
     lines: queue.Queue = queue.Queue()
 
     def pump():
@@ -100,8 +99,9 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
     try:
         while True:                  # "stop" and the time limit work even while the agent is silent
             runtime.check()
-            if time.time() > end:
+            if runtime.awake() > end:
                 res["errors"].append(f"stopped after {int(timeout)} s")
+                res["late"] = True
                 break
             try:
                 line = lines.get(timeout=0.5)
@@ -137,7 +137,7 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
                 res["tokens"] += int((part.get("tokens") or {}).get("total") or 0)
             elif kind == "error" or ev.get("error"):
                 res["errors"].append(json.dumps(ev.get("error") or ev)[:400])
-        if time.time() < end:
+        if runtime.awake() < end:
             p.wait(timeout=30)
     except subprocess.TimeoutExpired:
         pass                         # it finished talking but didn't exit: ended below
@@ -198,24 +198,34 @@ def code_agent(ctx, project: str, task: str, model: str = "", **kw):
     cfg = (ctx.cfg.get("coding") or {})
     models = [model] if model else list(cfg.get("agent_models") or DEFAULT_MODELS)
     timeout = float(cfg.get("agent_timeout", 1200))
-    rules = ("\n\nRules: work only inside this project folder. Use the project's own environment (.venv for Python: "
+    rules = ("\n\nOrder of work: first write a complete working version of everything asked for (every page and feature), then test "
+             "it, and only then polish. Don't spend the first minutes on pictures, fonts or research: use simple ones (SVG or CSS) "
+             "until it all works.\nRules: work only inside this project folder. Use the project's own environment (.venv for Python: "
              ".venv\\Scripts\\python.exe; npm for Node). Write tests for the logic and run them until they pass. "
              "Don't push to git or delete folders. When finished, reply with: what you built or changed, the files, "
              "how to run it, and the exact test result.")
     tried = []
-    net_waits = 0
+    net_waits = rounds = 0
     for m in models:
         _emit(ctx, proj, f"starting ({m})", task[:1500])
+        say, cont, earlier = task + rules, bool(kw.get("continue")), []
         while True:
-            res = _run_once(ctx, exe, proj, m, task + rules, bool(kw.get("continue")), timeout)
+            res = _run_once(ctx, exe, proj, m, say, cont, timeout)
             offline = any(w in " ".join(res["errors"]).lower()
                           for w in ("enotfound", "getaddrinfo", "econnreset", "econnrefused", "network", "etimedout"))
+            if res["late"] and res["tools"] and rounds < 2:      # still busy when its time ran out: it carries on where it was
+                rounds += 1
+                earlier += res["tools"]
+                _emit(ctx, proj, "carrying on", "The job needs more time.")
+                say, cont = "Carry on where you stopped. Everything asked for must exist and work before any polish." + rules, True
+                continue
             if offline and not res["tools"] and net_waits < 3:
                 net_waits += 1           # the internet dropped for a moment: wait and try again, same model
                 _emit(ctx, proj, "no internet - waiting to retry", "\n".join(res["errors"])[-500:], ok=False)
                 runtime.sleep(15)
                 continue
             break
+        res["tools"] = earlier + res["tools"]
         tried.append(m)
         worked = bool(res["text"] or res["tools"]) and not (res["errors"] and not res["tools"])
         if worked:

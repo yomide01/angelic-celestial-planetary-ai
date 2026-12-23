@@ -31,7 +31,7 @@ BROWSER_ASK = re.compile(r"\b(in|on|with|use|using|open|inside) (your|ur|the|jun
 SMALL_PROMPT = 12000      # a model whose requests must stay below this gets the short prompt and tool list
 SMALL_TOOLS = 2700        # ...and at most this many tokens of tools
 # when a small model can't have every matching set, these go first (the more specific the set, the earlier)
-GROUP_ORDER = ["trading", "google", "camera", "media", "pc", "productivity", "coding", "documents", "browser", "files",
+GROUP_ORDER = ["trading", "team", "google", "camera", "media", "pc", "productivity", "coding", "documents", "browser", "files",
                "self", "desktop", "computer"]
 # How finished actions are kept in history. It is moved out of the assistant's own words before a model sees it
 # (models copied it into their answers).
@@ -148,6 +148,12 @@ def local_hint(request: str) -> str:
 
 
 GROUP_GUIDES = {
+    "team": (
+        "You lead a team (`subagents`). When a job has parts that don't need each other, hand them out and they work at the same "
+        "time: give each one everything it needs (they can't see this chat), a clear result to deliver, and tools that fit. Invent "
+        "a specialist when none fits, save the ones worth keeping. For something that matters, let a critic or tester check the "
+        "work with `after`. You stay responsible: compare the reports, settle contradictions, fill the gaps yourself, and give "
+        "the user one finished answer. Do small things yourself."),
     "browser": (
         "Your browser is your own window (`browser`): browse, click, fill forms, read pages, download. Work in it like a "
         "person: act, read what changed, decide the next step, repeat until it's done; if a click misses or something "

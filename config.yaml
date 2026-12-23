@@ -162,14 +162,13 @@ orchestrator:
   fix_rounds: 1        # if the check finds a problem: one more round to fix it, then report honestly
 
 # --- Safety policy -------------------------------------------------------------
-# Every action has a risk tier: read < change < destructive < external < financial.
-# Ordinary changes just happen. These tiers ask you first (remove one to stop being asked for it):
-#   destructive = deletes, overwriting files outside your Code workspace, ending processes, shut down/restart
-#   external    = sending/submitting/publishing, installing apps or packages, git push
+# Junior has full authority over the laptop. Only these ask you first (remove one to stop being asked for it):
+#   destructive = can't be undone: deleting for good, formatting, wiping, or shutting down when you didn't ask for it
+#   external    = sending, posting, publishing in your name, git push
 #   financial   = orders and payments (always asks, whatever this list says)
 # Junior never touches Windows / Program Files / its own program files, and never types passwords.
 policy:
-  ask_for: [destructive, external, financial]   # destructive = can't be undone; external = sends/posts in your name; money
+  ask_for: [destructive, external, financial]
   approve_coding_plans: false      # true = Junior shows the plan of a new build and waits for your OK
   workspace: ~/Documents/Code      # coding projects: Junior may create and overwrite files here freely
 

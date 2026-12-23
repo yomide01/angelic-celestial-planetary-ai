@@ -85,9 +85,21 @@ class Result:
         self.status, self.value, self.seconds = status, value, seconds   # ok | error | cancelled | timeout
 
 
+def awake() -> float:
+    """Seconds the laptop has been on, not counting sleep: closing the lid mustn't use up a job's time limit."""
+    try:
+        import ctypes
+        t = ctypes.c_ulonglong()
+        if ctypes.windll.kernel32.QueryUnbiasedInterruptTime(ctypes.byref(t)):
+            return t.value / 1e7
+    except (AttributeError, OSError):
+        pass
+    return time.monotonic()
+
+
 def execute(fn, *, timeout: float, cancel: threading.Event | None, label: str = "tool") -> Result:
     box: dict = {}
-    t0 = time.time()
+    t0 = awake()
 
     def run():
         bind(cancel)
@@ -110,19 +122,19 @@ def execute(fn, *, timeout: float, cancel: threading.Event | None, label: str = 
             if not th.is_alive():
                 break
             return Result("cancelled", f"Stopped: the user cancelled {label} (it may still finish in the background).",
-                          time.time() - t0)
+                          awake() - t0)
         if _paused.is_set() or user_busy.is_set():
             end += 0.1                 # time spent paused doesn't count towards the tool's time limit
-        if time.time() > end:
+        if awake() > end:
             return Result("timeout", f"Error: {label} took longer than {int(timeout)} s and was abandoned "
-                          f"(it may still finish in the background).", time.time() - t0)
+                          f"(it may still finish in the background).", awake() - t0)
         th.join(0.1)
     status = box.get("status", "error")
     value = box.get("value")
     if stopped_midway and status == "ok":
         # it returned because it was stopped (a killed command, an ended wait): cut off, not completed
         return Result("cancelled", f"Stopped midway by the user (not finished): {'' if value is None else value}"[:4000],
-                      time.time() - t0)
+                      awake() - t0)
     if status == "ok" and isinstance(value, str) and value.startswith(("Error", "Refused", "Not run")):
         status = "error"
-    return Result(status, "" if value is None else str(value), time.time() - t0)
+    return Result(status, "" if value is None else str(value), awake() - t0)
