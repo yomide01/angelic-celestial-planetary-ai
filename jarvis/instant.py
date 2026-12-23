@@ -68,6 +68,47 @@ def _disk(run, m):
     return "Drive " + "; ".join(parts) + "." if parts else "I couldn't read the drives."
 
 
+def _one_disk(run, m):
+    import psutil
+    d = m.group("d").upper()
+    try:
+        u = psutil.disk_usage(d + ":\\")
+    except OSError:
+        return f"I can't find a drive {d}."
+    return f"Drive {d} has {u.free / 2**30:.0f} GB free of {u.total / 2**30:.0f} GB."
+
+
+def _model_name(b) -> str:
+    """'nvidia/nemotron-3-ultra-550b-a55b' -> 'nemotron-3-ultra-550b-a55b (NVIDIA)'"""
+    who = {"gemini": "Google", "groq": "Groq", "openrouter": "OpenRouter", "nvidia": "NVIDIA", "sambanova": "SambaNova"}
+    return f"{str(b.model).split('/')[-1].removesuffix(':free')} ({who.get(b.provider, b.provider)})"
+
+
+def _model(run, m):
+    """Facts from the running system: a model asked about itself guesses, dodges, or repeats an old answer."""
+    r = run.ctx.router
+    if r.mode != "online":
+        return f"Right now I'm on my offline brain, {r.local.brain.model}, a small model running on this laptop."
+    main = [b for b in r.brains if not b.reserve]
+    now = next((b for b in main if b.name == r.active_name), None)
+    ready = list(dict.fromkeys(_model_name(b) for b in main if b.ready() and b is not now))
+    spent = list(dict.fromkeys(_model_name(b) for b in main if b.disabled is None and b.model and not b.ready()))
+    parts = [f"Right now I'm thinking with {_model_name(now)}." if now else "I haven't needed a model yet since I started."]
+    if ready:
+        parts.append("Also ready: " + ", ".join(ready[:5]) + ".")
+    if spent:
+        parts.append(f"Resting for the moment: {', '.join(spent[:8])}.")
+    if r.local is not None and r.local.installed:
+        parts.append(f"Without internet, or when all of those are used up for the day, I use {r.local.brain.model} on this laptop.")
+    return " ".join(parts) + " All of them are free."
+
+
+def _stop_watch(run, m):
+    import sys
+    eyes = sys.modules.get("jarvis.tools.eyes")
+    return "Okay, I've stopped watching. Here comes what I saw." if eyes is not None and eyes.stop_watch() else None
+
+
 def _ram(run, m):
     import psutil
     v = psutil.virtual_memory()
@@ -164,6 +205,13 @@ RULES: list[tuple[str, object]] = [
     (r"(?:is|am) (?:my |the )?(?:laptop|battery|computer|pc|i) (?:plugged in|charging)", _battery),
     (rf"(?:how much )?(?:free )?(?:disk |storage |hard ?drive )?space (?:do i have|is|have i got)(?: left| free)?"
      rf"(?: on {PC})?", _disk),
+    (r"how much (?:free |disk |storage )*(?:space|storage) (?:do i have|have i got|is (?:left|free|there)|is)(?: left| free)* "
+     r"(?:on|in) (?:my |the )?(?:drive |disk )?(?P<d>[a-z])(?:[: ]*(?:drive|disk))?", _one_disk),
+    (r"(?:which|what)(?:'s| is| are)? (?:ai |language )?(?:model|brain|llm)s? (?:is|are) (?:you|your brain|u|ur brain)(?: (?:running|"
+     r"using|thinking|working|on|with))*|(?:which|what)(?:'s| is| are)? (?:the )?(?:your |ur )?(?:current )?(?:ai |language )?(?:model|brain|"
+     r"llm)s?(?: (?:do you use|do you run on|are you|you use|you are using|you're using|you run on|you're on))?(?: (?:right )?now)?|"
+     r"what (?:are you running on|do you run on|powers you)", _model),
+    (r"stop (?:watching|the watch|your watch)(?: (?:me|us|the room|the door))?|(?:end|cancel) the watch", _stop_watch),
     (rf"(?:what(?:'s| is)?|check) {MY}(?:storage|disk space|free space)(?: (?:like|left|status))?", _disk),
     (rf"(?:what(?:'s| is)?|check|how much) {MY}(?:ram|memory|cpu)(?: (?:usage|use|is in use|is used|am i using))?", _ram),
     (r"(?:what|which) (?:wi-?fi|network) (?:am i|is it|are we|is my laptop) (?:on|connected to|using)", _wifi),
@@ -258,8 +306,12 @@ def answer(text: str, ctx) -> str | None:
         return None
     from . import tools as toolreg
     fn, m = hit
+
+    def run(name, args):
+        return toolreg.run_tool(name, args, ctx)
+    run.ctx = ctx
     try:
-        out = fn(lambda name, args: toolreg.run_tool(name, args, ctx), m)
+        out = fn(run, m)
     except Exception:
         import logging
         logging.getLogger("junior.instant").exception("instant answer failed for %r", text[:60])

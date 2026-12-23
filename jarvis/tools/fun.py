@@ -8,25 +8,28 @@ from . import tool
 
 
 @tool("sing",
-      "Sing out loud with your own voice: write the lyrics yourself (an original song, a short verse or a "
-      "birthday song), 4-16 short lines, one per line. mood: happy or sad/slow. To play a real recorded song "
-      "use play_music instead. When asked to sing or give the lyrics of a real artist's song, don't refuse: "
-      "use play_music with sing_along=true (the artist sings while the words show on screen), and if they want to "
-      "read them, open a lyrics page for that song in your browser and leave it on screen. Don't write out or "
-      "sing a real song's full lyrics yourself; you may sing an original song in that style. After singing, reply "
-      "briefly; don't repeat the lyrics.",
-      {"lyrics": {"type": "string"}, "mood": {"type": "string", "enum": ["happy", "sad"]}}, ["lyrics"], group="media")
-def sing(ctx, lyrics: str, mood: str = "happy"):
+      "Really sing, rap or beatbox out loud with your own voice, over a beat you make. Write the lyrics yourself (original), "
+      "4-16 short lines of about 5-9 words, one per line, that rhyme and fit the style; mark sections with [Verse] and [Hook] on "
+      "their own line and repeat the hook (hooks are always sung; hiphop, trap and drill verses are rapped). style: the genre asked "
+      "for. delivery: auto, or force sing / rap. beatbox=true makes the beat with your mouth: ONLY when they ask for beatboxing or mouth sounds, else leave it out; for only a beat or only "
+      "beatboxing leave lyrics empty: never write sounds like 'boots and cats' as lyrics. To play a real recorded song use play_music. When "
+      "asked to sing or give the lyrics of a real artist's song, don't refuse: use play_music with sing_along=true, and if they "
+      "want to read the words open a lyrics page in your browser. Don't write out or sing a real song's lyrics yourself; you may "
+      "sing an original song in that style. Afterwards reply briefly; don't repeat the lyrics.",
+      {"lyrics": {"type": "string"},
+       "style": {"type": "string", "enum": ["pop", "hiphop", "trap", "drill", "afrobeats", "amapiano", "afro-amapiano", "rnb", "gospel",
+                                            "reggae", "ballad", "lullaby"]},
+       "delivery": {"type": "string", "enum": ["auto", "sing", "rap"]}, "beatbox": {"type": "boolean"}}, ["style"], group="media")
+def sing(ctx, style: str = "pop", lyrics: str = "", delivery: str = "auto", beatbox: bool = False, mood: str = ""):
     hud = ctx.extra.get("hud")
     if hud is None:
         return "I can only sing in my on-screen mode."
     prev = hud.state
     hud.set_state("speaking")
     try:
-        hud.speaker.sing(lyrics, mood)
+        return "Done out loud: " + hud.speaker.sing(lyrics or "", style or mood or "pop", delivery, bool(beatbox)) + "."
     finally:
         hud.set_state(prev)
-    return "Sung out loud."
 
 
 @tool("play_music",

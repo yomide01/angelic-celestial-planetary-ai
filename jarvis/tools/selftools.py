@@ -18,6 +18,10 @@ def self_status(ctx):
         ctxw = f", reads up to {b.context_window:,} tokens" if b.context_window else ""
         lines.append(f"  - {b.name}: {b.provider}/{b.model or '-'} [{b.state()}]{ctxw}"
                      f"{', can see images' if b.vision else ''}")
+    local = getattr(ctx.router, "local", None)
+    if local is not None:
+        lines.append(f"  - offline: {local.brain.model} on this laptop [{local.state()}], used only without internet or when "
+                     f"every online model is used up for the day. In use now: {'no' if ctx.router.mode == 'online' else 'yes'}")
     warnings = ctx.watcher.recent_warnings(10, days=30) if ctx.watcher else []
     if warnings:
         lines.append("Recent notices about my brains:")

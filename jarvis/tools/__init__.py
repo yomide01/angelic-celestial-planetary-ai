@@ -94,10 +94,11 @@ GROUPS = {
            r"night light|pause|resume|next (song|track)|previous (song|track)|sleep|hibernate|lock|sign out|log ?off|"
            r"restart|reboot|shut ?down|power off|turn off|updates?|upgrades?|clipboard|copied|wallpaper|screenshot|"
            r"cancel (the )?(shutdown|restart))\b"),
-    "media": ("sing with your own voice, play real songs and music",
-              r"\b(sing|song|songs|music|play|playlist|lyrics?|artist|album|track|beats?)\b"),
+    "media": ("sing, rap and beatbox with your own voice, make beats, play real songs and music",
+              r"\b(sing|singing|rap|beat ?box(?:ing)?|freestyle|melody|afrobeats?|amapiano|hip-?hop|song|songs|music|play|playlist|lyrics?|artist|album|track|beats?)\b"),
     "camera": ("your eyes: the laptop camera - see people, objects, read what's held up, learn faces",
-               r"\b(camera|webcam|see me|look at me|holding|wearing|face|faces|who am i|who is (this|that|here)|"
+               r"\b(camera|webcam|see me|look at me|watch(ing)? (of |over |on )?(me|us|my room|the room|the door)|keep (a |an )?(watch|eye)|"
+               r"what am i (doing|holding|wearing)|holding|wearing|face|faces|who am i|who is (this|that|here)|"
                r"what (do|can) you see|recogni[sz]e|your eyes|selfie|in front of (you|the laptop))\b"),
     "coding": ("coding workspace: projects, VS Code, terminals, installing tools and packages",
                r"\b(cod(e|es|ing)|scripts?|programs?|programming|python|javascript|typescript|node(js)?|react|html|css|"
@@ -267,6 +268,8 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
     except Exception:
         question = f"Run {name} with {json.dumps(args, ensure_ascii=False)[:400]}?"
     question = question or decision.ask
+    if not question and name == "run_powershell" and decision.tier != "read" and ctx.extra.get("weak_brain"):
+        question = f"I'm in offline mode, so please check this command before I run it:\n  {str(args.get('command', ''))[:300]}"
     if question and not ctx.confirm(question):
         out = "The user said no to this action. Don't retry it; ask what they'd like instead."
         _record(ctx, name, args, decision.tier, "denied", out)

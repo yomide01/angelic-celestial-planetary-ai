@@ -54,31 +54,6 @@ def _chunks(text: str) -> list[str]:
     return out
 
 
-def _backing(n: int, sr: int, beat: float, sad: bool) -> np.ndarray:
-    """Soft chords (I-V-vi-IV, or a minor progression) plus a gentle kick on each beat."""
-    t = np.arange(n) / sr
-    root = 220.0
-    prog = [[0, 4, 7], [7, 11, 14], [9, 12, 16], [5, 9, 12]] if not sad else [[0, 3, 7], [8, 12, 15], [3, 7, 10], [10, 14, 17]]
-    bar = beat * 4
-    out = np.zeros(n, np.float32)
-    for k in range(int(np.ceil(n / sr / bar))):
-        a, b = int(k * bar * sr), min(n, int((k + 1) * bar * sr))
-        seg = t[a:b] - t[a]
-        env = np.minimum(1, seg / 0.25) * np.minimum(1, (bar - seg) / 0.3)
-        for s in prog[k % 4]:
-            f = root * 2 ** (s / 12)
-            out[a:b] += (np.sin(2 * np.pi * f * seg) + 0.3 * np.sin(4 * np.pi * f * seg)) * env * 0.18
-    if not sad:
-        kick_len = int(sr * 0.12)
-        kt = np.arange(kick_len) / sr
-        kick = np.sin(2 * np.pi * (60 + 90 * np.exp(-kt * 30)) * kt) * np.exp(-kt * 25)
-        for i in range(int(n / sr / beat)):
-            a = int(i * beat * sr)
-            m = min(kick_len, n - a)
-            out[a:a + m] += kick[:m] * 0.9
-    return out
-
-
 def chime(up: bool = True):
     """A short two-note sound for 'listening' (up) or 'done listening' (down)."""
     try:
@@ -96,15 +71,20 @@ def chime(up: bool = True):
         log.debug("chime failed: %s", e)
 
 
+from ..net import net  # noqa: E402
+
+
 class Speaker:
     def __init__(self, cfg: dict, on_level: Callable[[float], None]):
         h = cfg.get("hud", {})
         self.voice = h.get("voice", "en-GB-RyanNeural")
         self.rate = str(h.get("voice_rate", "+4%"))
+        self.offline_voice = str(h.get("offline_voice", "David"))
         self.offline_rate = int(cfg.get("voice", {}).get("tts_rate", 185))
         self.on_level = on_level
         self._stop = threading.Event()
         self._engine = None
+        self._sing_lock = threading.Lock()
         self.speaking = False
         self.now_saying = ""
         self.fish = dict(h.get("fish_voice") or {})
@@ -133,7 +113,7 @@ class Speaker:
         self.speaking = True
         self.now_saying = text          # so the ears can tell my own words (echo) from yours
         try:
-            fish = self._fish(text)
+            fish = None if net.offline() else self._fish(text)
             if fish is not None:
                 self._play(*fish)
                 return
@@ -144,12 +124,16 @@ class Speaker:
 
             def make():
                 for i, c in enumerate(chunks):
-                    if self._stop.is_set():
-                        break
-                    try:
-                        ready[i] = self._neural(c)
-                    except Exception as e:
-                        log.info("neural voice unavailable (%s); using offline voice", e)
+                    for attempt in (1, 2):          # one hiccup shouldn't change the voice
+                        if self._stop.is_set() or net.offline():
+                            break
+                        try:
+                            ready[i] = self._neural(c, timeout=10)
+                            break
+                        except Exception as e:
+                            log.info("neural voice failed, try %d (%s)", attempt, e)
+                    if ready[i] is None:
+                        break                       # the rest of this reply stays in the offline voice: no switching back
                     events[i].set()
                 for ev in events:
                     ev.set()
@@ -168,41 +152,63 @@ class Speaker:
             self.now_saying = ""
             self.on_level(0.0)
 
-    def sing(self, lyrics: str, mood: str = "happy"):
-        """Sing: each line on its own note of a simple melody, over a soft backing of chords and a beat."""
-        lines = [ln.strip() for ln in re.split(r"[\n/]+", clean_for_speech(lyrics, 2000).replace(". ", ".\n"))
-                 if ln.strip()][:24]
-        if not lines:
-            return
-        self._stop.clear()
-        self.speaking = True
-        try:
-            sad = mood.lower() in ("sad", "slow", "calm", "soft", "lullaby", "love")
-            melody = [0, 4, 7, 4, 5, 9, 7, 2] if not sad else [0, -3, 2, 0, -5, -3, 0, -7]
-            from concurrent.futures import ThreadPoolExecutor
+    def _words(self, text: str) -> tuple[np.ndarray, list]:
+        """One line spoken, with when each word starts and ends: (audio at 24 kHz, [(start, end, word)]). For singing."""
+        import miniaudio
+        if not net.offline():
+            import edge_tts
 
-            def voice_line(i_ln):
-                i, ln = i_ln
-                pitch = f"{melody[i % len(melody)] * 9:+d}Hz"
-                return self._neural(ln, rate="-12%" if not sad else "-22%", pitch=pitch)[0]
-            try:
-                with ThreadPoolExecutor(6) as pool:  # all lines at once: the song starts sooner
-                    voices = [p.astype(np.float32) / 32768.0 for p in pool.map(voice_line, enumerate(lines))]
-            except Exception as e:
-                log.info("singing voice unavailable: %s", e)
-                return self.say(lyrics)
-            if self._stop.is_set():
-                return
-            sr = 24000
-            beat = 60 / (96 if not sad else 72)
-            gap = np.zeros(int(sr * beat * 0.5), np.float32)
-            vocal = np.concatenate([np.concatenate([v, gap]) for v in voices])
-            backing = _backing(len(vocal), sr, beat, sad)
-            mix = vocal * 0.9 + backing * 0.22
-            mix /= max(1.0, float(np.abs(mix).max()) / 0.95)
-            self._play((mix * 32767).astype(np.int16), sr)
+            async def fetch():
+                buf, words = bytearray(), []
+                async for c in edge_tts.Communicate(text, self.voice, rate="-8%", boundary="WordBoundary").stream():
+                    if c["type"] == "audio":
+                        buf += c["data"]
+                    elif c["type"] == "WordBoundary":
+                        a = c["offset"] / 1e7
+                        words.append((a, a + c["duration"] / 1e7, c["text"]))
+                return bytes(buf), words
+            for attempt in (1, 2):
+                try:
+                    mp3, words = asyncio.run(asyncio.wait_for(fetch(), timeout=15))
+                    if mp3 and words:
+                        dec = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=24000)
+                        return np.frombuffer(dec.samples.tobytes(), np.int16).astype(np.float64) / 32768, words
+                except Exception as e:
+                    log.info("singing voice failed, try %d (%s)", attempt, e)
+        # no internet: the Windows voice, with the words' places estimated from their length
+        import os
+        import tempfile
+        with self._sing_lock:
+            eng = self._offline_engine()
+            path = os.path.join(tempfile.mkdtemp(), "line.wav")
+            eng.save_to_file(text, path)
+            eng.runAndWait()
+        dec = miniaudio.decode_file(path, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=24000)
+        x = np.frombuffer(dec.samples.tobytes(), np.int16).astype(np.float64) / 32768
+        loud = np.flatnonzero(np.abs(x) > 0.02)
+        a, b = (loud[0] / 24000, loud[-1] / 24000) if len(loud) else (0.0, len(x) / 24000)
+        ws = re.findall(r"[\w']+", text) or [text]
+        edges = a + (b - a) * np.cumsum([0] + [len(w) + 1.5 for w in ws]) / sum(len(w) + 1.5 for w in ws)
+        return x, [(edges[k], edges[k + 1], w) for k, w in enumerate(ws)]
+
+    def sing(self, lyrics: str, style: str = "pop", delivery: str = "auto", beatbox: bool = False) -> str:
+        """Really sing (or rap, or beatbox): see hud/singer.py. Says what was performed."""
+        from . import singer
+        self._stop.clear()
+        self.speaking, self.now_saying = True, lyrics
+        try:
+            t0 = time.time()
+            song, about = singer.render(lyrics, style, self._words, delivery, beatbox)
+            log.info("song ready in %.1fs: %s, %d bpm, %d lines, %.0fs long", time.time() - t0, about["style"], about["bpm"],
+                     about["lines"], len(song) / singer.SR)
+            if not self._stop.is_set():
+                self._play((song * 32767).astype(np.int16), singer.SR)
+            sung = sum(1 for n in about["notes"] if n[2] is not None)
+            what = "made a beat" if not about["lines"] else "sang" if sung == len(about["notes"]) else "rapped" if not sung else "rapped and sang"
+            return (f"{what} in {about['style']} style at {about['bpm']} beats a minute" + (", with a beatbox beat" if beatbox else "")
+                    + (" (stopped before the end)" if self._stop.is_set() else ""))
         finally:
-            self.speaking = False
+            self.speaking, self.now_saying = False, ""
             self.on_level(0.0)
 
     def _fish(self, text: str):
@@ -239,7 +245,7 @@ class Speaker:
             log.info("Fish voice failed (%s); using the usual voice", e)
             return None
 
-    def _neural(self, text: str, rate: str | None = None, pitch: str = "+0Hz"):
+    def _neural(self, text: str, rate: str | None = None, pitch: str = "+0Hz", timeout: float = 20):
         import edge_tts
         import miniaudio
 
@@ -251,7 +257,7 @@ class Speaker:
                     buf += chunk["data"]
             return bytes(buf)
 
-        mp3 = asyncio.run(asyncio.wait_for(fetch(), timeout=20))
+        mp3 = asyncio.run(asyncio.wait_for(fetch(), timeout=timeout))
         if not mp3:
             raise RuntimeError("no audio returned")
         dec = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=24000)
@@ -275,16 +281,26 @@ class Speaker:
             time.sleep(0.04)
         sd.stop()
 
+    def _offline_engine(self):
+        """The Windows voice, always the same one (a man's), whatever this laptop's own default is."""
+        import pyttsx3
+        e = pyttsx3.init()
+        e.setProperty("rate", self.offline_rate)
+        voices = e.getProperty("voices") or []
+        pick = next((v for v in voices if self.offline_voice.lower() in str(v.name).lower()), None) or next(
+            (v for v in voices if str(getattr(v, "gender", "")).lower() == "male"), None)
+        if pick is not None:
+            e.setProperty("voice", pick.id)
+        return e
+
     def _offline(self, text: str):
         try:
             import comtypes
             comtypes.CoInitialize()
         except Exception:
             pass
-        import pyttsx3
         if self._engine is None:
-            self._engine = pyttsx3.init()
-            self._engine.setProperty("rate", self.offline_rate)
+            self._engine = self._offline_engine()
         done = threading.Event()
 
         def wobble():  # no loudness data offline: animate gently

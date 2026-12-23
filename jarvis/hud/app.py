@@ -42,6 +42,8 @@ KEY_PAGES = {
     "gemini": "https://aistudio.google.com/apikey",
     "groq": "https://console.groq.com/keys",
     "openrouter": "https://openrouter.ai/keys",
+    "nvidia": "https://build.nvidia.com",
+    "sambanova": "https://cloud.sambanova.ai",
 }
 TOOL_LABELS = {
     "laptop_info": "Checking the laptop", "list_folder": "Looking through files", "read_file": "Reading a file",
@@ -244,6 +246,8 @@ class Hud:
         self.watcher = ModelWatcher(DATA, notify=self.notice)
         reserves = build_reserves(self.cfg) if self.cfg.get("reserve_helpers", True) else []
         self.router = BrainRouter(build_brains(self.cfg) + reserves, self.watcher, notify=self.notice)
+        from ..local_brain import LocalBrain
+        self.router.local = LocalBrain(self.cfg)          # loaded only when it's needed
         self.ctx = ToolContext(cfg=self.cfg, memory=self.memory, router=self.router, watcher=self.watcher,
                                confirm=self.request_permission, notify=self.notice, on_tool=self.on_tool)
         self.speaker = Speaker(self.cfg, on_level=self.level)
@@ -1108,6 +1112,9 @@ class Hud:
         runtime.resume()
         self.listener.cancel()
         if not self.busy:
+            eyes = sys.modules.get("jarvis.tools.eyes")
+            if eyes is not None:
+                eyes.stop_watch()         # a long watch through the camera ends too (with its report)
             self.set_state("idle")
 
     def on_tool(self, name: str, args: dict):
@@ -1422,6 +1429,10 @@ class Hud:
         threading.Timer(3.0, lambda: os._exit(0)).start()      # whatever hangs below, it does close
         self.speaker.stop()
         try:
+            self.router.local.stop()
+        except Exception:
+            pass
+        try:
             from ..env import computer as pc
             pc.shutdown()             # closes the on-screen overlay process
         except Exception:
@@ -1514,6 +1525,7 @@ class Hud:
             except Exception:
                 log.exception("live eyes unavailable")
         self.watcher.refresh_all(self.router.brains)
+        threading.Thread(target=self._warm_offline, name="local-warm", daemon=True).start()
         self.config_changed()
         log.info("ready; brains: %s", [(b.name, b.model, b.state()) for b in self.router.brains])
         if not self.router.usable():
@@ -1522,6 +1534,27 @@ class Hud:
             self.greet("start")
         if interrupted:
             self.offer_resume(interrupted[0])
+
+    def _warm_offline(self):
+        """Once after an update: let the offline brain read its instructions while nobody is using the laptop, so the
+        first offline answer doesn't take a minute."""
+        local = self.router.local
+        if not local.installed:
+            return
+        system, kit = self.agent.system_prompt(local.brain, ""), self.agent.local_kit()
+        while not self.quitting and not local.is_warm(system, kit):
+            time.sleep(60)
+            from . import winutil
+            if self.busy or local.running or winutil.idle_seconds() < 90:
+                continue
+            try:
+                with local._lock:
+                    local.start()
+                    local.prepare(system, kit)
+                    local.stop()
+            except Exception as e:
+                log.info("offline brain not prepared yet: %s", e)
+                time.sleep(600)
 
     # ── orchestration in the panel: the plan, questions, resuming ──
     def show_plan(self):
@@ -1709,7 +1742,13 @@ def serve_instance_requests(server: socket.socket, hud: Hud):
                         "listen_log_level": logging.getLogger("junior.listen").level,
                         "queued_jobs": hud.jobs.qsize(), "speaking": getattr(hud.speaker, "speaking", None),
                         "brains": [(b.name, b.model, b.state()) for b in hud.router.brains],
+                        "mode": hud.router.mode, "offline_brain": hud.router.local.state(),
                     }).encode())
+                elif cmd in (b"pretend offline", b"pretend spent", b"pretend off"):   # testing the offline brain
+                    from ..net import net
+                    net.forced = False if cmd.endswith(b"offline") else None
+                    net.state = None if cmd.endswith(b"off") else net.state
+                    hud.router.pretend_spent = cmd.endswith(b"spent")
                 elif cmd == b"question":   # the clarifying question waiting for an answer, if any (testing)
                     q = hud.question
                     conn.sendall(json.dumps({"id": q["id"], "question": q["question"]} if q else None).encode())
@@ -1731,6 +1770,8 @@ def serve_instance_requests(server: socket.socket, hud: Hud):
                     if not hud.quitting:
                         hud.show_panel(focus=True)
                         conn.sendall(b"ok")
+                elif cmd == b"setup":     # same as the tray menu's "Connect / change API keys"
+                    hud.open_setup()
                 elif cmd == b"hide":
                     hud.hide_panel()
                 elif cmd == b"listen":

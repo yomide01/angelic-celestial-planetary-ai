@@ -35,6 +35,8 @@ pyttsx3               # offline text-to-speech (Windows voices)
 pywebview>=6.2        # the see-through face window (uses Edge WebView2, built into Windows)
 pystray               # tray icon
 edge-tts              # natural neural voice
+pyworld               # Junior's singing: puts its voice on real notes (offline)
+scipy
 miniaudio             # decodes that voice for playback
 faster-whisper        # offline speech-to-text fallback
 sherpa-onnx            # offline voiceprint (recognises your voice)

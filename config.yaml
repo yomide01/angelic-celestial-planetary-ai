@@ -45,9 +45,9 @@ brains:
     base_url: https://api.groq.com/openai/v1
     api_key_env: GROQ_API_KEY
     # Groq's free tier (Dec 2026) has only 3 models that can use tools, each 100 requests/day and
-    # 8,000 tokens/minute. GPT-OSS 120B is the smartest; the other two add capacity.
+    # 8,000 tokens/minute. GPT-OSS 120B is the smartest; the small GPT-OSS 20B is kept for side jobs only (helper-2).
     model: openai/gpt-oss-120b
-    fallback_models: [{model: qwen/qwen3.8-27b, vision: true}, openai/gpt-oss-20b]   # Qwen can also see (1-2 s)
+    fallback_models: [{model: qwen/qwen3.8-27b, vision: true}]   # Qwen can also see (1-2 s)
     prefer: ['gpt-oss-120b', 'qwen3', 'kimi', 'deepseek', 'llama-4-maverick', 'llama-4', 'gpt-oss-20b']
     avoid: [whisper, guard, safeguard, orpheus, tts, distil, compound, saba, allam]
     vision: false
@@ -59,16 +59,15 @@ brains:
     provider: openrouter
     base_url: https://openrouter.ai/api/v1
     api_key_env: OPENROUTER_API_KEY
-    # OpenRouter's free tier: 50 requests a day for the WHOLE account (every free model, the helper and the Fish
-    # voice share them), 20 a minute.
+    # OpenRouter's free tier: 50 requests a day for the WHOLE account, 20 a minute. More models here add no allowance, so
+    # only two are kept: the smartest one that answers reliably, and one that can see.
     # When it says the day's allowance is used, every OpenRouter model rests until OpenRouter's reset time.
-    model: nvidia/nemotron-3.5-super-vl:free   # free; reads text, images and video; 1M context
-    # when NVIDIA's servers are busy (503), these strong free models answer instead; openrouter/free picks any
-    fallback_models: [z-ai/glm-5.3:free, nvidia/nemotron-3-ultra-550b-a55b:free, openrouter/free]
+    model: nvidia/nemotron-3-ultra-550b-a55b:free
+    fallback_models: [{model: 'nvidia/nemotron-3.5-super-vl:free', vision: true}]   # reads images; often busy (503)
     scarce: true                # too few requests to spend on "asking a second model as well"
-    prefer: ['nemotron-3.5-super-vl', 'nemotron.*super', 'nemotron.*ultra', 'glm', 'qwen3', 'deepseek', 'gpt-oss-120b']
+    prefer: ['nemotron.*ultra', 'nemotron.*super', 'qwen3', 'deepseek', 'gpt-oss-120b', 'glm']
     avoid: []
-    vision: auto
+    vision: false
     timeout: 60
     max_prompt_tokens: 40000
     max_output_tokens: 4096
@@ -80,11 +79,17 @@ brains:
     provider: nvidia
     base_url: https://integrate.api.nvidia.com/v1
     api_key_env: NVIDIA_API_KEY
-    model: auto
-    prefer: ['kimi-k3', 'nemotron-3.5-super-vl', 'nemotron-3-ultra', 'nemotron.*super', 'glm-5', 'qwen3']
-    avoid: [embed, rerank, guard, safety, reward, ocr, parse, decision, tts, asr, retriev, translate, detector]
-    vision: auto
-    timeout: 60
+    # Tested 2026-12-23 with Junior's own tools: Nemotron 3 Ultra got 11 of 12 text jobs right (the miss was one slow
+    # reply), about 4 s each, and answered 24 quick requests in 23 s without a limit. Kimi K3.1, Qwen4-35B, MiniMax M3.1, GLM 5.3
+    # and Step 5 are listed there too but didn't answer even a one-word request within 40 s: never picked.
+    model: nvidia/nemotron-3-ultra-550b-a55b
+    # Super-VL did 3 of 3 tool jobs (4 s). Pictures sent to NVIDIA gave error 503 all day, so it isn't used for seeing.
+    fallback_models: [{model: nvidia/nemotron-3.5-super-vl-120b-a12b, vision: false}]
+    prefer: ['nemotron-3-ultra', 'nemotron.*ultra', 'nemotron.*super']
+    avoid: [embed, rerank, guard, safety, reward, ocr, parse, decision, tts, asr, retriev, translate, detector, kimi, qwen4,
+            minimax, glm, step-, inkling, pii, calibration]
+    vision: false
+    timeout: 30
     max_prompt_tokens: 60000
     max_output_tokens: 4096
 
@@ -93,12 +98,24 @@ brains:
     base_url: https://api.sambanova.ai/v1
     api_key_env: SAMBANOVA_API_KEY
     model: gemma-4-31B-it
-    fallback_models: [{model: gpt-oss-120b, vision: false}]
     scarce: true
     vision: true
     timeout: 60
     max_prompt_tokens: 24000
     max_output_tokens: 3000
+
+# --- Offline brain ----------------------------------------------------------
+# A small open model (Qwen3.5-2B, Apache 2.0) on this laptop. It answers only when there is no internet, or when EVERY
+# online model has used up its free allowance for the day; Junior goes back online by itself. It is loaded only when
+# needed, runs behind everything else (low priority) and is unloaded after `idle_minutes`.
+local_brain:
+  enabled: true
+  program: data/local/llama/llama-server.exe           # llama.cpp b13648
+  model: data/local/models/Qwen3.5-2B-Q4_K_M.gguf
+  threads: 2                  # of 4: the rest stays free for you
+  context: 6144
+  idle_minutes: 5
+  min_free_ram_gb: 0.9        # it won't start with less free memory than this
 
 # --- Helpers ----------------------------------------------------------------
 # Smaller, fast (still very capable) models for side jobs that happen by themselves: condensing very long tool
@@ -125,12 +142,10 @@ helpers:
     max_prompt_tokens: 5600
     max_output_tokens: 1500
   - name: helper-3
-    provider: openrouter
-    base_url: https://openrouter.ai/api/v1
-    api_key_env: OPENROUTER_API_KEY
-    model: nvidia/nemotron-3.5-lightning:free  # 1M context, calls tools (2.9 s in tests)
-    scarce: true
-    fallback_models: [{model: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', vision: true}]
+    provider: nvidia                           # straight from NVIDIA: doesn't use up OpenRouter's 50 a day
+    base_url: https://integrate.api.nvidia.com/v1
+    api_key_env: NVIDIA_API_KEY
+    model: nvidia/nemotron-3.5-lightning-30b-a3b   # 3 of 3 tool jobs, about 3 s
     vision: false
     timeout: 30
     max_prompt_tokens: 40000
@@ -203,12 +218,13 @@ hud:
   you_idle_seconds: 10          # ...and comes back after this many seconds without input
   hide_while_working: true      # hide the dot/panel while Junior uses the screen, apps or browser
   hide_in_fullscreen: true      # hide the dot during full-screen videos, games and slideshows
-  voice: en-GB-RyanNeural       # natural Microsoft voice (needs internet); offline Windows voice otherwise
+  voice: en-GB-RyanNeural       # Junior's one voice (a man's, needs internet); without internet: offline_voice
+  offline_voice: David          # the Windows voice used only when there's no internet (a man's too)
   voice_rate: "+4%"
   # Fish Audio S3 Pro (free, through OpenRouter): a more expressive voice. It shares OpenRouter's 50 free requests
   # a day with the OpenRouter brains, so Junior uses it for at most `fish_daily` replies a day and only while
   # OpenRouter has requests left; otherwise (or if it fails) the Microsoft voice above speaks. 0 = off.
-  fish_voice: {model: 'fish-audio/s3-pro:free', voice: default, fish_daily: 12}   # voice: a Fish voice id, or default
+  fish_voice: {model: 'fish-audio/s3-pro:free', voice: default, fish_daily: 0}   # off: its default voice is a woman's, so Junior changed voice
   speak_typed_replies: false    # typed questions get typed answers only
   greet_on_start: true          # say hello when Windows starts
   greet_on_unlock: true         # say "Welcome back" after you unlock

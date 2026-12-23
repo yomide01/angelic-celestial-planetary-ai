@@ -36,6 +36,8 @@ PRIORS: list[tuple[str, dict]] = [
     (r"gpt-oss-120b", dict(planner=8, executor=7.5, coder=8, verifier=8, vision=0, fast=8.5)),
     (r"gpt-oss-20b", dict(planner=6, executor=6, coder=6, verifier=6, vision=0, fast=9)),
     (r"qwen3", dict(planner=7, executor=7, coder=7.5, verifier=7, vision=6.5, fast=8)),
+    (r"^nvidia/nemotron-3-ultra-550b-a55b$", dict(planner=8.3, executor=8.2, coder=8, verifier=8.3, vision=0, fast=6)),
+    (r"^nvidia/nemotron-3-nano-omni\S*-reasoning$", dict(planner=6.5, executor=6.5, coder=6, verifier=6.5, vision=6, fast=6)),
     (r"nemotron-3-ultra", dict(planner=8, executor=7, coder=7.5, verifier=8, vision=0, fast=4)),
     (r"nemotron-3\.5-super", dict(planner=7.5, executor=7, coder=7, verifier=7.5, vision=7.5, fast=6)),
     (r"nemotron.*(lightning|nano)", dict(planner=5, executor=5.5, coder=5, verifier=5, vision=5, fast=8)),

@@ -3,7 +3,9 @@
 Faces are found and recognised ON THIS LAPTOP with OpenCV's YuNet (detection) and SFace (recognition)
 models: a face becomes a 128-number fingerprint, compared with the faces Junior has learned (stored in
 data/faces.npz, never uploaded). For everything else - objects, what you're holding, the room, gestures,
-text - the picture (with the recognised names drawn on it) goes to a vision-capable brain.
+text, movement - real video from the camera goes to a brain that can watch video (or, when none is free, a few
+frames of it to one that sees pictures). A long watch is one continuous recording: no gaps between the clips. Video is
+kept in memory only, never saved.
 """
 from __future__ import annotations
 
@@ -97,6 +99,62 @@ def engine() -> FaceEngine:
         return _engine
 
 
+def open_camera():
+    """The webcam at the best picture it has (up to 1280x720), or None. Call with _cam_lock held."""
+    import cv2
+    cam = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    if not cam.isOpened():
+        cam.release()
+        return None
+    cam.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))     # full frame rate at the larger size
+    cam.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
+    cam.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    return cam
+
+
+def _jpg(img, quality: int = 85) -> bytes:
+    import cv2
+    return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])[1].tobytes()
+
+
+def _img(jpg: bytes):
+    import cv2
+    return cv2.imdecode(np.frombuffer(jpg, np.uint8), cv2.IMREAD_COLOR)
+
+
+def _fit(img, width: int):
+    import cv2
+    h, w = img.shape[:2]
+    if w > width:
+        img = cv2.resize(img, (width, int(h * width / w)), interpolation=cv2.INTER_AREA)
+    return img[:img.shape[0] // 2 * 2, :img.shape[1] // 2 * 2]        # video needs even sizes
+
+
+def make_mp4(frames: list, width: int = 960) -> bytes:
+    """A real video, at the speed it happened, from [(time, frame or jpeg)]."""
+    import io
+    from fractions import Fraction
+
+    import av
+    buf, t0, last = io.BytesIO(), frames[0][0], -1
+    with av.open(buf, "w", format="mp4") as box:
+        st = box.add_stream("libx264", rate=30, options={"preset": "ultrafast", "crf": "27"})
+        ctx = st.codec_context
+        ctx.pix_fmt, ctx.time_base, ctx.thread_count = "yuv420p", Fraction(1, 1000), 1      # one core: the laptop stays quick
+        for t, f in frames:
+            img = _fit(_img(f) if isinstance(f, bytes) else f, width)
+            if last < 0:
+                ctx.width, ctx.height = img.shape[1], img.shape[0]
+            vf = av.VideoFrame.from_ndarray(np.ascontiguousarray(img), format="bgr24")
+            last = max(last + 1, int((t - t0) * 1000))
+            vf.pts, vf.time_base = last, Fraction(1, 1000)
+            for p in st.encode(vf):
+                box.mux(p)
+        for p in st.encode():
+            box.mux(p)
+    return buf.getvalue()
+
+
 class LiveEyes:
     """The camera kept open all the time (live video). Frames are read continuously; a few times a second
     faces are found and recognised offline, so Junior always knows who's at the laptop. Recent frames are
@@ -107,7 +165,8 @@ class LiveEyes:
         self.should_run = should_run or (lambda: True)
         self.on_event = on_event or (lambda *a: None)
         self.enabled = True
-        self.history: collections.deque = collections.deque(maxlen=int(fps * 12))  # (time, frame)
+        self.history: collections.deque = collections.deque(maxlen=int(fps * 12))  # (time, jpeg): raw frames would take 160 MB
+        self.latest = None        # the newest frame, as it came
         self.faces: list[dict] = []
         self.owner_seen = 0.0
         self.owner_since = 0.0
@@ -124,20 +183,7 @@ class LiveEyes:
         with self._cond:
             n = len(self.history) and self.history[-1][0]
             self._cond.wait_for(lambda: self.history and self.history[-1][0] != n, timeout)
-            return self.history[-1][1] if self.history else None
-
-    def clip(self, seconds: float = 3.0, frames: int = 4) -> list:
-        """`frames` pictures spread over the last `seconds` (waits for them if needed)."""
-        t_end = time.time() + seconds
-        picks = []
-        for i in range(frames):
-            target = t_end - seconds + seconds * (i + 1) / frames
-            while time.time() < target:
-                time.sleep(0.05)
-            f = self.next_frame(2.0)
-            if f is not None:
-                picks.append(f)
-        return picks
+            return self.latest if self.history else None
 
     def status(self) -> str:
         if not self.enabled:
@@ -181,14 +227,13 @@ class LiveEyes:
                     time.sleep(1.0)
                     continue
                 with _cam_lock:
-                    cam = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-                if not cam.isOpened():
+                    cam = open_camera()
+                if cam is None:
                     self.error = "another app may be using it, or camera access is off in Windows Settings"
-                    cam.release()
                     cam, retry_at = None, time.time() + 30
                     continue
                 self.running, self.error = True, ""
-                log.info("eyes open (live camera)")
+                log.info("eyes open (live camera, %dx%d)", cam.get(cv2.CAP_PROP_FRAME_WIDTH), cam.get(cv2.CAP_PROP_FRAME_HEIGHT))
             ok, frame = cam.read()
             if not ok:
                 cam.release()
@@ -196,12 +241,13 @@ class LiveEyes:
                 continue
             now = time.time()
             with self._cond:
-                self.history.append((now, frame))
+                self.latest = frame
+                self.history.append((now, _jpg(frame, 80)))
                 self._cond.notify_all()
             if now - last_face >= 0.5:
                 last_face = now
                 try:
-                    self._see_faces(frame, now)
+                    self._see_faces(_fit(frame, 640), now)
                 except Exception:
                     log.exception("face check failed")
             time.sleep(max(0.0, 1.0 / self.fps - (time.time() - now)))
@@ -241,10 +287,12 @@ def grab(frames: int = 1, gap: float = 0.0) -> list:
                 time.sleep(gap)
         if out:
             return out
-    import cv2
+    end = time.time() + 3
+    while live is not None and live.running and time.time() < end:
+        time.sleep(0.1)              # a watch that just ended is still closing the camera
     _cam_lock.acquire()
-    cam = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-    if not cam.isOpened():
+    cam = open_camera()
+    if cam is None:
         _cam_lock.release()
         raise RuntimeError("the camera isn't available (another app may be using it, or camera access is off in "
                            "Windows Settings > Privacy > Camera)")
@@ -264,6 +312,207 @@ def grab(frames: int = 1, gap: float = 0.0) -> list:
     if not out:
         raise RuntimeError("the camera returned no picture")
     return out
+
+
+def record(seconds: float, fps: float = 8.0) -> list:
+    """[(time, frame)]: the next `seconds` of live video."""
+    out: list = []
+    if live is not None and live.enabled:
+        grab(1)                      # waits for the camera, or explains why it isn't there
+        end, seen = time.time() + seconds, 0.0
+        while time.time() < end or not out:
+            f = live.next_frame(3.0)
+            if f is None or live.history[-1][0] == seen:
+                break
+            seen = live.history[-1][0]
+            out.append((seen, f))
+        return out
+    end = time.time() + 3
+    while live is not None and live.running and time.time() < end:
+        time.sleep(0.1)
+    with _cam_lock:
+        cam = open_camera()
+        if cam is None:
+            raise RuntimeError("the camera isn't available (another app may be using it, or camera access is off in "
+                               "Windows Settings > Privacy > Camera)")
+        try:
+            for _ in range(10):      # let the exposure settle
+                cam.read()
+            end, due = time.time() + seconds, 0.0
+            while time.time() < end:
+                ok, f = cam.read()
+                now = time.time()
+                if ok and now >= due:
+                    out.append((now, f))
+                    due = now + 1 / fps
+        finally:
+            cam.release()
+    if not out:
+        raise RuntimeError("the camera returned no picture")
+    return out
+
+
+def grid(frames: list, n: int = 6) -> bytes:
+    """A few numbered frames in one picture, for models that can't take video."""
+    import cv2
+    picks = [frames[int(i * (len(frames) - 1) / max(1, n - 1))][1] for i in range(min(n, len(frames)))]
+    tiles = []
+    for i, f in enumerate(picks):
+        t = cv2.resize(_img(f) if isinstance(f, bytes) else f, (480, 360))
+        cv2.putText(t, f"{i + 1}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
+        tiles.append(t)
+    while len(tiles) % 2:
+        tiles.append(np.zeros_like(tiles[0]))
+    return _jpg(np.vstack([np.hstack(tiles[i:i + 2]) for i in range(0, len(tiles), 2)]), 80)
+
+
+def ask_video(ctx, prompt: str, frames: list, still: bytes | None = None, role: str = "vision") -> str:
+    """What a model says about this stretch of video; with a few of its frames if no model that takes video is free."""
+    from ..brains import AllBrainsBusy
+    span = max(0.5, frames[-1][0] - frames[0][0])
+    try:
+        text, brain = ctx.router.video(prompt, make_mp4(frames), still, fps=min(5.0, max(0.5, len(frames) / span)), role=role)
+        log.info("watched %.1fs of video (%d frames) with %s", span, len(frames), brain.model)
+        return text
+    except AllBrainsBusy as e:
+        log.info("no video model free (%s); showing frames instead", str(e)[:160])
+    if still and span < 5:
+        return ctx.router.vision(prompt, still)[0]
+    return ctx.router.vision("(You get numbered frames taken from the video, in order: 1 is the earliest.) " + prompt, grid(frames))[0]
+
+
+_watch: dict = {}            # the long watch that's going on: {"stop": Event}
+
+
+def stop_watch() -> bool:
+    """End the long watch, if there is one; it still gives its report."""
+    if not _watch:
+        return False
+    _watch["stop"].set()
+    return True
+
+
+def _span(s: float) -> str:
+    m, s = divmod(int(round(s)), 60)
+    return " ".join(x for x in (f"{m} minute{'s' * (m != 1)}" if m else "", f"{s} second{'s' * (s != 1)}" if s else "") if x) or "0 seconds"
+
+
+def long_watch(ctx, seconds: float, question: str = "") -> str:
+    """Keep the camera open for minutes and really watch: who is there is followed all the time, offline; what is going on
+    is looked at by an AI model every so often (at most 12 times, to spare the free allowance). Reports at the end."""
+    global live
+    if _watch:
+        return "Error: I'm already on a watch. Use stop_watch first to start another."
+    seconds = min(seconds, 7200.0)
+    hud = ctx.extra.get("hud")
+    borrowed = live is not None and live.enabled
+    if live is None:
+        live = LiveEyes(fps=4.0, should_run=lambda: not getattr(hud, "locked", False))
+        live.start()
+    live.enabled = True
+    end = time.time() + 10
+    while not live.running and time.time() < end:
+        time.sleep(0.2)
+    if not live.running:
+        live.enabled = borrowed
+        return f"Error: the camera isn't available ({live.error or 'it did not start'})."
+    stop = threading.Event()
+    _watch["stop"] = stop
+    ctx.extra["eyes_live"] = live
+    threading.Thread(target=_keep_watch, args=(ctx, hud, seconds, question, stop, borrowed), name="long-watch",
+                     daemon=True).start()
+    return (f"The watch has started and goes on in the background for {_span(seconds)} (camera light on). The report comes by "
+            "itself at the end. Tell the user it has begun, that they can say \"stop watching\" any time, and nothing about what "
+            "you will see: you don't know that yet.")
+
+
+def _keep_watch(ctx, hud, seconds, question, stop, borrowed):
+    """One continuous recording, cut into clips that follow each other without a gap; each is watched by a model while the
+    next is being recorded. At most 40 clips (long watches get longer clips), to spare the free allowance."""
+    import concurrent.futures as cf
+    t0 = last = time.time()
+    seen_at, crowd_at, present, notes = 0.0, 0.0, 0.0, []
+    part = max(25.0, seconds / 40)
+    rate = min(3.0, 180 / part)              # frames a second kept: at most 180 a clip
+    clip: list = []
+    jobs: list = []
+    pool = cf.ThreadPoolExecutor(1, thread_name_prefix="watch-look")
+
+    def see(frames, first):         # (never show it the previous description: it then repeats that instead of looking)
+        a, b = (datetime.datetime.fromtimestamp(frames[i][0]) for i in (0, -1))
+        ask = (f"This is continuous live video ({(b - a).seconds} seconds) from a laptop webcam that is keeping watch at its owner's own "
+               "request. Follow it from the first frame to the last and say in one to three short sentences what happens, in order: "
+               "movements and their direction, what the hands do, which objects are held or moved (kind and colour; say so if you "
+               "can't tell what it is), anyone coming, going or passing behind, anything that changes in the room. If someone "
+               "leaves or arrives, say so, with how many seconds into this clip and to which side. "
+               + ("Then one sentence about the surroundings. " if first else "")
+               + "Only what is visible. The picture isn't mirrored: someone facing the camera has their right hand on the LEFT side of the "
+               "picture. Write to the person as 'you'; don't guess age or gender. Turning away or covering the face "
+               "isn't leaving. Only if the view is empty of people from the first frame to the last, say 'Nobody is there'."
+               + (f" Pay special attention to: {question}" if question else ""))
+        text = ask_video(ctx, ask, frames, role="fast").strip()
+        log.info("watch %s-%s: %s", f"{a:%H:%M:%S}", f"{b:%H:%M:%S}", text)
+        return f"{a:%H:%M:%S} to {b:%H:%M:%S}", text, frames[0][0] - t0
+    try:
+        while not stop.is_set() and time.time() - t0 < seconds:
+            stop.wait(0.12)
+            now = time.time()
+            got = live.history[-1] if live.running and live.history else None
+            if got and now - got[0] < 5:
+                if not clip or got[0] - clip[-1][0] >= 1 / rate - 0.1:
+                    clip.append(got)
+                n = len(live.faces)
+                seen_at = now if n else seen_at
+                if now - seen_at < 15:               # a turned head isn't leaving
+                    present += now - last
+                if n > 1 and now - crowd_at > 60:
+                    crowd_at = now
+                    notes.append(f"{datetime.datetime.now():%H:%M:%S} {n} people in view")
+            last = now
+            if clip and clip[-1][0] - clip[0][0] >= part:
+                jobs.append(pool.submit(see, clip, not jobs))
+                clip = clip[-1:]                     # the next clip starts on the frame this one ended with
+    except Exception:
+        log.exception("the watch broke off")
+    took = time.time() - t0
+    live.enabled = borrowed
+    if not borrowed:
+        ctx.extra.pop("eyes_live", None)
+    _watch.clear()
+    if len(clip) > 5:
+        jobs.append(pool.submit(see, clip, not jobs))
+    parts, missed = [], 0
+    for j in jobs:
+        try:
+            parts.append(j.result(timeout=90))
+        except Exception as e:
+            missed += 1
+            log.info("watch: one stretch of video couldn't be described (%s)", str(e)[:160])
+    pool.shutdown(wait=False)
+    facts = (f"I watched live for {_span(took)}" + (" (stopped early)" if took < seconds - 3 else "") +
+             f". A face was in view about {min(100, round(100 * present / max(1.0, took)))}% of the time.")
+    if missed:
+        facts += (" No AI service was free to describe what happened, so I can only say that." if not parts else
+                  f" {missed} of {len(jobs)} stretches of video couldn't be described.")
+    text = ""
+    if parts:
+        try:
+            told = "\n".join(f"about {_span(at)} in: {t}" for _, t, at in parts)
+            msgs = [{"role": "user", "content": "You kept watch over the user through the laptop camera, live, as they asked. Tell them in "
+                     "two to five short, natural spoken sentences what you saw, in order, speaking to them as \"you\": what they did and "
+                     "what changed, not what stayed the same. Say roughly when (\"about two minutes in\"), no clock times. Say someone left "
+                     f"only if the notes say so. Seconds mentioned inside a note count from the start of that note's stretch. Use only these notes; no guesses, no advice.\n{facts}\n{told[:9000]}\n"
+                     + "\n".join(notes) + (f"\nThey especially wanted: {question}" if question else "")}]
+            text = (ctx.router.complete(lambda _b: msgs, max_tokens=1200, role="fast")[1].choices[0].message.content or "").strip()
+        except Exception as e:
+            log.info("watch summary by model failed: %s", e)
+    report = (f"{text}\n\n" if text else "") + facts + "".join(f"\n• {when}: {t}" for when, t, _ in parts) + "".join(
+        f"\n• {n}" for n in notes[:20])
+    log.info("watch finished after %.0fs, %d clips, %d described", took, len(jobs), len(parts))
+    ctx.memory.add_message("assistant", report)
+    if hud is not None:
+        hud.emit(type="reply", text=report)
+        hud._announce(text or facts)
 
 
 def owner_name(ctx) -> str:
@@ -300,20 +549,18 @@ def check_owner(ctx) -> bool | None:
 
 
 @tool("eyes",
-      "Junior's eyes: the laptop camera. It is OFF until you call this tool: use it whenever the user asks what "
-      "you see, what they're doing/holding/wearing, 'look at this', 'what's this', who's here; the camera turns "
-      "on for the look and off right after. Actions: look (answer `question` about what the camera sees "
-      "right now - people, objects, what the user holds, the room, text; faces recognised offline first); watch "
-      "(live video: look at the next `seconds` of video, for movement, gestures, what someone is doing); who "
-      "(offline: who is at the laptop, and since when); learn_face (name defaults to the owner); forget_face; "
-      "faces (list learned faces); close (turn the camera off); open (turn it back on).",
+      "Junior's eyes: live video from the laptop camera. look = answer `question` about what it sees right now; watch = live video for `seconds`: "
+      "up to 10 for a quick look at a movement, longer (e.g. 300 = 5 minutes, up to 2 hours) KEEPS WATCHING in the background "
+      "and reports at the end. Use it whenever the user asks what you see, what they're doing / holding / wearing, 'look at "
+      "this', 'who's here', 'keep watch of me'. The camera is off otherwise. Also: stop_watch (end a long watch now, with its "
+      "report); who (offline: who is at the laptop); learn_face (name defaults to the owner); forget_face; faces (list "
+      "learned faces); close / open.",
       {"action": {"type": "string", "enum": ["look", "watch", "who", "learn_face", "forget_face", "faces",
-                                             "close", "open"]},
+                                             "close", "open", "stop_watch"]},
        "question": {"type": "string"}, "name": {"type": "string", "description": "for learn/forget; default owner"},
-       "seconds": {"type": "number", "description": "for watch: 2-10, default 4"}},
+       "seconds": {"type": "number", "description": "for watch: how long, default 4"}},
       ["action"], group="camera")
 def eyes(ctx, action: str, question: str = "", name: str = "", seconds: float = 4):
-    import cv2
     eng = engine()
     label = (name or "owner").strip().lower()
     if label in ("me", "my face", "myself", "master", owner_name(ctx).lower()):
@@ -324,27 +571,17 @@ def eyes(ctx, action: str, question: str = "", name: str = "", seconds: float = 
                     "battery and keeps your privacy). Just ask 'what do you see?' any time.")
         live.enabled = action == "open"
         return "Eyes open: I'm watching through the camera." if live.enabled else "Eyes closed: the camera is off."
+    if action == "stop_watch":
+        return "Okay, the watch is ending; the report comes in a moment." if stop_watch() else "I'm not on a long watch right now."
+    if action == "watch" and float(seconds or 4) > 10:
+        return long_watch(ctx, float(seconds), question)
     if action == "watch":
-        n = 4 if seconds <= 6 else 6
         seconds = max(2.0, min(float(seconds or 4), 10.0))
-        frames = live.clip(seconds, n) if live is not None and live.running else grab(n, seconds / n)
-        if not frames:
-            return "I couldn't get any video from the camera."
-        tiles = []
-        for i, f in enumerate(frames):
-            t = cv2.resize(eng.annotate(f, eng.faces(f)), (480, 360))
-            cv2.putText(t, f"{i + 1}", (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
-            tiles.append(t)
-        while len(tiles) % 2:
-            tiles.append(np.zeros_like(tiles[0]))
-        grid = np.vstack([np.hstack(tiles[i:i + 2]) for i in range(0, len(tiles), 2)])
-        ok, buf = cv2.imencode(".jpg", grid, [cv2.IMWRITE_JPEG_QUALITY, 80])
-        prompt = (f"These {len(frames)} numbered frames come from the laptop's live webcam over the last "
-                  f"{seconds:.0f} seconds, in order (1 first; read left to right, top to bottom). Faces are boxed "
-                  f"('owner' = {owner_name(ctx)}). {question or 'What is happening? Describe movement and actions.'} "
-                  f"Be specific and concise.")
-        answer, _ = ctx.router.vision(prompt, buf.tobytes())
-        return answer
+        frames = record(seconds, fps=6)
+        who = describe_faces(eng.faces(_fit(frames[-1][1], 640)))
+        return ask_video(ctx, f"This is live video, just now, from the laptop's webcam ({seconds:.0f} seconds). Offline face recognition: {who} "
+                         f"('owner' = {owner_name(ctx)}). {question or 'What is happening? Describe movement and actions, in order.'} "
+                         "Follow moving things and hands closely; name objects by kind and colour, and say when you aren't sure. Be specific and concise.", frames)
     if action == "who" and live is not None and live.running:
         return describe_faces(live.faces) + " " + live.status()
     if action == "faces":
@@ -373,19 +610,22 @@ def eyes(ctx, action: str, question: str = "", name: str = "", seconds: float = 
         eng.save()
         who = "your face as my owner" if label == "owner" else f"{label}'s face"
         return f"Learned {who} from {len(feats)} views. I'll recognise it from now on (offline, on this laptop)."
-    img = grab(1)[0]
+    frames = [(0.0, grab(1)[0])] if action == "who" else record(2.0)
+    import cv2
+    # of the last moments, the sharpest frame: for small details and text
+    img = max((f for _, f in frames), key=lambda f: cv2.Laplacian(cv2.cvtColor(_fit(f, 640), cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
     faces = eng.faces(img)
     if any(d["name"] == "owner" for d in faces):
         ctx.extra["owner_present"] = datetime.datetime.now().strftime("%H:%M")
     summary = describe_faces(faces)
     if action == "who":
         return summary + ("" if eng.known else " (I haven't learned anyone's face yet: say 'learn my face'.)")
-    ok, buf = cv2.imencode(".jpg", eng.annotate(img, faces), [cv2.IMWRITE_JPEG_QUALITY, 85])
+    still = _jpg(eng.annotate(img, faces), 88)
     (DATA / "captures").mkdir(parents=True, exist_ok=True)
-    (DATA / "captures" / "camera_latest.jpg").write_bytes(buf.tobytes())
-    owner = owner_name(ctx)
-    prompt = (f"This photo was just taken with the laptop webcam (Junior's eyes). Offline face recognition result: "
-              f"{summary} Faces are boxed and labelled ('owner' = {owner}, the laptop's owner). "
-              f"{question or 'Describe who and what you see: people, objects, setting.'} Be specific and concise.")
-    answer, _ = ctx.router.vision(prompt, buf.tobytes())
-    return f"[{summary}]\n{answer}"
+    (DATA / "captures" / "camera_latest.jpg").write_bytes(still)
+    prompt = (f"You are looking through the laptop's webcam (Junior's eyes), live, right now: a short video and its sharpest frame at full "
+              f"size. Offline face recognition: {summary} Faces are boxed and labelled in the picture ('owner' = {owner_name(ctx)}, the "
+              f"laptop's owner). {question or 'Describe who and what you see, near and far: people, what they do, objects, the room.'} "
+              "Look at the whole view, background and edges too. Name objects by kind and colour; if you can't tell what something is, "
+              "say what it looks like instead of guessing. Be specific and concise.")
+    return f"[{summary}]\n{ask_video(ctx, prompt, frames, still)}"

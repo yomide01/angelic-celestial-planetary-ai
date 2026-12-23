@@ -72,6 +72,7 @@ class Brain:
     daily_left: int | None = None
     used: int = 0            # answers given since Junior started
     avg_seconds: float = 0.0  # how long this model usually takes (smoothed), so "slow" is judged per model
+    local: bool = False      # the offline brain on this laptop (local_brain.py): short prompt, few tools
 
     @property
     def label(self) -> str:
@@ -314,11 +315,21 @@ FRIENDLY = {
 }
 
 
+DAILY = {FRIENDLY["daily_quota"], FRIENDLY["account_daily"]}      # "used up until tomorrow", not just busy
+
+SWITCH_NOTES = {
+    "no internet": "(There's no internet right now, so I'm in offline mode: simpler and slower until it's back.)",
+    "all used up": "(My online capacity for today is all used up, so I'm in offline mode: simpler and slower until it "
+                   "renews.)",
+    "online": "(I'm back online, at full strength.)"}
+
+
 class AllBrainsBusy(RuntimeError):
     pass
 
 
 from .config import DATA  # noqa: E402
+from .net import net  # noqa: E402
 
 REST_FILE = DATA / "brain_rests.json"
 _REST_LOCK = threading.Lock()
@@ -343,7 +354,58 @@ class BrainRouter:
         self.slow_rest = 45.0   # a brain that lost a race: just that model, briefly
         self.min_hedge = 6.0    # a model that normally answers in 2 s gets company after 6 s, not 15
         self.stick_for = 90.0   # the brain that just answered keeps the next steps of the task
+        self.local = None       # the offline brain (local_brain.LocalBrain), if installed
+        self.mode = "online"    # or why the offline brain is answering: "no internet" / "all used up"
+        self._switched = ""
+        self.pretend_spent = False      # testing
         self._load_rests()
+
+    # ── online <-> offline ──
+    def spent_today(self) -> bool:
+        """True only if EVERY online model has used up its free allowance for the day. Busy, slow or limited for a
+        minute doesn't count: those are waited for, because even the weakest of them beats the offline brain."""
+        if self.pretend_spent:
+            return True
+        now = time.time()
+
+        def spent(b: Brain) -> bool:
+            pr = b.provider_rest(now)
+            return bool(pr and pr[1] in DAILY) or (b.cooldown_until > now and b.cooldown_reason in DAILY)
+        online = [b for b in self.brains if b.disabled is None and b.model and is_free(b.base_url, b.model)]
+        return all(spent(b) for b in online)
+
+    def _set_mode(self, mode: str):
+        if mode != self.mode:
+            log.info("switching: %s -> %s", self.mode, mode)
+            self.mode = self._switched = mode
+            if mode == "online" and self.local is not None:
+                self.local.release()
+
+    def switch_note(self) -> str:
+        """One line for the user, once per switch, so a weaker or slower answer is never a mystery."""
+        note, self._switched = SWITCH_NOTES.get(self._switched, ""), ""
+        return note
+
+    def _offline_answer(self, why: str, build_messages, tools, need_vision: bool, max_tokens, cancel, role):
+        """No online model can answer. The offline brain takes the main work; planning, checking and pictures are
+        beyond it, and whoever asked for those carries on without."""
+        lead = "I have no internet" if why == "no internet" else "My online capacity for today is used up"
+        if need_vision:
+            raise AllBrainsBusy(f"{lead}, and I can't look at pictures in offline mode.")
+        if self.local is None or not self.local.installed or role not in (None, "executor", "coder"):
+            raise AllBrainsBusy(f"{lead}, so I can't think that through right now.")
+        from .local_brain import LocalUnavailable
+        b = self.local.brain
+        try:
+            resp = self.local.complete(build_messages(b), tools(b) if callable(tools) else tools,
+                                       min(max_tokens or b.max_output_tokens, b.max_output_tokens), cancel)
+        except LocalUnavailable as e:
+            if cancel is not None and cancel.is_set():
+                raise AllBrainsBusy("Okay, I stopped.") from e
+            raise AllBrainsBusy(f"{lead}, and {e}.") from e
+        self.active_name = b.name
+        self._set_mode(why)
+        return b, resp
 
     def _hedge_delay(self, brain: Brain) -> float:
         """How long to wait before asking a second model too: about 2.5x this model's usual time."""
@@ -554,8 +616,12 @@ class BrainRouter:
             if cancel is not None and cancel.is_set():
                 raise AllBrainsBusy("Okay, I stopped.")
             if not pending:
-                brain = self._next(need_vision, skip, avoid_groups=congested(), stick=stick, role=role,
-                                   prefer_not=prefer_not)
+                if net.offline():
+                    return self._offline_answer("no internet", build_messages, tools, need_vision, max_tokens, cancel, role)
+                brain = None if self.pretend_spent else self._next(
+                    need_vision, skip, avoid_groups=congested(), stick=stick, role=role, prefer_not=prefer_not)
+                if brain is None and self.local is not None and self.spent_today():
+                    return self._offline_answer("all used up", build_messages, tools, need_vision, max_tokens, cancel, role)
                 if brain is None:
                     # Every brain is resting. Free tiers often recover in seconds: wait if it's short.
                     soon = [b.cooldown_until - time.time() for b in self.brains
@@ -580,6 +646,9 @@ class BrainRouter:
                 if cancel is not None and cancel.is_set():
                     raise AllBrainsBusy("Okay, I stopped.")
             if not done:
+                if not net.online():        # not slow: the internet is gone (or the data bundle is finished)
+                    pending.clear()
+                    continue
                 # the current brain is slow: ask another provider at the same time
                 busy = {b.name for b in pending.values()} | {b.group for b in pending.values()}
                 scarce = {b.name for b in self.brains if b.scarce}   # too few requests to spend on a race
@@ -608,6 +677,8 @@ class BrainRouter:
                         nap(wait + 0.3)
                         continue
                     self._handle_failure(brain, kind, wait, detail, skip, repicks)
+                    if kind == "network":
+                        net.online(max_age=2)       # the whole internet, or just this provider?
                     if pending and hedges < 5:      # another model is still thinking: ask the next one right away
                         hedges -= 1
                         fails += 1
@@ -634,6 +705,47 @@ class BrainRouter:
         ]}]
         brain, resp = self.complete(lambda _b: msgs, need_vision=True, max_tokens=4096, role="vision")
         return (resp.choices[0].message.content or "").strip(), brain
+
+    def video(self, prompt: str, mp4: bytes, still: bytes | None = None, fps: float = 2.0, role: str = "vision") -> tuple[str, Brain]:
+        """Show a model real VIDEO (Gemini's own endpoint: the OpenAI-style one takes only pictures), and optionally one sharp
+        picture with it. Raises AllBrainsBusy when no model that takes video is free: fall back to `vision`."""
+        import httpx2
+
+        from .core import models
+        parts = [{"inlineData": {"mimeType": "video/mp4", "data": base64.b64encode(mp4).decode()},
+                  "videoMetadata": {"fps": round(fps, 2)}}]
+        if still:
+            parts.append({"inlineData": {"mimeType": "image/jpeg", "data": base64.b64encode(still).decode()}})
+        body = {"contents": [{"parts": parts + [{"text": prompt}]}], "generationConfig": {"maxOutputTokens": 3000}}
+        problems: list[str] = []
+        for b in models.rank(self.brains, role):
+            if b.provider != "gemini" or not b.vision or not b.ready() or self.pretend_spent or net.offline():
+                continue
+            try:
+                try:
+                    r = httpx2.post(f"https://generativelanguage.googleapis.com/v1beta/models/{b.model}:generateContent", json=body,
+                                    headers={"x-goog-api-key": b.api_key or ""}, timeout=40)
+                except httpx2.TimeoutException as e:
+                    raise openai.APITimeoutError(request=e.request) from e
+                except httpx2.TransportError as e:
+                    raise openai.APIConnectionError(request=e.request) from e
+                if r.status_code != 200:
+                    raise openai.APIStatusError(r.text[:900], response=r, body=None)
+                got = (r.json().get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+                text = "".join(p.get("text", "") for p in got if not p.get("thought")).strip()
+                if not text:
+                    raise EmptyResponse("the model said nothing about the video")
+                b.used += 1
+                return text, b
+            except (openai.APIError, EmptyResponse) as exc:
+                kind, wait, detail = classify(exc)
+                problems.append(f"{b.name}: {FRIENDLY.get(kind, kind)}")
+                log.info("%s (video) failed: %s (%s)", b.name, kind, detail[:140])
+                if kind in ("rate_limit", "daily_quota", "server", "slow"):
+                    self._rest(b, wait, FRIENDLY.get(kind, kind))
+                if kind == "network":
+                    break
+        raise AllBrainsBusy("No model that can watch video is free right now. " + "; ".join(problems))
 
     # ── internals ──
     def _rest(self, brain: Brain, seconds: float, reason: str):
@@ -702,6 +814,7 @@ class BrainRouter:
     def _after_success(self, brain: Brain, resp, problems: list[str], track: bool = True):
         brain.strikes = 0
         brain.used += 1
+        self._set_mode("online")
         if track:
             self.active_at = time.time()
             if self.active_name != brain.name:

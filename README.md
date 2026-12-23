@@ -16,9 +16,11 @@ You need at least one. Get all three so Jarvis has backups.
 
 | Brain | Where to get the key | What you get free (Dec 2026, it changes, so check your dashboard) |
 |---|---|---|
-| **main**: Google Gemini, **gemini-4-helium** (then gemini-3.8-flash, gemini-3.7-flash) | <https://aistudio.google.com/apikey> | The smartest Gemini on the free tier: Gemini 4 family (tested 21 Dec 2026: Gemini 4 Carbon/Neon and Pro answer "limit: 0" on free keys). Reads up to ~1M tokens and can see images. Free limits are per model, so the two Flash models add capacity when Helium is busy. |
-| **backup-1**: Groq, **openai/gpt-oss-120b** (then qwen3.8-27b, gpt-oss-20b) | <https://console.groq.com/keys> | Very fast. Groq's free tier has only these 3 tool-using models, each 100 requests/day and 8,000 tokens/minute. Also turns your voice into text (Whisper). |
-| **backup-2**: OpenRouter, **nvidia/nemotron-3.5-super-vl:free** | <https://openrouter.ai/keys> | Free; reads text, images and video; 1M context. 50 requests/day on a free account. |
+| **main**: Google Gemini, **gemini-4-helium** (then gemini-4-hydrogen and the Flash models 3.8, 3.7, 3.6, 3.5, 2.5) | <https://aistudio.google.com/apikey> | The smartest Gemini on the free tier: Gemini 4 family (tested 21 Dec 2026: Gemini 4 Carbon/Neon and Pro answer "limit: 0" on free keys). Reads up to ~1M tokens and can see images. Free limits are per model, so each extra Gemini adds its own daily allowance. |
+| **backup-1**: Groq, **openai/gpt-oss-120b** (then qwen3.8-27b; gpt-oss-20b does side jobs) | <https://console.groq.com/keys> | Very fast. Groq's free tier has only these 3 tool-using models, each 100 requests/day and 8,000 tokens/minute. Also turns your voice into text (Whisper). |
+| **backup-2**: OpenRouter, **nvidia/nemotron-3-ultra-550b-a55b:free** (then nemotron-3.5-super-vl, which can see) | <https://openrouter.ai/keys> | 50 requests/day for the whole account, whichever model is used. |
+| **backup-3**: NVIDIA, **nvidia/nemotron-3-ultra-550b-a55b** (then nemotron-3.5-super-vl) | <https://build.nvidia.com> | About 4 s an answer; 24 quick requests in a row hit no limit (tested 23 Dec 2026). |
+| **offline**: Qwen3.5-2B on this laptop | no key | Used only without internet, or when every online model is used up for the day. Simple jobs only. |
 
 ### Install
 Already done on this laptop. On a new one: double-click **`setup.bat`**, then run `install_shortcuts.ps1`.
