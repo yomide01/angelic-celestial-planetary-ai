@@ -133,23 +133,29 @@ if _real_mt5 is not None:
 else:
     sys.modules.pop("MetaTrader5", None)
 
+print("playbook, and judging an analysis afterwards")
+import numpy as np  # noqa: E402
+from jarvis.tools import analyst, market_fit, playbook  # noqa: E402
+check("every library entry is complete", all(len(e) == 7 for e in playbook.library().values()) and len(playbook.library()) > 40)
+check("it finds an entry by its short name", playbook.find("fvg")[:1] == ["Fair value gap (FVG, imbalance)"], playbook.find("fvg"))
+row = {"digits": 1, "atr": 1.0, "tf": "H1", "price": 100.0, "decision": "sell", "order": "market", "entry": 100.0, "stop": 102.0,
+       "targets": [97.0, 95.0], "bias": "down"}
+judge = lambda h, l, c, **k: market_fit.outcome({**row, **k}, np.array(h, float), np.array(l, float), np.array(c, float), 36000)["state"]  # noqa: E731
+check("a stop that was hit is a loss", judge([101, 103], [99, 100], [100, 102]) == "lost")
+check("all targets hit is a win", judge([101, 99], [98, 94], [99, 95]) == "won")
+check("stop and target in one candle counts as a loss", judge([103], [94], [99]) == "lost")
+check("a limit that never filled is a miss", judge([100, 99], [98, 96], [99, 97], order="limit", entry=101.0) == "missed")
+check("a wait is not judged too early", judge([100.5], [99.5], [100], decision="wait") == "open")
+
 print("report (real MT5, read-only)")
 import psutil  # noqa: E402
 if any((p.info["name"] or "").lower() == "terminal64.exe" for p in psutil.process_iter(["name"])):
-    from jarvis import mt5_bridge as br
-    before = br.status()           # the report draws on the user's chart: put it back afterwards
-    res = run("market", action="report", symbol="XAUUSD", timeframe="H1")
-    if before:
-        try:
-            br.send(["clear"])
-            br.send([f"chart|{before['symbol']}|{before['period']}"])
-        except Exception as e:
-            print("   (couldn't restore the chart:", e, ")")
+    res = run("market", action="report", symbol="XAUUSD", timeframe="H1")        # on a chart of Junior's own
     path = res.split("Report saved: ")[1].splitlines()[0] if "Report saved: " in res else ""
     check("writes a report file", path and Path(path).exists(), res)
     body = Path(path).read_text(encoding="utf-8") if path else ""
     check("it's labelled analysis only", "ANALYSIS ONLY" in body and "no order was placed" in body)
-    check("it has the plan and the timeframe readings", "## Plan" in body and "H4:" in body and "H1:" in body, body[:500])
+    check("it has the view and the timeframe readings", "## The view" in body and "H4:" in body and "H1:" in body, body[:500])
     check("no order was ever sent", not real_send)
     print("   " + res[:400].replace("\n", "\n   "))
 else:

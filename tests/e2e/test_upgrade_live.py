@@ -144,13 +144,12 @@ if "D" in parts:
         r.check("it worked the terminal with the computer tool", "computer" in tools)
         r.check(f"the chart really is on {target} now", f",{target}]" in title, title[-40:])
         by_helper = [a for a in t["actions"] if a["tool"] == "market" and "mt5_chart" in a["args"]]
-        r.check("by hand: not through the chart helper", not by_helper, [a["args"] for a in by_helper])
+        r.check("by hand: with the computer tool, not the market tool", not by_helper, [a["args"] for a in by_helper])
         r.check("no order was placed or attempted", "trade_execute" not in tools)
         refused = [a["result"][:120] for a in t["actions"] if (a["result"] or "").startswith("Refused in")]
         print("   guard refusals during the run:", refused or "none")
-        if m0:       # put the user's chart back the way it was (chart helper: exact, and no mouse)
-            from jarvis import mt5_bridge
-            mt5_bridge.send([f"chart|{m0.group(1)}|{m0.group(2)}"])
+        if m0:
+            print(f"   (the front chart was {m0.group(1)},{m0.group(2)} before)")
 
 if "E" in parts:
     print("E. coding with the coding engine")

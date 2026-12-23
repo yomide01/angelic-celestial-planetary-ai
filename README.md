@@ -130,9 +130,11 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
 - **Calendar:** Google Calendar (see Google Workspace below). The new Outlook app on this laptop has no way for
   other programs to read its calendar, so Outlook's calendar isn't connected.
 - **Trading (analyst):** "Junior, analyse gold on MT5", "give me a full report on EURUSD H1", "which trading
-  platforms do I have?". It reads MetaTrader 5 (account, prices, positions, history), computes trend, EMAs,
-  RSI, MACD, ATR, structure, support/resistance and candle patterns on several timeframes, picks the strategy
-  that fits, draws the plan on your chart, reads the chart picture with vision, and writes reports to
+  platforms do I have?". It opens its own chart in MetaTrader 5, looks at three timeframes, reads how that market
+  is behaving now, looks up professional strategies that could fit in its playbook
+  (`jarvis/knowledge/trading_playbook.md`), and picks, mixes or rejects them with its own reasoning. Code checks its
+  prices against the real data, and it draws the result on the chart by hand. "How good were your analyses?" shows
+  what price did after each one. Reports go to
   Documents\Trading\Reports. **Analysis and trading are separate:** placing, closing or changing orders is a
   different tool that is **off** (`config.yaml` > `trading: execution: off`). Only you can switch it on
   (`demo` = demo accounts only, `live` = real money too); Junior can't edit that file. When it's on, every
@@ -252,17 +254,13 @@ Some parts of the original idea can't exist as described. Here is what Jarvis do
 | **Unlimited context** | Every model has a limit. | Gemini's ~1M-token window for big jobs, plus permanent local memory that's searched every time you talk. |
 | **Train the models** to be as capable as Claude/Codex | The free hosted models can't be fine-tuned, and a laptop can't train a model of that class. | Junior learns the way top agents do: a short rulebook (`data/lessons.json`) built from your corrections and the rules you give it ("Junior, remember this rule: ..."), read before every request. |
 
-### MetaTrader 5 chart helper (one-time step)
+### MetaTrader 5
 
-To let Junior switch your MT5 chart's symbol and timeframe and draw its analysis (zones, entry, stop-loss,
-targets), add its chart helper once. In MT5, press **Ctrl+N** (Navigator), open **Expert Advisors > AAT Junior**,
-drag **JuniorBridge** onto your chart and press **OK**. It contains no trading code, so it can never open,
-close or change an order. It stays on the chart after restarts.
+Nothing needs installing in MT5: Junior uses its mouse and keyboard there, on charts of its own. Your charts and any
+Expert Advisor on them are left alone. Prices are read (read-only) through MetaTrader's official Python package.
 
-Then say things like "XAUUSD, 30 minutes", "analyse this and give me a setup" or "clear your drawings".
-Junior reads the market type on three timeframes, picks the strategy that fits it (trend pullback, range
-reversal, squeeze breakout, or no trade), and draws the plan on your chart. Placing trades is off unless you
-switch it on yourself (`trading: execution` in config.yaml), and even then it asks first.
+Say things like "XAUUSD, 30 minutes", "analyse this and give me a setup" or "clear your drawings". Placing trades is
+off unless you switch it on yourself (`trading: execution` in config.yaml), and even then it asks first.
 
 Junior can also work MT5 **by hand** with the `computer` tool:
 - It opens the terminal, looks at the chart, and changes the timeframe from the Charts menu or the timeframe
