@@ -102,8 +102,8 @@ def how_ways_did(rates, spread: float, reward: float = 1.5, hold: int = 48) -> d
     for w, rs in got.items():
         old, new = ([x for i, x in rs if (i >= len(c) * 0.7) == late] for late in (False, True))
         if len(old) >= 10 and len(new) >= 6:
-            out[w] = {"old": (len(old), float(np.mean(np.array(old) > 0)), float(np.mean(old))),
-                      "new": (len(new), float(np.mean(np.array(new) > 0)), float(np.mean(new)))}
+            out[w] = {"old": (len(old), float(np.mean(np.array(old) > 1)), float(np.mean(old))),
+                      "new": (len(new), float(np.mean(np.array(new) > 1)), float(np.mean(new)))}
     return out
 
 
@@ -170,8 +170,8 @@ def as_text(f: dict) -> str:
         return ""
     out = [f"\n== How {f['symbol']} ({p['kind']}) is behaving ==", *p["facts"]]
     if p["ways"]:
-        out.append(f"What followed on {f['names'][2]} when price... (share that then ran 1.5x further than it went against; 40% is what "
-                   f"chance gives) in the {p['days'] * 0.7:.0f} days before -> in the latest {p['days'] * 0.3:.0f} days:")
+        out.append(f"What followed on {f['names'][2]} when price... (share that then ran 1.5x further than it went against; chance alone "
+                   f"gives a little under 40%) in the {p['days'] * 0.7:.0f} days before -> in the latest {p['days'] * 0.3:.0f} days:")
         out += [f"- {BEHAVIOUR[w]}: {x['old'][1] * 100:.0f}% of {x['old'][0]} -> {x['new'][1] * 100:.0f}% of {x['new'][0]}"
                 for w, x in p["ways"].items()]
         out.append("Behaviour shifts and small counts are mostly luck: evidence to weigh, not a rule to follow.")
@@ -205,7 +205,7 @@ def remember(f: dict, view: dict, by: str) -> None:
     rows = _load()
     rows.append({"at": int(time.time()), "t": f["server_time"], "symbol": f["symbol"], "tf": f["names"][2], "price": f["price"],
                  "digits": f["digits"], "atr": f["tf"][f["names"][2]]["atr"], "by": by, "kind": (f.get("fit") or {}).get("kind"),
-                 **{k: view.get(k) for k in ("decision", "bias", "approach", "order", "entry", "stop", "targets", "confidence")}})
+                 **{k: view.get(k) for k in ("decision", "bias", "approach", "order", "entry", "stop", "targets", "confidence", "strategies")}})
     _save(rows)
 
 

@@ -215,6 +215,7 @@ def setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
     except trouble as e:
         log.info("looking at the charts: %s", e)
         note = str(e)
+        _tidy_up(hand)
     try:
         view, by, wrong = analyst.think(ctx.router, f, _side_by_side(shots) if shots else None, question, ctx.cancel)
     except RuntimeError as e:
@@ -239,6 +240,7 @@ def setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
         except trouble as e:
             log.info("drawing: %s", e)
             note = str(e)
+            _tidy_up(hand)
     if note and not drawn:
         drawn = f"NOT drawn on the chart: {note}"
     if pic:
@@ -251,6 +253,14 @@ def setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
     ctx.extra["analysis"] = {"symbol": sym, "tf": entry_tf, "view": view, "text": said, "picture": pic, "by": by}
     return (f"{said}\n\n{drawn}\nAccount: {account}. Analysis only: no order was placed. (Reasoned by {by}; every price was "
             "checked against the real data. Give the user this view in your own words with the exact prices as they are here.)")
+
+
+def _tidy_up(hand) -> None:
+    """No box or menu of mine stays open in MT5 after something went wrong."""
+    try:
+        hand.ready()
+    except Exception as e:
+        log.info("tidying up: %s", e)
 
 
 def _draw(mt5, hand, analyst, chart: int, view: dict, f: dict, tf: str) -> tuple[int, list[str], bytes]:
@@ -318,11 +328,12 @@ EXEC_ACTIONS = ("order", "close", "modify")
       "Documents\\Trading\\Reports. discover: which trading platforms are installed / running and the account type. "
       "mt5_chart: show symbol + timeframe in MT5 (e.g. XAUUSD, M30) on Junior's own chart. chart_picture: look at the MT5 "
       "chart in front (or symbol + timeframe) and answer question about it. clear_drawings: close Junior's analysis charts. "
-      "analyse: raw indicator numbers per timeframe. scorecard: every analysis you made (symbol = only that market) against what "
+      "analyse: raw indicator numbers per timeframe. playbook: your library of professional trading strategies (question = "
+      "names or topic; empty = the list). scorecard: every analysis you made (symbol = only that market) against what "
       "price really did afterwards, right or wrong - use it when asked how good your analyses are. account, quote, symbols, positions, orders, history (days). size: lots "
       "for risk_percent between entry and sl. chart: TradingView in your browser - ONLY when the user asks for TradingView. "
       "open_terminal: show MT5.",
-      {"action": {"type": "string", "enum": ["setup", "report", "scorecard", "discover", "mt5_chart", "chart_picture",
+      {"action": {"type": "string", "enum": ["setup", "report", "scorecard", "playbook", "discover", "mt5_chart", "chart_picture",
                                              "clear_drawings", "account", "analyse", "quote", "symbols",
                                              "positions", "orders", "history", "size", "chart", "open_terminal"]},
        "timeframe": {"type": "string", "description": "M1 M5 M15 M30 H1 H4 D1 W1"},
@@ -339,6 +350,9 @@ def market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15",
         return "Not run: market only analyses. Orders go through trade_execute (if the user has switched it on)."
     if action == "discover":
         return discover(ctx)
+    if action == "playbook":
+        from . import playbook
+        return playbook.answer(question or symbol)
     if action == "report":
         return report(ctx, symbol, timeframe, risk_percent or 1.0, question)
     return _market(ctx, action, symbol=symbol, timeframes=timeframes, side=side, risk_percent=risk_percent, sl=sl,

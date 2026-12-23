@@ -17,7 +17,7 @@ import time
 
 import numpy as np
 
-from . import market_fit
+from . import market_fit, playbook
 from .trading import atr, ema, rsi
 
 log = logging.getLogger("junior.analyst")
@@ -108,7 +108,7 @@ def gather(mt5, sym: str, names: tuple[str, str, str]) -> dict:
     return f
 
 
-def as_text(f: dict) -> str:
+def as_text(f: dict, candles: bool = True) -> str:
     """The raw material, compactly, for the model."""
     p = lambda x: f"{x:.{f['digits']}f}"
     utc = time.gmtime()
@@ -133,14 +133,16 @@ def as_text(f: dict) -> str:
                          f"({when(s['t'], daily)}{', leg still running' if s.get('running') else ''})")
         out.append("Turning points, oldest first (each compared with the one before of its kind): " + "; ".join(turns))
         k = 24 if n == ent else 8 if n == mid else 6
+        if not candles:
+            continue
         out.append("Last candles, open high low close (the last one is still forming):\n" + "\n".join(
             f"{when(int(b['time']), daily)} {p(b['open'])} {p(b['high'])} {p(b['low'])} {p(b['close'])}"
             for b in d["rates"][-k:]))
     return "\n".join(out) + market_fit.as_text(f)
 
 
-TASK = """You are a trader with your own mind, looking at one market for one person. There is no rulebook: no fixed \
-strategy, no textbook pattern to match, no indicator that decides. Markets change and each is different, so what worked \
+TASK = """You are a trader with your own mind, looking at one market for one person. You know how the great \
+traders work, but that is knowledge, not a rulebook: no fixed strategy, no pattern to match, no indicator that decides. Markets change and each is different, so what worked \
 yesterday or somewhere else proves nothing here. Work it out from the evidence in front of you.
 
 Think it through before you answer:
@@ -149,7 +151,8 @@ direction, how it behaves at its highs and lows, the time of day, the other mark
 2. Who is probably in control, who is stuck in a bad position, and where would they have to act?
 3. Give at least two honest explanations of what is going on. What would each one make price do next, and which fits the \
 evidence better? Say which facts disagree with you.
-4. Only then devise the way to trade THIS market in THIS condition, in your own words, or stand aside if you'd not put \
+4. Only then find the strategy that fits THIS chart, structure and condition: one from your library, a mix, or your own. \
+Say which you rejected and why. Or stand aside if you'd not put \
 your own money on it. What would tell you that the condition has changed and your way no longer applies?
 
 About the numbers: use only prices from the data, exact. The stop goes where your explanation would be proven wrong, \
@@ -163,6 +166,7 @@ Reply with ONE JSON object and nothing else:
  "story": "3-5 plain sentences: how price got here, what matters now, and why this decision",
  "condition": "the market's condition now, and what changed, in one sentence",
  "other_view": "the second explanation you considered, and why it's less likely",
+ "strategies": [{"name": "...", "verdict": "used" | "mixed in" | "rejected", "why": "max 15 words, from this chart"}],
  "approach": "your way to trade this market now, in a few words of your own",
  "why_fits": "why that suits THIS market at this moment, from the evidence",
  "setup": "short name in your own words",
@@ -189,8 +193,11 @@ def think(router, f: dict, charts: bytes | None = None, question: str = "", canc
     import base64
 
     from ..core.orchestrator import _json_from
-    data = as_text(f)
-    ask = (f"The person asked: {question}\n\n" if question else "") + data
+    reading, names = playbook.choose(router, as_text(f, candles=False), cancel)
+    books = (f"\n\n== From your library, looked up for this condition ==\n{playbook.pages(names)}\nUse one, mix them, or reject "
+             "them all: they are other people's ideas, and this market decides.") if names else ""
+    f["consulted"] = names
+    ask = (f"The person asked: {question}\n\n" if question else "") + as_text(f) + books
     history: list[dict] = []
 
     def messages(brain):
@@ -207,6 +214,7 @@ def think(router, f: dict, charts: bytes | None = None, question: str = "", canc
     for _ in range(4):
         brain, resp = router.complete(messages, role="planner", max_tokens=2600 if history else 3600, cancel=cancel, prefer_not=frozenset(avoid))
         said = resp.choices[0].message.content or ""
+        log.info("%s used %s tokens", brain.name, getattr(getattr(resp, "usage", None), "total_tokens", "?"))
         view = _json_from(said)
         if not view or view.get("decision") not in ("buy", "sell", "wait"):
             log.info("%s gave no usable analysis", brain.name)
@@ -243,13 +251,16 @@ def tidy(v: dict) -> dict:
     v["targets"] = [x for x in (_num(i) for i in (t if isinstance(t, list) else [t])) if x is not None][:3]
     if isinstance(v.get("wait_for"), dict):      # some models split it by side
         v["wait_for"] = " ".join(f"For a {k}: {x}" for k, x in v["wait_for"].items())
-    for k in ("levels", "zones", "trendlines", "plans"):
+    for k in ("levels", "zones", "trendlines", "plans", "strategies"):
         v[k] = [x for x in v.get(k) or [] if isinstance(x, dict)] if isinstance(v.get(k), list) else []
     v["timeframes"] = v["timeframes"] if isinstance(v.get("timeframes"), dict) else {}
     for k, x in v.items():                       # code works out the reward itself; odd dashes don't speak well
         if isinstance(x, str):
             v[k] = re.sub(r"[ ]*\(?[~\u2248]?\s*\d+(\.\d+)?\s?R\b\)?", "", x.translate({0x2011: "-", 0x202F: " "})) \
                 if k.startswith("why") else x.translate({0x2011: "-", 0x202F: " "})
+    for x in v["trendlines"]:                    # "s6 lower low 1.0662" -> s6
+        for k in ("from", "to"):
+            x[k] = m.group(0).lower() if (m := re.search(r"\bs\d+\b", str(x.get(k) or ""), re.I)) else x.get(k)
     try:
         v["confidence"] = max(1, min(10, int(float(v.get("confidence") or 5))))
     except (TypeError, ValueError):
@@ -318,7 +329,7 @@ def check(v: dict, f: dict) -> list[str]:
                 wrong.append(f"soft: target {p(x)} is just past the level it aims at: put it a little in front, where price "
                              "gets to first")
         r1, r2 = abs(t[0] - e) / risk, abs(t[-1] - e) / risk
-        if r2 < 1:
+        if r2 < 0.98:
             wrong.append(f"even the last target pays less than the risk ({r2:.2f} times)")
         elif r1 < 0.8:
             wrong.append(f"soft: the first target pays only {r1:.2f} times the risk: is that worth it?")
@@ -333,6 +344,11 @@ def check(v: dict, f: dict) -> list[str]:
         wrong.append("you're waiting, but wait_for doesn't say what for")
     if not str(v.get("against") or "").strip() or not str(v.get("invalid_if") or "").strip():
         wrong.append("soft: against and invalid_if are missing")
+    lean = {"buy": 1, "sell": -1}.get(side) or {"up": 1, "down": -1}.get(str(v.get("bias")).lower(), 0)
+    at = next((x for x in map(_num, re.findall(r"(?<![\w.])\d[\d,]*\.?\d*", str(v.get("invalid_if") or "").replace(". ", " ")))
+               if x and 0.8 * price < x < 1.25 * price), None)
+    if lean and at and (at - price) * lean > 0:
+        wrong.append(f"soft: you lean {'up' if lean > 0 else 'down'}, but {p(at)} in invalid_if is where you'd be RIGHT, not wrong")
     if side == "wait":
         for q in v["plans"]:
             q["entry"], q["stop"], q["target"] = _num(q.get("entry")), _num(q.get("stop")), _num(q.get("target"))
@@ -392,7 +408,7 @@ def plan_trouble(q: dict, f: dict) -> str:
         return f"entry {p(q['entry'])}, stop {p(q['stop'])}, target {p(q['target'])} are on the wrong sides of each other"
     if risk < max(3 * f["spread"], 0.7 * a):
         return f"its stop is only {p(risk)} away, inside normal noise (ATR {p(a)})"
-    if gain < risk:
+    if gain < 0.98 * risk:
         return f"it pays only {gain / risk:.2f} times the risk"
     return ""
 
@@ -412,9 +428,9 @@ def fits(v: dict, f: dict) -> list[str]:
             e = d["ema"].get(int(k))
             if e and abs(f["price"] - e) > 0.1 * d["atr"] and (f["price"] > e) != (role.lower() == "support"):
                 out.append(f"soft: EMA{k} on {n} ({p(e)}) is {'below' if f['price'] > e else 'above'} price, so it can't be {role.lower()} now")
-        if re.search(r"\boversold\b", text, re.I) and min(x["rsi"] for x in f["tf"].values()) > 31:
+        if re.search(r"(?<!not )(?<!no )(?<!n't )(?<!lack of )\boversold\b", text, re.I) and min(x["rsi"] for x in f["tf"].values()) > 31:
             out.append(f"soft: nothing is oversold: RSI on {n} is {d['rsi']:.0f}")
-        if re.search(r"\boverbought\b", text, re.I) and max(x["rsi"] for x in f["tf"].values()) < 69:
+        if re.search(r"(?<!not )(?<!no )(?<!n't )(?<!lack of )\boverbought\b", text, re.I) and max(x["rsi"] for x in f["tf"].values()) < 69:
             out.append(f"soft: nothing is overbought: RSI on {n} is {d['rsi']:.0f}")
     return list(dict.fromkeys(out))
 
@@ -463,7 +479,9 @@ def write_up(v: dict, f: dict) -> str:
     out = [f"{f['symbol']} at {p(f['price'])}. My read: {v.get('bias', '?')}. {v.get('story', '')}"]
     out += [f"- {n}: {t}" for n, t in v["timeframes"].items()]
     out += [f"Condition now: {v.get('condition') or ''}", f"My way to trade it now: {v.get('approach') or ''}",
-            f"Why that suits it: {v.get('why_fits') or ''}", f"The other explanation: {v.get('other_view') or ''}"]
+            f"Why that suits it: {v.get('why_fits') or ''}",
+            "Strategies I weighed: " + "; ".join(f"{s.get('name')} ({s.get('verdict')}): {s.get('why')}" for s in v["strategies"][:5]),
+            f"The other explanation: {v.get('other_view') or ''}"]
     if v["decision"] == "wait":
         out.append(f"Decision: WAIT, no trade now. {v.get('wait_for') or ''}")
         for q in v["plans"]:

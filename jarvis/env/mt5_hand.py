@@ -49,7 +49,8 @@ def _children(h) -> list[int]:
 
 # ── the terminal and its charts ────────────────────────────────────────────────────────────────────────────
 def terminal():
-    w = next((x for x in desktop.windows() if x.process.lower() == "terminal64.exe"), None)
+    w = next((x for x in desktop.windows() if x.process.lower() == "terminal64.exe"
+              and trade_guard._class(x.hwnd) != "#32770"), None)          # its main window, not a box it has open
     if w is None:
         raise HandError("MetaTrader 5 isn't open")
     return w
