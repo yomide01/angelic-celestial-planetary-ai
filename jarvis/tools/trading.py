@@ -189,6 +189,24 @@ def _side_by_side(shots: list[tuple[str, bytes]]) -> bytes:
     return buf.getvalue()
 
 
+def _first_read(ctx, sym: str, tf: str, view: dict) -> str:
+    """Drawing by hand takes a minute or more: the user hears the read (already checked) before it, not after."""
+    import re
+    hud = ctx.extra.get("hud")
+    words = str(view.get("answer") or view.get("story") or "").strip()
+    text = " ".join(re.split(r"(?<=[.!?])\s+", words)[:2])
+    if hud is None or not text or not hasattr(hud, "emit"):
+        return ""
+    text = f"First read on {sym} {tf}: {text} I'm drawing it on the chart now."
+    try:
+        hud.emit(type="reply", text=text)
+        if getattr(getattr(hud, "agent", None), "voice", False):
+            threading.Thread(target=hud.speaker.say, args=(text,), name="first-read", daemon=True).start()
+    except Exception as e:
+        log.info("couldn't tell the first read: %s", e)
+    return text
+
+
 def setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
     """Look at the market on three timeframes in MT5, think it through, check the numbers, draw it by hand."""
     from ..config import DATA
@@ -233,6 +251,7 @@ def setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
     market_fit.remember(f, view, by)
     pic, drawn = None, ""
     if chart:
+        _first_read(ctx, sym, entry_tf, view)
         try:
             done, failed, pic = _draw(mt5, hand, analyst, chart, view, f, entry_tf)
             drawn = f"Drawn by hand on a new {sym} {entry_tf} chart in MT5: {done} of {done + len(failed)} drawings" + (
@@ -303,6 +322,7 @@ def tv_setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
             if (live - view["stop"]) * up <= 0 or (view["targets"][0] - live) * up <= 0:
                 view["dropped"] = f"price moved to {live} while I was thinking, past the stop or the first target"
                 view.update(decision="wait", entry=None, stop=None, targets=[])
+        _first_read(ctx, name, entry_tf, view)
         items = [d for d in analyst.marks(view, f) if not d.get("right")]
         if view["decision"] != "wait":
             items.append({"kind": "position", "name": "the trade", "side": view["decision"], "entry": view["entry"],
