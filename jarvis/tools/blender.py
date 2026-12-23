@@ -31,7 +31,6 @@ def find() -> str | None:
 def _folder(name: str) -> Path:
     from .files import resolve
     p = resolve("documents") / "Blender" / (re.sub(r'[<>:"/\\|?*.]+', "", name or "scene").strip()[:60] or "scene")
-    p.mkdir(parents=True, exist_ok=True)
     return p
 
 
@@ -78,7 +77,7 @@ def _see(ctx, picture: str, ask: str) -> str:
       "already has when keep=true), save it and SHOW you how it looks; read what is seen, fix the script and make again until it's right. render: the "
       "finished picture, or with animation=true the finished video. look: check a scene again from another side (angle, height). export: glb, stl, obj. "
       "open: open it in Blender's window for the user. The script has bpy, math, random, Vector and helpers (metres, degrees, z is up): "
-      "mat(name, '#colour', metal, rough, glass, glow, coat); box(name, size, at, material, bevel, turn); ball(name, radius, at, material); "
+      "mat(name, '#colour', metal, rough, glass, glow, coat, pattern = wood, cloth or stone); box(name, size, at, material, bevel, turn); ball(name, radius, at, material, size); "
       "cylinder(name, radius, height, at, material, top, turn); ring(name, radius, thick, at, material, turn); words(name, text, size, at, material); "
       "spin_shape(name, [(radius, height)...], at, material) for vases, bottles, lamps; light(name, at, power, size, colour, target); studio() = floor and "
       "soft lights, after building; camera(at, target, lens, angle, height) aims by itself; animate(object, 'location', {1: (0,0,0), 48: (2,0,0)}), 24 "
@@ -100,16 +99,20 @@ def blender(ctx, action: str, name: str = "scene", script: str = "", keep: bool 
     blend, w_h = home / "scene.blend", SHAPES.get(shape, SHAPES["16:9"])
     small = {"width": w_h[0] // 2, "height": w_h[1] // 2, "samples": 24}
     if action != "make" and not blend.is_file():
-        return f"Error: there's no scene called '{name}' yet. Use make first."
+        have = ", ".join(p.parent.name for p in home.parent.glob("*/scene.blend"))
+        return f"Error: there's no scene called '{name}' yet. " + (f"There are: {have[:300]}." if have else "Use make first.")
     try:
         if action == "make":
             if not script.strip():
                 return "Error: give the `script` that builds the scene."
-            r = _run({**small, "script": script, "base": str(blend) if keep and blend.is_file() else "", "blend": str(blend),
+            home.mkdir(parents=True, exist_ok=True)
+            adding = keep and blend.is_file()
+            r = _run({**small, "script": script, "base": str(blend) if adding else "", "blend": str(blend),
                       "picture": str(home / "preview.png")}, 900)
             if not r["ok"]:
                 return f"Error: the scene wasn't built. {r['error']}"
-            (home / "scene.py").write_text(script, encoding="utf-8")
+            with open(home / "scene.py", "a" if adding else "w", encoding="utf-8") as f:
+                f.write(("\n\n# added later\n" if adding else "") + script)
             seen = _see(ctx, str(home / "preview.png"), "This is a test render of a 3D scene." + (f" It should be: {wanted}." if wanted else "") +
                         " In at most 5 short sentences: what do you see, does it look like what it should be, and what's wrong (parts floating, "
                         "missing, inside each other, wrong size, too dark or bright, cut off)?")

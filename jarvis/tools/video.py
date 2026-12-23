@@ -12,14 +12,14 @@ from . import tool
 
 PLAYER = r"""(() => { const vs = [...document.querySelectorAll('video')].filter(v => v.clientWidth > 0 || v.readyState > 0);
   const v = vs.sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0];
-  if (!v) return 'none'; const val = %s, op = %s; const j = window.__junior_zoom || (window.__junior_zoom = {z: 1, x: 50, y: 50});
+  if (!v) return 'none'; const val = %s, op = %s; const end = isFinite(v.duration) ? v.duration : 0; const j = window.__junior_zoom || (window.__junior_zoom = {z: 1, x: 50, y: 50});
   const draw = () => { v.style.transformOrigin = j.x + '%% ' + j.y + '%%'; v.style.transform = j.z > 1 ? `scale(${j.z})` : ''; };
-  if (op === 'play') v.play(); else if (op === 'pause') v.pause(); else if (op === 'seek') v.currentTime = val.at;
-  else if (op === 'forward') v.currentTime = Math.min(v.duration || 1e9, v.currentTime + val.by); else if (op === 'back') v.currentTime = Math.max(0, v.currentTime - val.by);
-  else if (op === 'speed') v.playbackRate = val.by; else if (op === 'mute') v.muted = true; else if (op === 'unmute') v.muted = false;
+  if (op === 'play') { const p = v.play(); if (p) p.catch(() => {}); } else if (op === 'pause') v.pause(); else if (op === 'seek') v.currentTime = val.at;
+  else if (op === 'forward') v.currentTime = Math.min(end || 1e9, v.currentTime + val.by); else if (op === 'back') v.currentTime = Math.max(0, v.currentTime - val.by);
+  else if (op === 'speed') v.playbackRate = Math.max(0.1, Math.min(16, val.by)); else if (op === 'mute') v.muted = true; else if (op === 'unmute') v.muted = false;
   else if (op === 'volume') { v.muted = false; v.volume = Math.max(0, Math.min(1, val.by / 100)); }
   else if (op === 'zoom') { j.z = Math.max(1, Math.min(6, val.by)); j.x = val.x; j.y = val.y; draw(); }
-  return JSON.stringify({at: v.currentTime, of: v.duration || 0, paused: v.paused, speed: v.playbackRate, muted: v.muted, volume: Math.round(v.volume * 100),
+  return JSON.stringify({at: v.currentTime, of: end, full: !!document.fullscreenElement, paused: v.paused, speed: v.playbackRate, muted: v.muted, volume: Math.round(v.volume * 100),
     zoom: j.z, title: document.title.slice(0, 120), ad: !!document.querySelector('.ad-showing')}); })()"""
 
 
@@ -76,23 +76,47 @@ def _open(ctx, source: str) -> str:
     return source
 
 
+OPS = {"skip": "forward", "fast_forward": "forward", "rewind": "back", "backward": "back", "resume": "play", "stop": "pause", "where": "status",
+       "jump": "seek", "goto": "seek", "go_to": "seek", "full_screen": "fullscreen", "zoom_in": "zoom", "zoom_out": "zoom", "volume_up": "volume",
+       "volume_down": "volume", "louder": "volume", "quieter": "volume", "faster": "speed", "slower": "speed"}
+
+
+def _amount(op: str, asked: str, value: str, now: dict) -> float:
+    """What this op should set, from what was said ("1:30", "+20", "150%", "up") and how the player stands now."""
+    from ..env import video_studio as vs
+    said = str(value or "").strip().lower()
+    if op in ("forward", "back"):
+        return vs.seconds(said.lstrip("+-"), 10)
+    if op == "seek":
+        if not said:
+            raise ValueError("seek needs value: the time to go to, like 1:30")
+        return {"start": 0.0, "beginning": 0.0, "end": max(0, now["of"] - 1), "middle": now["of"] / 2}.get(said) if said in (
+            "start", "beginning", "end", "middle") else vs.seconds(said)
+    if op not in ("speed", "volume", "zoom"):
+        return 0.0
+    m = re.search(r"\d*\.?\d+", said)
+    n = float(m.group(0)) if m else None
+    if op == "volume":
+        up = 1 if re.search(r"up|loud|more|^\+", f"{said} {asked}") else -1 if re.search(r"down|quiet|less|low|^-", f"{said} {asked}") else 0
+        if up and (n is None or said[:1] in "+-" or asked == op):
+            return now["volume"] + up * (n or 20)
+        return {None: 50.0}.get(n, n) if n is None or n > 1 or "." not in said else n * 100      # 0.5 = half
+    if n is None or (n and asked in ("zoom_in", "faster", "slower") and not value):
+        step = 1.5 if op == "zoom" else 1.25
+        less = asked in ("zoom_out", "slower") or re.search(r"out|slow|down|less", said)
+        return 1.0 if op == "speed" and "normal" in said or asked == "zoom_out" else now[op] / step if less else now[op] * step
+    if asked == "zoom_out":
+        return 1.0
+    return n / 100 if "%" in said or n > 16 else n
+
+
 def _control(ctx, op: str, value: str, x: float, y: float) -> str:
     from ..browser_pane import get_browser
     from ..core import runtime
     from ..env import video_studio as vs
-    op = {"skip": "forward", "fast_forward": "forward", "rewind": "back", "resume": "play", "stop": "pause", "where": "status"}.get(op, op)
-    if op == "fullscreen":
-        get_browser().key("f")
-        runtime.sleep(1)
-        op = "status"
-    amount = vs.seconds(value) if op == "seek" or (op in ("forward", "back") and value) else 0.0
-    if op in ("forward", "back"):
-        amount = amount or 10
-    if op in ("speed", "volume", "zoom"):
-        m = re.search(r"[\d.]+", str(value or ""))
-        amount = float(m.group(0)) if m else {"speed": 1, "volume": 50, "zoom": 2}[op]
-        if op == "volume" and "%" not in str(value) and amount <= 1:
-            amount *= 100
+    asked, op = op, OPS.get(op, op)
+    if op not in ("play", "pause", "seek", "forward", "back", "speed", "volume", "mute", "unmute", "zoom", "fullscreen", "status"):
+        return f"Error: I don't know op '{op}': use play, pause, seek, forward, back, speed, volume, mute, unmute, zoom, fullscreen or status."
     before = _player(ctx, "status")
     if before is None:
         for _ in range(12):                 # the page may still be putting its player together
@@ -102,14 +126,33 @@ def _control(ctx, op: str, value: str, x: float, y: float) -> str:
                 break
         else:
             return "Error: there's no video on the page in my browser. Open it first with action open."
-    _player(ctx, op, by=amount, at=amount, x=x, y=y)
+    amount = _amount(op, asked, value, before)
+    if op == "seek" and before["of"] and amount > before["of"] and not before["ad"]:
+        return f"Error: the video is only {vs.clock(before['of'])} long, so I can't go to {vs.clock(amount)}."
+    if op == "fullscreen":
+        get_browser().key("f")
+        runtime.sleep(0.6)
+    else:
+        _player(ctx, op, by=amount, at=amount, x=x, y=y)
     runtime.sleep(1.1 if op in ("seek", "forward", "back", "play") else 0.4)
     s = _player(ctx, "status") or before
     state = f"{'paused' if s['paused'] else 'playing'} at {vs.clock(s['at'])} of {vs.clock(s['of'])}, speed {s['speed']:g}x, " + \
         ("muted" if s["muted"] else f"volume {s['volume']}%") + (f", zoomed in {s['zoom']:g}x" if s["zoom"] > 1 else "") + \
+        (", full screen" if s["full"] else "") + \
         (" (an advert is showing)" if s["ad"] else "")
     if op == "play" and s["paused"]:
         return f"Error: it's still {state}. Click the video itself to start it."
+    # the player is asked again afterwards, so "done" is only said when it really changed
+    want = {"seek": amount, "forward": before["at"] + amount, "back": max(0, before["at"] - amount)}.get(op)
+    if want is not None and before["ad"]:
+        return f"Error: an advert is showing, so I moved inside the advert, not the video. It's {state}. Try again when the advert is over."
+    if want is not None and before["of"]:
+        want = min(want, before["of"])
+        if abs(s["at"] - want) > 4 + 2 * s["speed"]:
+            return f"Error: it didn't go to {vs.clock(want)}: it's {state}."
+    if (op == "pause" and not s["paused"] and s["at"] < s["of"]) or (op == "speed" and abs(s["speed"] - min(16, max(0.1, amount))) > 0.02) or \
+            (op == "mute" and not s["muted"]) or (op == "unmute" and s["muted"]) or (op == "fullscreen" and s["full"] == before["full"]):
+        return f"Error: the player didn't take it: it's {state}."
     return f"Done: {op}. The video '{s['title']}' is {state}."
 
 
@@ -199,7 +242,7 @@ def _watch(ctx, source: str, question: str, start: float, end: float) -> str:
 def _clip(source: str, start: float, end: float, output: str) -> str:
     from ..env import video_studio as vs
     if end <= start:
-        return "Error: give start and end (like 1:20 and 1:45)."
+        return f"Error: the end ({vs.clock(end)}) must come after the start ({vs.clock(start)}): give both, like 1:20 and 1:45."
     if vs.is_link(source):
         total = float(vs.about_link(source).get("duration") or 0)       # known before anything is fetched
         if total and start >= total:
@@ -219,24 +262,47 @@ def _clip(source: str, start: float, end: float, output: str) -> str:
     return f"Clip saved: {out} ({got['seconds']:.1f} s, {got['width']}x{got['height']}, {'with' if got['sound'] else 'no'} sound), from '{title}'."
 
 
+def _clips(clips) -> list[dict]:
+    """The clips however they were given: dicts, file names, or either of them written as text."""
+    if isinstance(clips, str):
+        try:
+            clips = json.loads(clips)
+        except ValueError:
+            clips = [x for x in (y.strip(" '\"[]") for y in re.split(r"[\n;]|,\s*(?=[\w'\"])", clips)) if x]
+    out = []
+    for c in [clips] if isinstance(clips, (dict, str)) else clips or []:
+        if isinstance(c, str) and c.strip().startswith("{"):
+            c = json.loads(c)
+        c = {str(k).lower(): v for k, v in c.items()} if isinstance(c, dict) else {"source": str(c)}
+        for right, others in (("source", ("path", "file", "url", "link", "video", "image", "picture", "clip")), ("start", ("from", "begin", "in")),
+                              ("end", ("to", "until", "out")), ("text", ("title", "caption", "words"))):
+            c.setdefault(right, next((c[o] for o in others if c.get(o) not in (None, "")), None))
+        out.append(c)
+    return out
+
+
 def _edit(ctx, clips: list, output: str, shape: str, transition: str, captions: str, music: str, title: str, look: str, fill: str) -> str:
     from ..env import video_studio as vs
     from .files import resolve
     from .helpers import helper_vision
-    if isinstance(clips, str):
-        clips = json.loads(clips)
     ready = []
-    for c in clips or []:
-        c = dict(c) if isinstance(c, dict) else {"source": str(c)}
-        src = str(c.get("source") or c.get("path") or "")
-        a, b = vs.seconds(c.get("start")), vs.seconds(c.get("end"))
+    for i, c in enumerate(_clips(clips), 1):
+        src = str(c.get("source") or "")
+        if not src:
+            return f"Error: clip {i} has no source (a file or a link)."
+        a, b = vs.seconds(c.get("start")), vs.seconds(c.get("end")) if str(c.get("end")).strip().lower() != "end" else 0.0
+        if not b and c.get("duration"):
+            b = a + vs.seconds(c["duration"])
+        if b and b <= a:
+            return f"Error: clip {i} ends ({vs.clock(b)}) before it starts ({vs.clock(a)})."
+        c.update(start=a, end=b or None)
         if vs.is_link(src):
             path, off, _, _ = _get(src, max(0, a - 1), b + 1, 720) if b else _get(src)
             c.update(start=a - off, end=(b - off) if b else None)
         else:
             path = resolve(src)
             if not path.is_file():
-                return f"Error: there's no file at {path}."
+                return f"Error: clip {i}: there's no file at {path}."
         c["path"] = str(path)
         ready.append(c)
     if not ready:
@@ -248,8 +314,7 @@ def _edit(ctx, clips: list, output: str, shape: str, transition: str, captions: 
             return f"Error: there's no music file at {tune}."
     cap = "" if str(captions or "").lower() in ("", "none", "no", "false") else "classic" if "classic" in str(captions).lower() else "pop"
     out = _out(output, title or "Edit")
-    got = vs.edit(ready, out, shape or "16:9", (transition or "cut").lower(), cap, tune, title=title or "", look=(look or "none").lower(),
-                  fill=(fill or "blur").lower())
+    got = vs.edit(ready, out, shape, transition, cap, tune, title=title or "", look=look, fill=fill)
     faults = []
     if abs(got["seconds"] - got["expected"]) > 1:
         faults.append(f"it's {got['seconds']:.1f} s long instead of {got['expected']:.1f} s")

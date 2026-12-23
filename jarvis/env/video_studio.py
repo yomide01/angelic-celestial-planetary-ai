@@ -31,6 +31,30 @@ LOOKS = {
 }
 TRANSITIONS = {"fade": "fade", "dissolve": "dissolve", "slide": "slideleft", "wipe": "wipeleft", "zoom": "zoomin", "black": "fadeblack",
                "circle": "circleopen", "up": "slideup", "blur": "hblur"}
+WORDS = {"left": 15, "top": 15, "center": 50, "centre": 50, "middle": 50, "right": 85, "bottom": 85, "slow": 0.5, "normal": 1, "fast": 2}
+
+
+def number(v, default: float, most: float = 0) -> float:
+    """2, "2x", "1.5", "50%" or a word like "left" as a number. Above `most`, percent was meant (volume 80 = 0.8)."""
+    if v in (None, "") or isinstance(v, bool):
+        return default
+    m = re.search(r"-?\d*\.?\d+", str(v))
+    if not m and str(v).strip().lower() not in WORDS:
+        raise ValueError(f"I can't read {v!r} as a number")
+    n = float(m.group(0)) if m else float(WORDS[str(v).strip().lower()])
+    return n / 100 if most and (n > most or "%" in str(v)) else n
+
+
+def shape_of(name) -> str:
+    s = re.sub(r"[x/ ]+", ":", str(name or "16:9").strip().lower())
+    if s in SIZES:
+        return s
+    return ("9:16" if re.search(r"vert|portrait|tall|tiktok|reel|short|story", s) else "4:5" if "4:5" in s else "1:1" if "squ" in s else "16:9")
+
+
+def look_of(name) -> str:
+    s = str(name or "none").strip().lower()
+    return "bw" if re.search(r"black|b&w|b/w|mono|gr[ae]y", s) else s if s in LOOKS else "none"
 
 
 def seconds(t, default: float = 0.0) -> float:
@@ -40,14 +64,14 @@ def seconds(t, default: float = 0.0) -> float:
     if isinstance(t, (int, float)):
         return float(t)
     s = str(t).strip().lower()
-    m = re.fullmatch(r"(?:(\d+)h)?\s*(?:(\d+)m(?:in)?)?\s*(?:([\d.]+)s?(?:ec)?)?", s)
-    if ":" in s:
+    if re.fullmatch(r"\d*(:\d*){1,2}(\.\d+)?", s):
         out = 0.0
         for part in s.split(":"):
             out = out * 60 + float(part or 0)
         return out
+    m = re.fullmatch(r"(?:([\d.]+)\s*h(?:ours?|rs?)?)?[\s,]*(?:([\d.]+)\s*m(?:in(?:ute)?s?)?)?[\s,]*(?:(\d+\.?\d*|\.\d+)\s*(?:s(?:ec(?:ond)?s?)?)?)?", s)
     if m and any(m.groups()):
-        return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + float(m.group(3) or 0)
+        return float(m.group(1) or 0) * 3600 + float(m.group(2) or 0) * 60 + float(m.group(3) or 0)
     raise ValueError(f"I can't read the time {t!r}: use 1:30 or 90")
 
 
@@ -89,9 +113,19 @@ def probe(path) -> dict:
     with av.open(str(path)) as box:
         v = next((s for s in box.streams if s.type == "video"), None)
         a = next((s for s in box.streams if s.type == "audio"), None)
-        dur = float(box.duration or 0) / 1e6
-        return {"seconds": dur, "width": v.width if v else 0, "height": v.height if v else 0,
-                "fps": round(float(v.average_rate or 0), 2) if v else 0, "sound": a is not None}
+        got = {"seconds": float(box.duration or 0) / 1e6, "width": v.width if v else 0, "height": v.height if v else 0,
+               "fps": round(float(v.average_rate or 0), 2) if v else 0, "sound": a is not None}
+        try:
+            if v and next(box.decode(v)).rotation % 180:     # phones film sideways and say so in the file
+                got["width"], got["height"] = got["height"], got["width"]
+        except (av.FFmpegError, StopIteration):
+            pass
+    if got["seconds"] <= 0 and (v or a):                     # a recording that doesn't say how long it is: read to its end
+        with av.open(str(path)) as box:
+            for pk in box.demux(video=0) if v else box.demux(audio=0):
+                if pk.pts is not None:
+                    got["seconds"] = max(got["seconds"], float((pk.pts + (pk.duration or 0)) * pk.time_base))
+    return got
 
 
 # ── getting it ──
@@ -186,16 +220,20 @@ def words_of(path, start: float = 0, end: float = 0) -> list[tuple[float, float,
                                     headers={"Authorization": f"Bearer {os.environ['GROQ_API_KEY']}"},
                                     files={"file": ("a.mp3", snd.read_bytes(), "audio/mpeg")},
                                     data={"model": "whisper-large-v3-turbo", "response_format": "verbose_json",
-                                          "timestamp_granularities[]": "word"})
+                                          "timestamp_granularities[]": ["word", "segment"]})
                     if r.status_code == 200:
-                        got = [(w["start"], w["end"], w["word"].strip()) for w in r.json().get("words") or []]
+                        said = r.json()         # in music and silence it "hears" a word or two, and is unsure of them itself
+                        empty = [(s["start"], s["end"]) for s in said.get("segments") or []
+                                 if len(s["text"].split()) <= 3 and s.get("avg_logprob", 0) < -0.7]
+                        got = [(w["start"], w["end"], w["word"].strip()) for w in said.get("words") or []
+                               if not any(a - 0.05 <= (w["start"] + w["end"]) / 2 <= b + 0.05 for a, b in empty)]
                     else:
                         log.info("cloud transcript: %s %s", r.status_code, r.text[:120])
                 except Exception as e:
                     log.info("cloud transcript: %s", e)
             if got is None:
                 got = _hear_here(snd)
-            out += [(a + off, b + off, w) for a, b, w in got if w]
+            out += [(a + off, b + off, w) for a, b, w in got if re.search(r"\w", w)]
     return out
 
 
@@ -229,6 +267,7 @@ def frames(path, start: float, end: float, count: int, width: int = 640) -> list
     """Frames spread over a part of the video, each with its time written in the corner: [(time, picture)]."""
     import av
     import cv2
+    import numpy as np
     out, span = [], max(0.1, end - start)
     gap = span / max(1, count)
     with av.open(str(path)) as box:
@@ -237,8 +276,12 @@ def frames(path, start: float, end: float, count: int, width: int = 640) -> list
         base = float(v.start_time * v.time_base) if v.start_time else 0.0
 
         def add(fr, t):
-            h = max(2, int(fr.height * width / fr.width) // 2 * 2)
-            img = fr.to_ndarray(format="bgr24", width=width, height=h)
+            side = fr.rotation % 180 != 0
+            fw, fh = (fr.height, fr.width) if side else (fr.width, fr.height)
+            h = max(2, int(fh * width / fw) // 2 * 2)
+            img = fr.to_ndarray(format="bgr24", width=h if side else width, height=width if side else h)
+            if fr.rotation:
+                img = np.ascontiguousarray(np.rot90(img, round(fr.rotation / 90)))
             cv2.rectangle(img, (0, 0), (92, 26), (0, 0, 0), -1)
             cv2.putText(img, clock(t), (6, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
             out.append((t, img))
@@ -252,14 +295,18 @@ def frames(path, start: float, end: float, count: int, width: int = 640) -> list
                         break
         else:
             box.seek(int((start + base) / v.time_base), stream=v)
-            want = start
+            want, held = start, None                 # held = the picture on screen until the next one comes
             for fr in box.decode(v):
                 t = (fr.time or 0) - base
                 if t > end:
                     break
                 if t >= want - 0.02:
                     add(fr, t)
-                    want += gap
+                    while want <= t + 0.02:
+                        want += gap
+                held = fr
+            if held is not None and not out:
+                add(held, start)
     return out
 
 
@@ -281,7 +328,7 @@ def sheet(fr: list, across: int = 4) -> bytes:
 # ── making it ──
 def cut(path, start: float, end: float, out: Path) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
-    run(["-ss", start, "-i", path, "-t", end - start, "-c:v", "libx264", "-preset", "veryfast", "-crf", 20, "-pix_fmt", "yuv420p", "-c:a", "aac",
+    run(["-ss", start, "-i", path, "-t", end - start, "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-preset", "veryfast", "-crf", 20, "-pix_fmt", "yuv420p", "-c:a", "aac",
          "-b:a", "160k", "-movflags", "+faststart", out])
     return out
 
@@ -308,7 +355,10 @@ def _ass(words: list[tuple[float, float, str]], w: int, h: int, style: str) -> s
     if pop:
         group: list = []
         groups = []
-        for x in words:
+        last = -1.0
+        for a, b, text in words:                # every word begins after the one before it, or two captions show at once
+            last = max(a, last + 0.06)
+            x = (last, max(b, last + 0.06), text)
             if group and (len(group) >= 3 or x[0] - group[-1][1] > 0.6 or re.search(r"[.!?,]$", group[-1][2])
                           or sum(len(g[2]) for g in group) + len(x[2]) > 18):
                 groups.append(group)
@@ -322,8 +372,72 @@ def _ass(words: list[tuple[float, float, str]], w: int, h: int, style: str) -> s
                 till = g[i + 1][0] if i + 1 < len(g) else stop
                 text = " ".join((r"{\c&H00D7FF&\fscx108\fscy108}" + safe(y[2]).upper() + r"{\r}") if k == i else safe(y[2]).upper()
                                 for k, y in enumerate(g))
-                ev.append(f"Dialogue: 0,{t(x[0])},{t(max(till, x[0] + .05))},Main,{text}")
+                ev.append(f"Dialogue: 0,{t(x[0])},{t(till)},Main,{text}")
     return head + "\n".join(ev) + "\n"
+
+
+def _write(text: str, w: int, h: int, position: str, low: float, out: Path) -> None:
+    """Words on a see-through picture the size of the film: white with a black edge, wrapped and sized to fit, emoji in colour."""
+    from PIL import Image, ImageDraw, ImageFont
+    fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    text = re.sub("[\u200d\ufe0e\ufe0f\u200b]", "", text)
+
+    def faces(size):
+        return [ImageFont.truetype(str(fonts / f), size) for f in ("arialbd.ttf", "seguiemj.ttf", "seguisym.ttf", "msyhbd.ttc") if (fonts / f).exists()]
+    probe_faces = faces(40)
+    blank = [bytes(f.getmask("\uffff")) for f in probe_faces]
+    which = {c: next((i for i, f in enumerate(probe_faces) if bytes(f.getmask(c)) != blank[i]), 0) for c in set(text) if not c.isspace()}
+
+    def runs(row):
+        """The row in pieces that one font can write."""
+        got: list = []
+        for c in row:
+            i = which.get(c, got[-1][0] if got else 0)
+            if got and got[-1][0] == i:
+                got[-1][1] += c
+            else:
+                got.append([i, c])
+        return got
+    size, room, top_room = int(min(w, h) * (0.085 if len(text) < 28 else 0.06)), w * 0.88, h * 0.5
+    while True:
+        ff = faces(size)
+
+        def wide(row):
+            return sum(ff[i].getlength(t) for i, t in runs(row))
+        rows: list[str] = []
+        for word in text.split():
+            if rows and wide(rows[-1] + " " + word) <= room:
+                rows[-1] += " " + word
+            else:
+                rows.append(word)
+        if size <= 14 or (len(rows) * size * 1.25 <= top_room and all(wide(r) <= room for r in rows)):
+            break
+        size = int(size * 0.92)
+    img = Image.new("RGBA", (w, h))
+    d = ImageDraw.Draw(img)
+    tall = len(rows) * size * 1.25
+    y = {"top": h * 0.09, "bottom": h * low - tall}.get(position, (h - tall) / 2)
+    for row in rows:
+        x = (w - wide(row)) / 2
+        for i, t in runs(row):
+            d.text((x, y + size), t, font=ff[i], anchor="ls", fill="white", stroke_width=0 if i == 1 else max(2, size // 14), stroke_fill=(0, 0, 0, 215),
+                   embedded_color=i == 1)
+            x += ff[i].getlength(t)
+        y += size * 1.25
+    img.save(out)
+
+
+def _still(path, out: Path) -> Path:
+    """A picture ready for the film: turned the right way, on white where it's see-through, and no larger than needed."""
+    from PIL import Image, ImageOps
+    with Image.open(path) as im:
+        im = ImageOps.exif_transpose(im)
+        im.thumbnail((2560, 2560))
+        im = im.convert("RGBA")
+        flat = Image.new("RGB", im.size, "white")
+        flat.paste(im, mask=im.getchannel("A"))
+        flat.save(out, quality=93)
+    return out
 
 
 def _atempo(speed: float) -> str:
@@ -340,71 +454,76 @@ def _atempo(speed: float) -> str:
 def edit(clips: list[dict], out: Path, shape: str = "16:9", transition: str = "cut", captions: str = "", music: str = "",
          music_volume: float = 0.18, title: str = "", look: str = "none", fill: str = "blur") -> dict:
     """Put clips on a timeline and render them. Each clip: path, start, end, speed, volume, zoom, x, y, text, position, look, move."""
-    w, h = SIZES.get(shape, SIZES["16:9"])
-    fps, gap = 30, 0.5 if transition != "cut" and len(clips) > 1 else 0.0
+    w, h = SIZES[shape_of(shape)]
+    fps, transition, fill = 30, str(transition or "cut").lower(), str(fill or "blur").lower()
     out.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="junior_edit"))
     try:
-        for name in ("arialbd.ttf", "ariblk.ttf"):
-            f = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / name
-            if f.exists():
-                shutil.copyfile(f, work / name)
-        inputs, chain, lengths = [], [], []
+        f = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "ariblk.ttf"
+        if f.exists():
+            shutil.copyfile(f, work / f.name)
+        plan = []
         for i, c in enumerate(clips):
             pic = str(c["path"]).lower().endswith(PICTURES)
-            speed = min(8.0, max(0.1, float(c.get("speed") or 1)))
-            info = {"seconds": 1e9, "sound": False} if pic else probe(c["path"])
-            a = seconds(c.get("start"))
-            b = min(seconds(c.get("end"), a + 4 if pic else info["seconds"]), info["seconds"])
+            speed = min(8.0, max(0.1, number(c.get("speed"), 1, 16)))
+            info = {"seconds": 1e9, "sound": False, "width": 1} if pic else probe(c["path"])
+            if not info["width"]:
+                raise ValueError(f"clip {i + 1} has only sound, no picture: give it as `music` instead")
+            a = max(0.0, seconds(c.get("start")))
+            b = min(seconds(c.get("end")) or (a + 4 if pic else info["seconds"]), info["seconds"])
             if b - a < 0.1:
-                raise ValueError(f"clip {i + 1} is empty: it runs from {clock(a)} to {clock(b)} (the video is {clock(info['seconds'])} long)")
-            long = (b - a) / speed
-            if gap and long < 2 * gap:
-                raise ValueError(f"clip {i + 1} is too short for a transition ({long:.1f} s)")
-            lengths.append(long)
-            inputs += (["-loop", "1", "-framerate", fps, "-t", long, "-i", c["path"]] if pic else ["-ss", a, "-t", b - a, "-i", c["path"]])
-            v = [f"[{i}:v]setpts=(PTS-STARTPTS)/{1 if pic else speed},fps={fps},setsar=1"]
-            z = min(6.0, max(1.0, float(c.get("zoom") or 1)))
+                raise ValueError(f"clip {i + 1} is empty: it runs from {clock(a)} to {clock(b)}" + ("" if pic else f" (the video is {clock(info['seconds'])} long)"))
+            plan.append((pic, speed, info["sound"], a, b, (b - a) / speed))
+        lengths = [p[5] for p in plan]
+        gap = min(0.5, min(lengths) / 2.2) if transition not in ("cut", "none", "no", "") and len(clips) > 1 else 0.0
+        gap = gap if gap >= 0.1 else 0.0            # the shortest clip decides how long a transition can be
+        inputs, chain, stills = [], [], []
+        for i, (c, (pic, speed, sound, a, b, long)) in enumerate(zip(clips, plan)):
+            inputs += (["-loop", 1, "-framerate", fps, "-t", f"{long:.3f}", "-i", _still(c["path"], work / f"p{i}.jpg")] if pic
+                       else ["-ss", a, "-t", b - a, "-i", c["path"]])
+            # times are kept as they are in the file, so sound that begins later than the picture stays in step; a short picture is held
+            v = [f"[{i}:v]setpts=PTS/{1 if pic else speed},fps={fps}:start_time=0,tpad=stop=-1:stop_mode=clone,trim=duration={long:.3f},setsar=1"]
+            z = min(6.0, max(1.0, number(c.get("zoom"), 1, 6)))
             if z > 1:       # look closer at a point (x, y in percent of the picture)
-                x, y = (min(100, max(0, float(c.get(k) if c.get(k) not in (None, "") else 50))) / 100 for k in ("x", "y"))
+                x, y = (min(100, max(0, number(c.get(k), 50))) / 100 for k in ("x", "y"))
                 v.append(f"crop=iw/{z}:ih/{z}:(iw-iw/{z})*{x}:(ih-ih/{z})*{y}")
-            if fill == "crop":
+            if fill in ("crop", "cover", "zoom"):
                 v.append(f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}")
-            elif fill == "bars":
+            elif fill in ("bars", "black", "fit", "contain"):
                 v.append(f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2")
             else:           # the picture itself, large and blurred, fills what would be black bars
                 v.append(f"split[a{i}][b{i}];[a{i}]scale={w // 4}:{h // 4}:force_original_aspect_ratio=increase,crop={w // 4}:{h // 4},"
                          f"boxblur=8:2,scale={w}:{h},eq=brightness=-0.08[bg{i}];[b{i}]scale={w}:{h}:force_original_aspect_ratio=decrease"
                          f"[fg{i}];[bg{i}][fg{i}]overlay=(W-w)/2:(H-h)/2")
-            if str(c.get("move") or "") in ("in", "out"):       # a slow push in or out
+            v.append("setsar=1,format=yuv420p")
+            move = str(c.get("move") or "").lower().replace("zoom", "").strip(" _-")
+            if move in ("in", "out"):       # a slow push in or out, between the pixels so it doesn't shake
                 n = max(1, int(long * fps))
-                zz = f"1+0.12*on/{n}" if c["move"] == "in" else f"1.12-0.12*on/{n}"
-                v.append(f"zoompan=z='{zz}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s={w}x{h}:fps={fps}")
-            style = LOOKS.get(str(c.get("look") or look or "none"), "")
+                q = f"0.054*min(on/{n}\\,1)" if move == "in" else f"0.054*(1-min(on/{n}\\,1))"
+                v.append(f"perspective=x0=W*{q}:y0=H*{q}:x1=W*(1-{q}):y1=H*{q}:x2=W*{q}:y2=H*(1-{q}):x3=W*(1-{q}):y3=H*(1-{q}):eval=frame")
+            style = LOOKS[look_of(c.get("look") or look)]
             if style:
                 v.append(style)
-            text = title if i == 0 and title and not c.get("text") else str(c.get("text") or "")
-            if text:
-                size = int(min(w, h) * (0.085 if len(text) < 28 else 0.06))
-                per = max(8, int(w * 0.86 / (size * 0.56)))
-                rows: list[str] = []
-                for word in text.split():
-                    if rows and len(rows[-1]) + 1 + len(word) <= per:
-                        rows[-1] += " " + word
-                    else:
-                        rows.append(word)
-                top = {"top": h * 0.09, "bottom": h * 0.86 - len(rows) * size * 1.25}.get(str(c.get("position") or "center"),
-                                                                                          (h - len(rows) * size * 1.25) / 2)
-                show = min(long, float(c.get("text_seconds") or (3.5 if i == 0 and text == title else long)))
-                for k, row in enumerate(rows):
-                    (work / f"t{i}_{k}.txt").write_text(row, encoding="utf-8")
-                    v.append(f"drawtext=fontfile=arialbd.ttf:textfile=t{i}_{k}.txt:expansion=none:fontsize={size}:fontcolor=white:borderw=4:"
-                             f"bordercolor=black@0.75:x=(w-text_w)/2:y={top + k * size * 1.25:.0f}:enable='lte(t,{show:.2f})':"
-                             f"alpha='if(lt(t,0.35),t/0.35,if(gt(t,{show - .35:.2f}),max(0,({show:.2f}-t)/0.35),1))'")
-            chain.append(",".join(v) + f",trim=duration={long:.3f},setpts=PTS-STARTPTS,setsar=1,format=yuv420p,settb=AVTB[v{i}]")
-            vol = float(c["volume"]) if c.get("volume") not in (None, "") else 1.0
-            chain.append((f"[{i}:a]asetpts=PTS-STARTPTS,{_atempo(speed)},volume={vol},aresample=48000,aformat=channel_layouts=stereo,apad"
-                          if info["sound"] else "anullsrc=r=48000:cl=stereo") + f",atrim=duration={long:.3f},asetpts=PTS-STARTPTS[a_{i}]")
+            texts = [(str(c["text"]), next((p for p in ("top", "bottom") if p in str(c.get("position")).lower()), "center"),
+                      number(c.get("text_seconds"), long))] if c.get("text") else []
+            if i == 0 and title and title != c.get("text"):
+                texts.append((title, "top" if texts and texts[0][1] != "top" else "center", 3.5))
+            step = ",".join(v)
+            for k, (text, position, show) in enumerate(texts):
+                show, png = min(long, max(0.5, show)), work / f"t{i}_{k}.png"
+                soft = min(0.35, show / 4)
+                # captions stand near the bottom, so other words stay above them
+                _write(text, w, h, position, 0.9 if not captions else 0.66 if h > w else 0.74, png)
+                stills.append(["-loop", 1, "-framerate", fps, "-t", f"{show:.3f}", "-i", png])
+                chain.append(step + f"[u{i}_{k}]")
+                chain.append(f"[{len(clips) + len(stills) - 1}:v]format=rgba,fade=t=in:d={soft:.2f}:alpha=1,"
+                             f"fade=t=out:st={show - soft:.2f}:d={soft:.2f}:alpha=1[w{i}_{k}]")
+                step = f"[u{i}_{k}][w{i}_{k}]overlay=eof_action=pass:format=auto"
+            chain.append(step + f",trim=duration={long:.3f},setpts=PTS-STARTPTS,setsar=1,format=yuv420p,settb=AVTB[v{i}]")
+            chain.append((f"[{i}:a]aresample=48000:async=1:first_pts=0,aformat=channel_layouts=stereo,{_atempo(speed)},"
+                          f"volume={max(0.0, number(c.get('volume'), 1, 4))},apad"
+                          if sound else "anullsrc=r=48000:cl=stereo") + f",atrim=duration={long:.3f},asetpts=PTS-STARTPTS[a_{i}]")
+        inputs += [x for s in stills for x in s]
         if len(clips) == 1:
             chain.append("[v0]null[vid];[a_0]anull[snd]")
         elif gap:
@@ -419,8 +538,10 @@ def edit(clips: list[dict], out: Path, shape: str = "16:9", transition: str = "c
             chain.append("".join(f"[v{i}][a_{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=1[vid][snd]")
         total = sum(lengths) - gap * (len(clips) - 1)
         draft = work / "draft.mp4"
-        run([*inputs, "-filter_complex", ";".join(chain), "-map", "[vid]", "-map", "[snd]", "-c:v", "libx264", "-preset", "veryfast", "-crf", 18,
-             "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", draft], cwd=work)
+        (work / "film.txt").write_text(";\n".join(chain), encoding="utf-8")       # in a file: many clips are too long for a command line
+        slow = max(1800, total * 15)
+        run([*inputs, "-/filter_complex", "film.txt", "-map", "[vid]", "-map", "[snd]", "-c:v", "libx264", "-preset", "veryfast", "-crf", 18,
+             "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", draft], cwd=work, timeout=slow)
         # second pass: captions on the finished timing, music under the voice, even loudness, a soft ending
         filt, extra, spoken = [], [], []
         if captions:
@@ -428,7 +549,9 @@ def edit(clips: list[dict], out: Path, shape: str = "16:9", transition: str = "c
             if spoken:
                 (work / "c.ass").write_text(_ass(spoken, w, h, captions), encoding="utf-8")
                 filt.append("[0:v]ass=c.ass:fontsdir=.[v]")
-        fade = f"afade=t=out:st={max(0, total - 1.2):.2f}:d=1.2"
+        soft = min(1.2, total / 4)
+        # evening out the loudness needs a few seconds to measure, so a very short film gets silence behind it (cut off again by -t)
+        fade = f"afade=t=out:st={total - soft:.2f}:d={soft:.2f},apad=whole_dur=5"
         if music:
             extra = ["-stream_loop", "-1", "-i", music]
             filt.append(f"[0:a]asplit[say][key];[1:a]volume={music_volume},aresample=48000,aformat=channel_layouts=stereo[m];"
@@ -438,7 +561,7 @@ def edit(clips: list[dict], out: Path, shape: str = "16:9", transition: str = "c
             filt.append(f"[0:a]{fade},loudnorm=I=-15:TP=-1.5:LRA=11[a]")
         run(["-i", draft, *extra, "-filter_complex", ";".join(filt), "-map", "[v]" if captions and spoken else "0:v", "-map", "[a]",
              *(["-c:v", "libx264", "-preset", "veryfast", "-crf", 20] if captions and spoken else ["-c:v", "copy"]), "-c:a", "aac", "-b:a", "192k",
-             "-ar", 48000, "-movflags", "+faststart", "-t", f"{total:.3f}", out.resolve()], cwd=work)
+             "-ar", 48000, "-movflags", "+faststart", "-t", f"{total:.3f}", out.resolve()], cwd=work, timeout=slow)
         return {**probe(out), "expected": total, "spoken": len(spoken), "clips": len(clips)}
     finally:
         shutil.rmtree(work, ignore_errors=True)
