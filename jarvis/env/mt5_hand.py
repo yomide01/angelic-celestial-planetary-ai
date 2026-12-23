@@ -409,12 +409,16 @@ class Frame:
         view = next((c for c in _children(h) if trade_guard._class(c).startswith("AfxFrameOrView")), h)
         self.view, self.tf, self.times = trade_guard._rect(view), tf, times
         self.high, self.low = high, low
-        img, ox, oy = ocr.grab(self.view)
-        a = np.asarray(img.convert("L")).astype(int)
-        bright = a > 200
-        cols = [x for x in range(a.shape[1] // 2, a.shape[1]) if bright[10:-60, x].mean() > 0.95]
-        rows = [y for y in range(a.shape[0] // 2, a.shape[0]) if bright[y, 10:-90].mean() > 0.95]
-        if not cols or not rows:
+        for attempt in range(6):                 # MT5 may still be drawing the chart, or a box is just closing over it
+            img, ox, oy = ocr.grab(self.view)
+            a = np.asarray(img.convert("L")).astype(int)
+            bright = a > 200
+            cols = [x for x in range(a.shape[1] // 2, a.shape[1]) if bright[10:-60, x].mean() > 0.95]
+            rows = [y for y in range(a.shape[0] // 2, a.shape[0]) if bright[y, 10:-90].mean() > 0.95]
+            if cols and rows:
+                break
+            time.sleep(0.5)
+        else:
             raise HandError("I can't make out the chart's scales (is something covering it?)")
         self.right, self.bottom = ox + cols[-1], oy + rows[-1]
         self.left, self.top = ox + 3, oy + 3

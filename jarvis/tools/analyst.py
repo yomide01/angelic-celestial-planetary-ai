@@ -491,8 +491,6 @@ def usable(v: dict, wrong: list[str]) -> dict:
         v["dropped"] = f"{v['decision']} at {v['entry']}: " + "; ".join(trade)
         v["decision"], v["entry"], v["stop"], v["targets"] = "wait", None, None, []
         v["answer"] = ""                         # it argued for the trade that was just dropped
-    v["corrections"] = [w.removeprefix("soft: ") for w in wrong if re.match(
-        r"soft: (on |EMA|nothing is|[\d.,k]+ is a )", w)]
     return v
 
 
@@ -510,8 +508,10 @@ def spoken(v: dict, f: dict, drawn: str = "", picture: str = "") -> str:
                    f"{p(q['stop'])}, target {p(q['target'])} ({r:.1f} times the risk).")
     if v.get("dropped"):
         out.append("I dropped a trade idea because its numbers didn't hold up against the real prices.")
-    if v.get("corrections"):
-        out.append("Correction, from the data: " + "; ".join(v["corrections"][:3]) + ".")
+    only = {**v, **dict.fromkeys(("story", "why_entry", "why_stop", "against", "condition"), ""), "timeframes": {}}
+    slips = [w.removeprefix("soft: ") for w in fits(only, f) + misread(only, f)]      # what it says here that isn't so
+    if slips:
+        out.append("Correction, from the data: " + "; ".join(slips[:3]) + ".")
     out.append(f"Confidence {v['confidence']}/10. {drawn} An idea to study, not advice; I placed no order.".replace("  ", " "))
     if picture:
         out.append(f"Picture: {picture}")
