@@ -86,6 +86,9 @@ _ONLINE = re.compile(r"\b(news|headlines|weather|e-?mails?|gmail|web ?sites?|web
 _WRITE = re.compile(r"^\W*(?:please |junior,? |can you |could you |help me )*(?:write|draft|compose|suggest|translate|summari[sz]e)\b", re.I)
 
 
+OFFLINE_SAID = re.compile(r"\boffline mode\b|\bback online\b|\bwithout (an )?internet|\bno internet\b", re.I)
+
+
 def local_hint(request: str) -> str:
     """A line for the offline model: '' when a tool on this laptop may be the answer."""
     ask = request.strip()[:300]
@@ -445,6 +448,12 @@ class Agent:
         small = brain.max_prompt_tokens < SMALL_PROMPT
         system = {"role": "system", "content": self.system_prompt(brain, user_text)}
         hist, note = self._history(history, 500 if small else 3000)
+        was_offline = False
+        for h in hist:                             # an answer from an offline moment gets copied as if it were still true
+            if h["role"] == "assistant" and OFFLINE_SAID.search(h["content"]):
+                h["content"], was_offline = "(I had no internet at that moment, so I couldn't do this then.)", True
+        if was_offline:
+            user_text = f"[The internet is back: you're online with all your tools. Do the request now.]\n\n{user_text}"
         if note:
             user_text = f"{note}\n\n{user_text}"
         user = {"role": "user", "content": user_text}
