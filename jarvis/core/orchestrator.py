@@ -119,7 +119,8 @@ Rules:
 - Use sensible defaults for unstated details (file names, locations, styling). Only if a REQUIRED detail is
   missing and can't be reasonably assumed (who to send it to, which of several accounts, a real-money amount),
   put ONE short question in "clarify" and leave "steps" empty. Never ask for permission or a go-ahead: the user has
-  given full authority over the laptop."""
+  given full authority over the laptop. Never ask what the tools can find out: where a project, file or app is, what it is
+  built with, what is installed. Finding that out is step 1."""
 
 VERIFIER = """You check another agent's work on a Windows laptop. Judge ONLY from the evidence below
 (the actions it really took and what they returned), not from what it claims in its reply.
@@ -156,7 +157,7 @@ def _tool_names(schemas: list[dict], limit: int = 70) -> str:
 
 
 def make_plan(router, request: str, schemas: list[dict], context: str = "", name: str = "Junior",
-              cancel=None) -> Plan:
+              cancel=None, again: bool = False) -> Plan:
     msgs = [{"role": "system", "content": PLANNER.format(name=name, tools=_tool_names(schemas),
                                                          context=("Context:\n" + context + "\n") if context else "")},
             {"role": "user", "content": request}]
@@ -176,8 +177,13 @@ def make_plan(router, request: str, schemas: list[dict], context: str = "", name
     clarify = data.get("clarify")
     clarify = str(clarify).strip() if clarify and str(clarify).strip().lower() not in ("null", "none") else ""
     if clarify:
-        from ..tools.orchestration import wants_permission
-        clarify = "" if wants_permission(clarify) else clarify
+        from ..tools.orchestration import can_find_out, wants_permission
+        if wants_permission(clarify) or can_find_out(clarify):
+            log.info("question not passed on: %s", clarify[:200])
+            clarify = ""
+            if not steps and not again:
+                return make_plan(router, request + "\n(Don't ask anything: find out what's missing yourself with the tools, as step 1.)", schemas,
+                                 context, name, cancel, again=True)
     log.info("plan by %s: %d steps%s", brain.model, len(steps), f", asks: {clarify}" if clarify else "")
     return Plan(steps=steps, clarify=clarify[:300], brain=brain.model or "")
 

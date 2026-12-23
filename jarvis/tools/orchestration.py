@@ -138,6 +138,21 @@ def wants_permission(question: str) -> bool:
     return bool(_PERMISSION.search(q)) and not re.search(r"\b(which|who|whom|what|where|when|how (?:much|many))\b", q, re.I)
 
 
+_ON_THE_LAPTOP = re.compile(
+    r"\bwhere (?:is|are|'s|can i find|do(?:es)?|did)\b.{0,120}\b(?:locat\w*|stored?|saved?|kept|folder|director\w+|path|files?|code|project|website|app|"
+    r"laptop|computer|data|images?|photos?|install\w*)\b|\b(?:what|which) (?:is the )?(?:\w+ ){0,2}(?:path|folder|director\w+|location|tech(?:nology)?|stack|"
+    r"framework|librar\w+|programming language|database|file (?:type|format|structure)|operating system|version)\b|\bhow (?:is|are) .{0,60}\b(?:stored|"
+    r"structured|organi[sz]ed|built|set up)\b|\b(?:is|are|do you have) .{0,60}\b(?:installed|running)\b", re.I | re.S)
+
+
+def can_find_out(question: str) -> bool:
+    """A question the laptop itself answers: where something is, what it's made with, what's installed. Never for saving
+    something new ("where should I save it"), people, accounts or money."""
+    q = question or ""
+    return bool(_ON_THE_LAPTOP.search(q)) and not re.search(r"\b(should i|would you like|do you want|account|recipient|send|pay|amount|appointment|"
+                                                            r"meet(?:ing)?|deliver\w*|address)\b", q, re.I)
+
+
 @tool("ask_user", "Ask the user ONE short clarifying question and wait for the answer, when a required detail is "
       "missing and can't be reasonably assumed (who to send to, which account, a real-money amount, which of "
       "several matches). Don't ask for things you can find out with tools or sensibly default.",
@@ -149,6 +164,9 @@ def ask_user(ctx, question: str, choices: list | None = None):
     if wants_permission(question):
         return ("Not asked: the user gave you full permission on this laptop and hates being asked for a go-ahead. Do it now, with "
                 "sensible choices of your own. (Anything that really needs a yes is asked by itself.)")
+    if can_find_out(question):
+        return ("Not asked: that's on this laptop, so find it out yourself. Look at your projects (code_project list), search the files, open "
+                "them and read them. Ask only if you looked and several things really fit.")
     if asker is None:
         return "There's no one to ask right now: choose a sensible default, and tell the user which you chose."
     db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")

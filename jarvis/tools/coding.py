@@ -20,6 +20,14 @@ CODE = Path(os.path.expanduser("~")) / "Documents" / "Code"
 NO_WINDOW = 0x08000000
 
 
+def known_projects(most: int = 20) -> str:
+    """The projects that are here, newest first, with what they hold: for planning without asking."""
+    if not CODE.is_dir():
+        return ""
+    ps = sorted((p for p in CODE.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)[:most]
+    return "; ".join(f"{p} ({', '.join(sorted(f.name for f in p.iterdir() if f.is_file() and not f.name.startswith('.'))[:7])})" for p in ps)
+
+
 def _project(name: str) -> Path:
     p = Path(name)
     if not p.is_absolute():

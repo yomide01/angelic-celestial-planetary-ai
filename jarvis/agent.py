@@ -918,6 +918,11 @@ class Agent:
         context = screen.describe().split("\n", 1)[0] if screen is not None else ""
         if self.ctx.extra.get("last_project"):
             context += f"\nCurrent coding project: {self.ctx.extra['last_project']}"
+        try:
+            from .tools.coding import known_projects
+            context += "\nYour coding projects: " + (known_projects() or "none yet")
+        except Exception:
+            log_.exception("projects")
         name = self.cfg["assistant"].get("short_name") or "Junior"
         plan = orch.make_plan(self.router, request, schemas, context, name, cancel=self.cancel)
         if plan.clarify and not plan.steps:
