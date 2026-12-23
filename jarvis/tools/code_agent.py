@@ -16,6 +16,7 @@ denied outright.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import queue
 import re
@@ -86,6 +87,7 @@ def _run_once(ctx, exe: str, proj: Path, model: str, task: str, cont: bool, time
     cmd.append(task)
     p = subprocess.Popen(cmd, cwd=proj, env=_env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", creationflags=0x08000000)
+    _tie(p)
     res = {"model": model, "text": [], "tools": [], "errors": [], "tests": "", "tokens": 0, "late": False, "closed": False, "stalled": False}
     end = runtime.awake() + timeout
     lines: queue.Queue = queue.Queue()
@@ -184,6 +186,25 @@ def _free_now(models: list[str]) -> list[str]:
         return models
     free = [m for m in now if m.endswith("-free") or m == "opencode/big-pickle"]
     return [m for m in models if not m.startswith("opencode/") or m in now] + [m for m in free if m not in models]
+
+
+log = logging.getLogger("junior.coder")
+_job = None
+
+
+def _tie(p):
+    """The coder ends when Junior does, however that happens: a left-over one keeps writing into the same project."""
+    global _job
+    try:
+        import win32job
+        if _job is None:
+            _job = win32job.CreateJobObject(None, "")
+            info = win32job.QueryInformationJobObject(_job, win32job.JobObjectExtendedLimitInformation)
+            info["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            win32job.SetInformationJobObject(_job, win32job.JobObjectExtendedLimitInformation, info)
+        win32job.AssignProcessToJobObject(_job, int(p._handle))
+    except Exception as e:
+        log.info("coder not tied to me: %s", e)
 
 
 def _kill(p):
