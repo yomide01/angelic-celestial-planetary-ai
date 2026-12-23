@@ -264,14 +264,14 @@ def scroll(x: int, y: int, amount: int) -> None:
 
 
 # ── the keyboard, at a human pace ──────────────────────────────────────────────────────────────────────────
-def type_human(text: str) -> None:
+def type_human(text: str, pace: float = 0.075) -> None:
     """Character by character as Unicode key events (any language), with a person's uneven rhythm. Long text
     goes faster, so nothing takes more than ~20 s."""
     from .desktop import type_text
     from ..core import runtime
     begin()
     text = text.replace("\r\n", "\n")
-    base = min(0.075, 20.0 / max(1, len(text)))
+    base = min(pace, 20.0 / max(1, len(text)))
     for ch in text:
         runtime.check()
         type_text(ch, delay=0)

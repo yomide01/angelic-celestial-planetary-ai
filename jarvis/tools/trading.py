@@ -1,8 +1,9 @@
 """Trading: MetaTrader 5 (via MetaQuotes' official Python package) and TradingView charts.
 
 Analysis and execution are separate tools:
-- `market` ANALYSES: prices, indicators on several timeframes, strategy setups drawn on the MT5 chart, chart
-  pictures read by a vision model, written reports, platform discovery. It can't place, close or change orders.
+- `market` ANALYSES: prices, Junior's own reading of the market (tools/analyst.py) drawn by hand on an MT5 chart
+  (env/mt5_hand.py: MT5's own menus, tools and boxes), chart pictures, written reports, platform discovery. It can't
+  place, close or change orders. The official Python package is only used to READ prices, positions and history.
 - `trade_execute` places / closes / modifies orders - always with a stop-loss and a risk-based size. It is OFF
   unless the user switches it on in config.yaml (trading.execution: demo | live); Junior can't change that file,
   and every order asks the user first. There is no automatic trading.
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import datetime
 import glob
+import logging
 import os
 import threading
 
@@ -19,6 +21,7 @@ import numpy as np
 from ..util import truncate
 from . import tool
 
+log = logging.getLogger("junior.trading")
 _lock = threading.Lock()
 TF_NAMES = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1", "MN1"]
 
@@ -158,37 +161,127 @@ def analyse_tf(mt5, sym, tf_name, bars=300) -> str:
             f"{' | last closed candle: ' + patt if patt else ''}")
 
 
-def _focus_terminal():
-    """Bring the MT5 window to the front (so the user sees the change)."""
+def _at_the_screen(ctx) -> None:
+    """Junior is about to use MT5 with its pointer: its panel moves aside, and Esc stops it."""
+    from ..env import computer as pc
+    hud = ctx.extra.get("hud")
+    if hud is not None and hasattr(hud, "stop"):
+        pc.on_stop = hud.stop
+    if hud is not None and hasattr(hud, "enter_stealth"):
+        hud.enter_stealth()
+
+
+def _side_by_side(shots: list[tuple[str, bytes]]) -> bytes:
+    """The chart pictures under each other in one, each with its timeframe."""
+    import io
+
+    from PIL import Image, ImageDraw
+    ims = [(n, Image.open(io.BytesIO(b)).convert("RGB")) for n, b in shots]
+    w = max(i.width for _, i in ims)
+    out = Image.new("RGB", (w, sum(i.height + 18 for _, i in ims)))
+    y, d = 0, ImageDraw.Draw(out)
+    for n, im in ims:
+        d.text((6, y + 3), n, fill=(255, 220, 0))
+        out.paste(im, (0, y + 18))
+        y += im.height + 18
+    buf = io.BytesIO()
+    out.save(buf, "JPEG", quality=82)
+    return buf.getvalue()
+
+
+def setup(ctx, symbol: str, entry_tf: str, question: str = "") -> str:
+    """Look at the market on three timeframes in MT5, think it through, check the numbers, draw it by hand."""
+    from ..config import DATA
+    from ..env import computer as pc
+    from ..env import mt5_hand as hand
+    from ..env.desktop import DesktopError
+    from . import analyst
+    names = analyst.LADDER[entry_tf]
+    with _lock:
+        mt5 = connect(ctx)
+        sym = _symbol(mt5, symbol)
+        f = analyst.gather(mt5, sym, names)
+        account = _mode(mt5, mt5.account_info())
+    trouble = (hand.HandError, pc.WrongWindow, DesktopError)
+    shots, chart, note = [], 0, ""
     try:
-        import ctypes
-        from ctypes import wintypes
+        _at_the_screen(ctx)
+        chart = hand.open_chart(sym, names[0], analysis=True)
+        for n in dict.fromkeys(names):
+            if hand.on_screen() != (sym, n):
+                hand.go_to(sym, n)
+            shots.append((n, hand.picture()))
+    except trouble as e:
+        log.info("looking at the charts: %s", e)
+        note = str(e)
+    try:
+        view, by, wrong = analyst.think(ctx.router, f, _side_by_side(shots) if shots else None, question, ctx.cancel)
+    except RuntimeError as e:
+        numbers = "\n".join(analyse_tf(mt5, sym, n) for n in dict.fromkeys(names))
+        return (f"I looked at {sym}, but {e}, so I have no opinion of my own to give. The plain readings:\n{numbers}\n"
+                "Tell the user that no setup could be worked out now; don't make one up from these numbers.")
+    view = analyst.usable(view, wrong)
+    live = mt5.symbol_info_tick(sym)
+    if live and live.bid and view["decision"] != "wait":
+        up = 1 if view["decision"] == "buy" else -1
+        if (live.bid - view["stop"]) * up <= 0 or (view["targets"][0] - live.bid) * up <= 0:
+            view["dropped"] = f"price moved to {live.bid} while I was thinking, past the stop or the first target"
+            view.update(decision="wait", entry=None, stop=None, targets=[])
+    said = analyst.write_up(view, f)
+    pic, drawn = None, ""
+    if chart:
+        try:
+            done, failed, pic = _draw(mt5, hand, analyst, chart, view, f, entry_tf)
+            drawn = f"Drawn by hand on a new {sym} {entry_tf} chart in MT5: {done} of {done + len(failed)} drawings" + (
+                f" (missing: {', '.join(failed)})" if failed else "") + "."
+        except trouble as e:
+            log.info("drawing: %s", e)
+            note = str(e)
+    if note and not drawn:
+        drawn = f"NOT drawn on the chart: {note}"
+    if pic:
+        folder = DATA / "charts"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{sym}_{entry_tf}_{datetime.datetime.now():%Y%m%d_%H%M%S}.jpg"
+        path.write_bytes(pic)
+        drawn += f" Picture: {path}"
+    pc.end()
+    ctx.extra["analysis"] = {"symbol": sym, "tf": entry_tf, "view": view, "text": said, "picture": pic, "by": by}
+    return (f"{said}\n\n{drawn}\nAccount: {account}. Analysis only: no order was placed. (Reasoned by {by}; every price was "
+            "checked against the real data. Give the user this view in your own words with the exact prices as they are here.)")
 
-        import psutil
-        u = ctypes.windll.user32
-        pids = {p.pid for p in psutil.process_iter(["name"]) if (p.info["name"] or "").lower() == "terminal64.exe"}
-        found = []
 
-        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-        def each(h, _):
-            pid = wintypes.DWORD()
-            u.GetWindowThreadProcessId(h, ctypes.byref(pid))
-            if pid.value in pids and u.IsWindowVisible(h) and not u.GetWindow(h, 4) and u.GetWindowTextLengthW(h):
-                found.append(h)
-            return True
-        u.EnumWindows(each, 0)
-        if found:
-            h = found[0]
-            if u.IsIconic(h):
-                u.ShowWindow(h, 9)
-            fg = u.GetForegroundWindow()
-            cur = u.GetWindowThreadProcessId(fg, None)
-            me = ctypes.windll.kernel32.GetCurrentThreadId()
-            u.AttachThreadInput(me, cur, True)
-            u.SetForegroundWindow(h)
-            u.AttachThreadInput(me, cur, False)
-    except Exception:
-        pass
+def _draw(mt5, hand, analyst, chart: int, view: dict, f: dict, tf: str) -> tuple[int, list[str], bytes]:
+    """(how many drawings, which failed, a picture of the chart)."""
+    sym, digits, items = f["symbol"], f["digits"], analyst.marks(view, f)
+    r = mt5.copy_rates_from_pos(sym, getattr(mt5, "TIMEFRAME_" + tf), 0, 1000)
+    times = [int(x) for x in r["time"]]
+    hand.ready()
+    hand.show(chart)
+    if hand.on_screen() != (sym, tf):
+        hand.go_to(sym, tf)
+    prices = [x for d in items for x in (d["p1"], d.get("p2")) if x is not None]
+    n = analyst.SHOWN + 5
+    high, low = max([float(r["high"][-n:].max()), *prices]), min([float(r["low"][-n:].min()), *prices])
+    pad = (high - low) * 0.06
+    high, low = round(high + pad, digits), round(low - pad, digits)
+    hand.set_view(high, low, digits)
+    frame = hand.Frame(high, low, tf, times)
+    want = max((s for s in (1, 2, 4, 8, 16) if s * n <= frame.x(times[-1]) - frame.left), default=1)
+    if frame.step != want:
+        hand.zoom_to(want, frame.step)
+        frame = hand.Frame(high, low, tf, times)
+    done, failed = 0, []
+    for d in items:
+        try:
+            hand.draw(frame, d, digits)
+            done += 1
+        except hand.HandError as e:
+            log.info("couldn't draw %s: %s", d["name"], e)
+            failed.append(d.get("text") or d["name"].removeprefix("Junior "))
+            hand.ready()
+    hand.unselect()
+    return done, failed, hand.picture()
 
 
 def _order_question(a, ctx):
@@ -215,19 +308,19 @@ EXEC_ACTIONS = ("order", "close", "modify")
 
 @tool("market",
       "Trading ANALYSIS on the user's MetaTrader 5 (never places, closes or changes orders - that's trade_execute). "
-      "setup: symbol + timeframe (the entry timeframe, e.g. M30) -> reads the market type on 3 timeframes, picks "
-      "the fitting strategy (trend pullback / range reversal / squeeze breakout / no trade) and gives entry, stop, "
-      "targets and R:R, and DRAWS it on the user's MT5 chart. Use it for 'analyse', 'give me a setup/signal', "
-      "'draw your analysis'. report: a full written analysis report (setup + every timeframe's numbers + what the "
-      "chart picture shows + position size for risk_percent), saved to Documents\\Trading\\Reports. discover: which "
-      "trading platforms are installed / running and the account type. mt5_chart: switch the user's MT5 chart to "
-      "symbol + timeframe (e.g. XAUUSD, M30). chart_picture: picture of the MT5 chart, then describe/analyse it "
-      "(question). clear_drawings. bridge: install/check Junior's MT5 chart helper. analyse: raw indicator numbers "
-      "per timeframe. account, quote, symbols, positions, orders, history (days). size: lots for risk_percent "
-      "between entry and sl. chart: TradingView in your browser - ONLY when the user asks for TradingView. "
+      "setup: symbol + timeframe (the entry timeframe, e.g. M30) + question (what the user asked, in their words) -> opens "
+      "its own MT5 chart, looks at three timeframes, reasons about THIS market like a trader (buy, sell or wait, with entry, "
+      "stop, targets, why, and what would prove it wrong), checks every price against the data and draws it on the chart by "
+      "hand. Takes 1-3 minutes. Use it for 'analyse', 'give me a setup/signal', 'draw your analysis'; for several markets call "
+      "it once for each. report: the same as a written report with position size for risk_percent, saved to "
+      "Documents\\Trading\\Reports. discover: which trading platforms are installed / running and the account type. "
+      "mt5_chart: show symbol + timeframe in MT5 (e.g. XAUUSD, M30) on Junior's own chart. chart_picture: look at the MT5 "
+      "chart in front (or symbol + timeframe) and answer question about it. clear_drawings: close Junior's analysis charts. "
+      "analyse: raw indicator numbers per timeframe. account, quote, symbols, positions, orders, history (days). size: lots "
+      "for risk_percent between entry and sl. chart: TradingView in your browser - ONLY when the user asks for TradingView. "
       "open_terminal: show MT5.",
       {"action": {"type": "string", "enum": ["setup", "report", "discover", "mt5_chart", "chart_picture",
-                                             "clear_drawings", "bridge", "account", "analyse", "quote", "symbols",
+                                             "clear_drawings", "account", "analyse", "quote", "symbols",
                                              "positions", "orders", "history", "size", "chart", "open_terminal"]},
        "timeframe": {"type": "string", "description": "M1 M5 M15 M30 H1 H4 D1 W1"},
        "symbol": {"type": "string"}, "timeframes": {"type": "string", "description": "e.g. D1,H4,H1,M15"},
@@ -244,7 +337,7 @@ def market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15",
     if action == "discover":
         return discover(ctx)
     if action == "report":
-        return report(ctx, symbol, timeframe, risk_percent or 1.0)
+        return report(ctx, symbol, timeframe, risk_percent or 1.0, question)
     return _market(ctx, action, symbol=symbol, timeframes=timeframes, side=side, risk_percent=risk_percent, sl=sl,
                    entry=entry, days=days, tv_symbol=tv_symbol, interval=interval, question=question,
                    timeframe=timeframe)
@@ -325,10 +418,6 @@ def discover(ctx) -> str:
                          f"{acc.currency}; algo trading {'allowed' if ti.trade_allowed else 'off'} in the terminal")
         except Exception as e:
             lines.append(f"MT5 account: couldn't read it ({e})")
-        from .. import mt5_bridge as br
-        st = br.status()
-        lines.append("Junior's chart helper: " + (f"attached to {st.get('symbol')} {st.get('period')}" if st
-                                                  else "not attached (needed to draw on charts and take pictures)"))
     mode = execution_mode(ctx.cfg)
     lines.append("Order execution: " + {"off": "OFF - analysis only (only you can switch it on in config.yaml)",
                                         "demo": "on for DEMO accounts only, each order asks you",
@@ -336,47 +425,81 @@ def discover(ctx) -> str:
     return "\n".join(lines)
 
 
-def report(ctx, symbol: str, timeframe: str, risk_percent: float = 1.0) -> str:
-    """A written analysis report: setup, every timeframe's readings, what the chart picture shows, position size.
-    Saved as Markdown in Documents\\Trading\\Reports. Analysis only."""
+def report(ctx, symbol: str, timeframe: str, risk_percent: float = 1.0, question: str = "") -> str:
+    """A written analysis report: Junior's view, every timeframe's readings, the drawn chart, position size.
+    Saved as Markdown (with the picture beside it) in Documents\\Trading\\Reports. Analysis only."""
     import re
     from pathlib import Path
     sym_in = (symbol or "").strip().upper() or "XAUUSD"
-    setup = _market(ctx, "setup", symbol=sym_in, timeframe=timeframe)
-    if setup.startswith(("Not enough", "Couldn't")) or "no symbol" in setup:
-        return setup
-    numbers = _market(ctx, "analyse", symbol=sym_in, timeframes="D1,H4,H1,M30,M15")
-    try:
-        picture = _market(ctx, "chart_picture", symbol=sym_in, question=(
-            "This is the user's MetaTrader 5 chart with the setup Junior just drew (entry, stop, targets, zones). "
-            "As a professional analyst: does the chart agree with the plan? Note trend, structure, key levels, "
-            "candle patterns and anything that argues against the trade. Be specific and brief."))
-    except Exception as e:
-        picture = f"(no chart picture: {e})"
+    ctx.extra.pop("analysis", None)
+    said = _market(ctx, "setup", symbol=sym_in, timeframe=timeframe, question=question)
+    got = ctx.extra.get("analysis")
+    if not got:
+        return said
+    v = got["view"]
+    numbers = _market(ctx, "analyse", symbol=got["symbol"], timeframes="D1,H4,H1,M30,M15")
     size = "No trade suggested, so no position size."
-    m = re.search(r"Setup \((\w) quality\): (BUY|SELL).*?Entry ([\d.]+).*?stop-loss ([\d.]+)", setup, re.S)
-    if m:
+    if v["decision"] != "wait":
         try:
-            size = _market(ctx, "size", symbol=sym_in, side=m.group(2).lower(), entry=float(m.group(3)),
-                           sl=float(m.group(4)), risk_percent=float(risk_percent))
+            size = _market(ctx, "size", symbol=got["symbol"], side=v["decision"], entry=v["entry"], sl=v["stop"],
+                           risk_percent=float(risk_percent))
         except Exception as e:
             size = f"(couldn't size it: {e})"
     now = datetime.datetime.now()
-    tf = (timeframe or "auto").upper()
     folder = Path.home() / "Documents" / "Trading" / "Reports"
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / f"{re.sub(r'[^A-Z0-9]+', '', sym_in)}_{tf}_{now:%Y%m%d_%H%M}.md"
-    verdict = (f"{m.group(2)} setup, grade {m.group(1)}" if m else "No trade")
-    body = (f"# {sym_in} analysis ({tf}) - {now:%d %b %Y %H:%M}\n\n"
-            f"> ANALYSIS ONLY: no order was placed. This is an automated technical read, not financial advice; "
+    path = folder / f"{re.sub(r'[^A-Z0-9]+', '', got['symbol'].upper())}_{got['tf']}_{now:%Y%m%d_%H%M}.md"
+    picture = "(no picture this time)"
+    if got["picture"]:
+        path.with_suffix(".jpg").write_bytes(got["picture"])
+        picture = f"![{got['symbol']} {got['tf']}]({path.with_suffix('.jpg').name})"
+    verdict = "Wait, no trade now" if v["decision"] == "wait" else f"{v['decision'].upper()}, confidence {v['confidence']}/10"
+    body = (f"# {got['symbol']} analysis ({got['tf']}) - {now:%d %b %Y %H:%M}\n\n"
+            f"> ANALYSIS ONLY: no order was placed. This is an AI's reading of the chart, not financial advice; "
             f"the decision and the risk are yours.\n\n"
-            f"**Verdict:** {verdict}\n\n## Plan\n\n{setup}\n\n## Timeframe readings\n\n"
+            f"**Verdict:** {verdict}\n\n## The view\n\n{got['text']}\n\n## The chart\n\n{picture}\n\n## Timeframe readings\n\n"
             + "\n".join(f"- {ln}" for ln in numbers.splitlines()) +
-            f"\n\n## What the chart picture shows\n\n{picture}\n\n## Position size at {risk_percent}% risk\n\n{size}\n\n"
+            f"\n\n## Position size at {risk_percent}% risk\n\n{size}\n\n"
             f"## Order execution\n\n{'Off: analysis only.' if execution_mode(ctx.cfg) == 'off' else execution_mode(ctx.cfg)}\n")
     path.write_text(body, encoding="utf-8")
-    return (f"Report saved: {path}\nVerdict: {verdict}. {size if m else ''}\n\n{truncate(setup, 1500)}\n\n"
-            "(Analysis only - no order placed.)")
+    return f"Report saved: {path}\nVerdict: {verdict}. {size}\n\n{truncate(said, 2500)}"
+
+
+def _by_hand(ctx, action: str, symbol: str, tf: str, question: str) -> str:
+    """The parts that use MT5's window."""
+    from ..env import computer as pc
+    from ..env import mt5_hand as hand
+    from ..env.desktop import DesktopError
+    from .analyst import LADDER
+    with _lock:
+        mt5 = connect(ctx)              # (starts MT5 when it isn't open)
+        sym = _symbol(mt5, symbol) if symbol else ""
+    try:
+        front = hand.on_screen()
+        if action == "setup":
+            now = tf if tf in LADDER else front[1] if front[1] in LADDER else "H1"
+            return setup(ctx, sym or front[0] or "XAUUSD", now, question)
+        if action == "clear_drawings":
+            n = hand.close(list(hand.mine()))
+            return f"Closed my {n} chart{'s' if n != 1 else ''} in MT5, with everything I drew. Yours are untouched." if n else \
+                "I have no charts of my own open in MT5, and I don't touch yours."
+        _at_the_screen(ctx)
+        if action == "mt5_chart" or sym:
+            hand.open_chart(sym or front[0] or "XAUUSD", tf if tf in TF_NAMES else front[1] or "H1")
+        else:
+            hand.ready()
+        shown = " ".join(hand.on_screen())
+        if action == "mt5_chart":
+            return f"MT5 now shows {shown} (on my own chart; yours are untouched)."
+        from .helpers import helper_vision
+        return f"The MT5 chart {shown}:\n" + helper_vision(ctx, question or (
+            f"This is a MetaTrader 5 chart ({shown}), with any lines and zones Junior drew. Describe what it shows like a "
+            "professional trader: trend, structure, key levels, patterns, and how price behaves at the drawn levels."),
+            hand.picture())
+    except (hand.HandError, pc.WrongWindow, DesktopError) as e:
+        return f"Error: {e}"
+    finally:
+        pc.end()
 
 
 def _market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15", side: str = "", lots: float = 0,
@@ -385,103 +508,14 @@ def _market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15"
             question: str = "", timeframe: str = "", _execute: bool = False):
     if action in EXEC_ACTIONS and not _execute:
         return "Not run: orders only go through trade_execute."
-    from .. import mt5_bridge as br
     import re as _re
     tf_in = _re.sub(r"\s+|MINUTES?|MINS?|M$", "", (timeframe or "").strip().upper()) if \
         _re.fullmatch(r"\s*\d+\s*(MINUTES?|MINS?|M)?\s*", (timeframe or "").upper()) else \
         (timeframe or "").strip().upper().replace(" ", "")
     tf_in = {"30": "M30", "15": "M15", "5": "M5", "1": "M1", "60": "H1", "4H": "H4", "1H": "H1", "240": "H4",
              "4HOURS": "H4", "1HOUR": "H1", "HOURLY": "H1", "DAILY": "D1", "D": "D1", "WEEKLY": "W1"}.get(tf_in, tf_in)
-    st0 = br.status()
-    if st0 is not None and action in ("mt5_chart", "clear_drawings"):
-        # the chart helper is running: no need for the (slow, first-time) Python connection to MT5
-        if action == "clear_drawings":
-            br.send(["clear"])
-            return "Cleared my drawings from the chart."
-        sym = (symbol or st0.get("symbol", "")).strip().upper().replace("/", "")
-        tf = tf_in if tf_in in TF_NAMES else st0.get("period", "H1")
-        r = br.send([f"chart|{sym}|{tf}"])
-        if r.startswith("ok"):
-            _focus_terminal()
-            return f"Your MT5 chart is now {sym} {tf}."
-        if "no symbol" not in r:
-            return f"MT5: {r}"
-        # the broker names it differently (e.g. XAUUSD.m): fall through and look the name up
-    if action in ("mt5_chart", "setup", "chart_picture", "clear_drawings", "bridge"):
-        with _lock:
-            mt5 = connect(ctx)
-            ti = mt5.terminal_info()
-            if action == "bridge" or br.status() is None:
-                ex5 = os.path.join(ti.data_path, "MQL5", "Experts", "AAT Junior", "JuniorBridge.ex5")
-                src = os.path.join(os.path.dirname(os.path.dirname(__file__)), "mt5", "JuniorBridge.mq5")
-                stale = not os.path.exists(ex5) or os.path.getmtime(ex5) < os.path.getmtime(src)
-                if stale:
-                    state = br.install(ti.data_path, ti.path)
-                    if state != "ready":
-                        return f"Couldn't set up my MT5 chart helper: {state}"
-                if br.status() is None and action in ("bridge", "mt5_chart", "clear_drawings"):
-                    return br.ATTACH_HELP
-            if action == "bridge":
-                st = br.status()
-                return f"My MT5 chart helper is running on {st.get('symbol')} {st.get('period')}."
-            if action == "clear_drawings":
-                br.send(["clear"])
-                return "Cleared my drawings from the chart."
-            if action == "mt5_chart":
-                st = br.status() or {}
-                sym = _symbol(mt5, symbol) if symbol else st.get("symbol", "")
-                tf = tf_in if tf_in in TF_NAMES else st.get("period", "H1")
-                r = br.send([f"chart|{sym}|{tf}"])
-                _focus_terminal()
-                return f"Your MT5 chart is now {sym} {tf}." if r.startswith("ok") else f"MT5: {r}"
-            if action == "chart_picture":
-                if br.status() is None:
-                    return br.ATTACH_HELP
-                name = "junior_chart.png"
-                r = br.send([f"shot|{name}|1280|720"], timeout=10)
-                path = os.path.join(ti.data_path, "MQL5", "Files", name)
-                if not r.startswith("ok") or not os.path.exists(path):
-                    return f"Couldn't take the chart picture ({r})."
-                from .helpers import helper_vision
-                with open(path, "rb") as fh:
-                    img = fh.read()
-                st = br.status() or {}
-                return helper_vision(ctx, question or (
-                    f"This is the user's MetaTrader 5 chart ({st.get('symbol')} {st.get('period')}), with any lines "
-                    "and zones Junior drew. Describe what the chart shows like a professional trader: trend, "
-                    "structure, key levels, patterns, and whether price respects the drawn levels."), img)
-            # setup: top-down read -> strategy -> plan (+ drawn on the chart when the helper runs)
-            from .strategy import LADDER, plan, read_tf
-            st = br.status() or {}
-            sym = _symbol(mt5, symbol or st.get("symbol", "") or "XAUUSD")
-            ent = tf_in if tf_in in LADDER else (st.get("period") if st.get("period") in LADDER else "H1")
-            names = LADDER[ent]
-            info, tick = mt5.symbol_info(sym), mt5.symbol_info_tick(sym)
-            data = {}
-            for n in dict.fromkeys(names):
-                rates = mt5.copy_rates_from_pos(sym, getattr(mt5, "TIMEFRAME_" + n), 0, 400)
-                if rates is None or len(rates) < 140:
-                    return f"Not enough {n} price history for {sym} yet."
-                data[n] = read_tf(rates, tick.bid if tick and tick.bid else None)
-            text, draw = plan(sym, data, names, info.digits)
-            drawn = ""
-            if br.status() is not None:
-                try:
-                    st = br.status()
-                    cmds = ["clear"]
-                    if st.get("symbol") != sym or st.get("period") != ent:
-                        br.send([f"chart|{sym}|{ent}"])
-                        import time as _t
-                        _t.sleep(1.5)   # the chart reloads with the new symbol/timeframe
-                    r = br.send(cmds + draw, timeout=8)
-                    drawn = f"\n(Drawn on your MT5 chart {sym} {ent}: {r}.)"
-                    _focus_terminal()
-                except Exception as e:
-                    drawn = f"\n(Couldn't draw on the chart: {e})"
-            else:
-                drawn = "\n(" + br.ATTACH_HELP + ")"
-            return (text + drawn + f"\nAccount: {_mode(mt5, mt5.account_info())}. This is analysis only: no "
-                    f"order was placed.")
+    if action in ("mt5_chart", "setup", "chart_picture", "clear_drawings"):
+        return _by_hand(ctx, action, symbol, tf_in, question)
     if action == "chart":
         from .browser import browser
         tv = tv_symbol or symbol

@@ -176,7 +176,7 @@ def use_tools(ctx, set: str):
 
 
 # How long a tool may run before the agent gives up on it (seconds). Long-running tools get more.
-TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "browser": 150, "find_files": 150, "market": 120,
+TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "browser": 150, "find_files": 150, "market": 480,
             "google": 330, "look_at_screen": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120,
             "ask_user": 660, "code_agent": 1800, "code_check": 600, "computer": 90}
 
