@@ -15,6 +15,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from ..core.redact import without_keys
 from . import ask_if, gate, tool
 
 CODE = Path(os.path.expanduser("~")) / "Documents" / "Code"
@@ -110,7 +111,7 @@ def _start(p: Path, command: str) -> str:
 
 
 def _env_for(p: Path) -> dict:
-    env = dict(os.environ)
+    env = without_keys()
     venv = p / ".venv" / "Scripts"
     if venv.exists():
         env["PATH"] = str(venv) + os.pathsep + env["PATH"]

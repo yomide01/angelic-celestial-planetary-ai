@@ -194,14 +194,40 @@ def _allowed(ctx, act: str, what: str) -> bool:
     if act not in ("click", "double_click") or len(label) > 60 or not speaks_or_pays(label) or (
             label.lower() == "delete" and re.search(r"explorer|recycle|program manager", _window_name() or "", re.I)):
         return True
+    return _agreed(ctx, label, f"Click \"{label}\" in {(_window_name() or 'this app')}? It may send, buy, post or delete something.")
+
+
+def _agreed(ctx, label: str, question: str) -> bool:
+    from .browser import asked_to_send
     key = (ctx.extra.get("task_id"), label.lower())
     ok = ctx.extra.setdefault("pc_allowed", set())
     if key in ok:
         return True
-    if ctx.confirm(f"Click \"{label}\" in {(_window_name() or 'this app')}? It may send, buy, post or delete something."):
+    if asked_to_send(ctx, label) or ctx.confirm(question):
         ok.add(key)
         return True
     return False
+
+
+def _may_enter(ctx, keys: str) -> bool:
+    """Enter in a chat box sends it to someone: that needs the user's word, like a click on Send. Search boxes and documents don't."""
+    from ..env import desktop
+    from .browser import COMPOSER, MAIL_BODY, SEARCHES
+    window = _window_name()
+
+    @desktop.on_uia_thread
+    def probe():
+        with desktop.uia() as auto:
+            c = auto.GetFocusedControl()
+            return ((c.Name or "").strip(), c.IsPassword) if c is not None else ("", False)
+    try:
+        name, secret = probe()
+    except Exception:
+        return True
+    if secret or not COMPOSER.search(name) or SEARCHES.search(name) or re.search(r"chatgpt|claude|gemini|copilot", f"{name} {window}", re.I) \
+            or (MAIL_BODY.search(name) and "ctrl" not in keys):
+        return True
+    return _agreed(ctx, "Send", f"Send what's typed in \"{name[:60]}\" in {window or 'this app'}?")
 
 
 def _window_name() -> str:
@@ -298,6 +324,8 @@ def _one(ctx, a: dict) -> str:
         if pc.password_at(None, None):
             return ("Not typed: the box with the keyboard focus is a password field. I never type passwords - "
                     "ask the user to type it themselves.")
+        if "\n" in text and not _may_enter(ctx, "enter"):
+            return "The user said no to sending it, so nothing was typed. Don't retry."
         pc.type_human(text)
         return f"Done: typed {len(text)} characters."
     if action == "key":
@@ -313,6 +341,9 @@ def _one(ctx, a: dict) -> str:
             if keys.lower().startswith("shift") and not ctx.confirm(f"Delete '{chosen[:80]}' for good? It skips the Recycle Bin."):
                 return "The user said no to deleting it. Don't retry."
             return f"Done: pressed {pc.key(keys)} on '{chosen[:80]}' (check that this is the one you meant)."
+        pressed = keys.lower().replace(" ", "")
+        if re.fullmatch(r"(ctrl\+|control\+)?(enter|return)", pressed) and not _may_enter(ctx, pressed):
+            return "The user said no to sending it: Enter was not pressed. Don't retry."
         return f"Done: pressed {pc.key(keys)}."
     if action == "menu":
         return _menu(ctx, pc, trade_guard, str(a.get("path") or ""))

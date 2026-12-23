@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 
 from ..util import truncate
-from . import ask_if, tool
+from . import ask_if, request_of, tool
 
 log = logging.getLogger("junior.browser")
 
@@ -17,6 +18,96 @@ def _confirm(a, ctx):
         return ask_if(ctx, "ask_before_browser_typing",
                       f"Type {truncate(a.get('text', ''), 200)!r} into {a.get('target')} in my browser{enter}?")
     return None
+
+
+# ── sending in the user's name: only when they said so, or say yes ──
+# a box whose text goes to someone the moment Enter is pressed, and the ones that only look like it
+COMPOSER = re.compile(r"\b(type|write|send|enter|add|leave|start|post)\b[^|]{0,25}\b(messages?|reply|comment|caption|tweet|post)\b|"
+                      r"(^|\| )\W*(messages?|reply|comment|chat)\b|what'?s (on your mind|happening)|say something|chat[-_ ]?(input|box)", re.I)
+SEARCHES = re.compile(r"\b(search|find|filter|look ?up|jump to|go to|query)\b|(^|\| )q( \||$)", re.I)
+MAIL_BODY = re.compile(r"\bbody\b", re.I)
+SIGN_IN = re.compile(r"log-?_?in|sign-?_?in|sign-?_?up|session|auth|search|filter|register", re.I)
+AI_CHAT = re.compile(r"(^|\.)(chatgpt\.com|chat\.openai\.com|claude\.ai|gemini\.google\.com|aistudio\.google\.com|copilot\.microsoft\.com|"
+                     r"perplexity\.ai|grok\.com|chat\.deepseek\.com|poe\.com|chat\.mistral\.ai)$", re.I)      # nobody reads along there
+SUBMIT = re.compile(r"\W*(submit|submit (now|form))\W*", re.I)
+OPENS = re.compile(r"\W*(reply|post|tweet|comment)\W*", re.I)          # opens an empty box, or sends the one that's filled in
+SENDS = re.compile(r"\b(send|post|publish|tweet|reply|submit|share|comment)\b", re.I)
+MONEY = re.compile(r"\b(money|pay\w*|order|transfer|funds?|bid|bet|buy|purchase|donat\w*|deposit|withdraw\w*|delete|erase|remove)\b", re.I)
+FINAL = re.compile(r"\b(confirm|complete|authori[sz]e|place|pay now|delete|erase|remove account|close account)\b", re.I)
+_NOUN = "".join(rf"(?<!\b{w} )" for w in "the a an this that my his her their your last latest first new blog each every any no of".split())
+_SAID = (rf"\bsend\b(?! me\b| us\b| button| icon)|\b(?:press|hit|tap|click) (?:on )?(?:the )?(?:enter|send|submit|post|reply)\b|"
+         rf"{_NOUN}\b(?:post|publish|tweet|share|submit|comment)\b(?= (?:it|this|that|these|them|an?|the|my|on|to|in|under|saying)\b|\W*[\"':])|"
+         rf"{_NOUN}\breply\b(?! (?:from|i|he|she|they|was|is|came)\b)|"
+         rf"{_NOUN}\b(?:text|message|dm|e-?mail|whats ?app|tell)\b (?!me\b|us\b|from\b|in\b|is\b|was\b|on\b|about\b|saying\b|says\b|that\b)@?\w+")
+_WAIT = re.compile(r"\b(ask|show|check with|confirm with|tell) me\b[^.]{0,20}\b(first|before)\b|\bbefore (you )?(send|post|reply|submit)|"
+                   r"\b(don'?t|do not|never|without) (\w+ ){0,2}(send|post|reply|submit|publish)|\bdraft\b", re.I)
+_MANY = re.compile(r"\b(all|each|every\w*|both|them|messages|replies|comments|posts)\b", re.I)
+
+
+def asked_to_send(ctx, label: str = "Send") -> bool:
+    """Did the user's own request say to send this? One send per request, unless they asked for several. Never covers money
+    or deleting."""
+    from ..core.policy import _asks
+    said = request_of(ctx)
+    if not said or MONEY.search(label) or not SENDS.search(label) or _WAIT.search(said.replace("\u2019", "'")) or not _asks(_SAID, said):
+        return False
+    if not _MANY.search(said) and ctx.extra.get("sent_for") == ctx.extra.get("task_id"):
+        return False
+    ctx.extra["sent_for"] = ctx.extra.get("task_id")
+    return True
+
+
+def _harmless(form: dict | None) -> bool:
+    """A search, a filter or a sign-in: submitting it says nothing to anyone."""
+    return bool(form) and bool(form["search"] or form["secret"] or (form["get"] and not form["texts"]) or SIGN_IN.search(form["about"]))
+
+
+def sends(w: dict, how: str) -> str:
+    """What `click` / `enter` / `ctrl+enter` on this (browser_pane.who) would press if that sends, pays or deletes; "" if not."""
+    from ..core.policy import speaks_or_pays
+    form, label = w.get("form"), w.get("text") or ""
+    if not w.get("typed"):
+        if AI_CHAT.search(w.get("host") or "") and not MONEY.search(label):
+            return ""
+        if SUBMIT.fullmatch(label):
+            return "" if _harmless(form) else label
+        if len(label) > 60 or not speaks_or_pays(label) or (w.get("link") and not FINAL.search(label)):
+            return ""
+        if OPENS.fullmatch(label) and not (w.get("written") or (form and (form["dialog"] or form["files"]))):
+            return ""
+        return label
+    name, button = w.get("label") or "", (form or {}).get("button") or ""
+    if how == "click" or AI_CHAT.search(w.get("host") or "") or w.get("kind") in ("search", "searchbox", "password") or SEARCHES.search(name) \
+            or (form and (form["search"] or form["secret"])):
+        return ""
+    chat = COMPOSER.search(name)
+    if w.get("multi"):
+        if how == "ctrl+enter":
+            return "Send" if chat or MAIL_BODY.search(name) or speaks_or_pays(button) else ""
+        own_button = w.get("area") and button and form["boxes"] > 1       # a contact form: Enter only starts a new line there
+        return "Send" if chat and not MAIL_BODY.search(name) and not own_button else ""
+    if SUBMIT.fullmatch(button):
+        return "" if _harmless(form) else button
+    return button if speaks_or_pays(button) else "Send" if chat else ""
+
+
+def _hold(ctx, b, how: str, x: float = 0, y: float = 0, label: str = "") -> str | None:
+    """Just before a click or Enter: None = nothing is sent (or the user said to), "" = they were asked and agreed, else why not."""
+    from ..core.policy import local_page, speaks_or_pays
+    try:
+        w = b.who("at" if how == "click" else "focus", x, y)
+    except Exception as e:
+        log.debug("couldn't tell what's there: %s", e)
+        w = {}
+    what = sends(w, how) if w else label if speaks_or_pays(label) else ""
+    if not what or local_page() or asked_to_send(ctx, what):
+        return None
+    written = truncate(w.get("written") or "", 160) if SENDS.search(what) else ""
+    where = w.get("host") or "this page"
+    if ctx.confirm((f"Send this on {where}?\n\"{written}\"" if written else
+                    f"In the browser, press \"{what[:80]}\" on {where}? It may send, buy or submit something.")):
+        return ""
+    return "The user said no, so nothing was sent or pressed. Don't retry it; ask what they'd like instead."
 
 
 def _with_grid(shot: bytes) -> bytes:
@@ -202,14 +293,13 @@ def _ref_action(ctx, b, action: str, ref: str, text: str, submit: bool) -> str:
         return _after_ref(b, ref, web.set_checked(ref, action == "check"))
     info = web.prepare(ref, "fill" if action == "type" else action)
     x, y = info["x"], info["y"]
-    if action in ("click", "double_click") or (action == "type" and submit):
-        # a ref says nothing about what the button does: the policy check runs on its real label here
-        from ..core.policy import local_page, speaks_or_pays
-        label = f"{info.get('text', '')} {info.get('id', '')}".strip()
-        if speaks_or_pays(label) and not local_page():
-            if not ctx.confirm(f"In the browser, click \"{info.get('text', '')[:80]}\"? It may send, buy or "
-                               "submit something."):
-                return "The user said no: I didn't click it."
+    if action in ("click", "double_click"):      # a ref says nothing about what the button does: its real label decides
+        no = _hold(ctx, b, "click", x, y, info.get("text") or "")
+        if no:
+            return no
+        if no == "":                              # the page may have moved while the question was open
+            info = web.prepare(ref, action)
+            x, y = info["x"], info["y"]
     if action in ("click", "double_click", "right_click"):
         b._mouse(x, y, 2 if action == "double_click" else 1, "right" if action == "right_click" else "left")
         _rt_sleep_short()
@@ -223,6 +313,9 @@ def _ref_action(ctx, b, action: str, ref: str, text: str, submit: bool) -> str:
         b._mouse(x, y)                       # click into it like a person, then fill and read back
         did = web.fill(ref, text)
         if submit:
+            no = _hold(ctx, b, "enter")
+            if no:
+                return f"{did} Enter was NOT pressed. {no}"
             b.key("Enter")
             b.wait_loaded(15)
             did += " Pressed Enter."
@@ -358,8 +451,14 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
     if action in ("click", "double_click", "right_click"):
         ad = _close_ad(b)
         was = _state_of(b)
-        b.click(target or text, double=action == "double_click", x=x, y=y,
-                button="right" if action == "right_click" else "left")
+        from ..core import policy
+        name = target or text                    # (when the policy has already asked about this name, it isn't asked twice)
+        asked = action == "right_click" or policy.decide("browser", {"action": action, "target": target, "text": text}, ctx.cfg,
+                                                         request_of(ctx)).ask
+        no = b.click(name, double=action == "double_click", x=x, y=y, button="right" if action == "right_click" else "left",
+                     check=None if asked else lambda px, py: _hold(ctx, b, "click", px, py, "" if name.isdigit() else name))
+        if no:
+            return no
         time.sleep(0.5)
         said = ad + _moved(b, was) + _close_ad(b)
         page = _page(ctx, b, 3000)
@@ -377,10 +476,20 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
         b.hover(target or text, x=x, y=y)
         return "Hovering. " + b.read(3000)
     if action == "type":
-        b.type(target, text, submit=submit, paste=paste)
+        b.type(target, text, paste=paste)
+        if submit:
+            no = _hold(ctx, b, "enter")
+            if no:
+                return f"Typed, but Enter was NOT pressed. {no}\n" + b.read(1500)
+            b.enter()
         return b.read(3000)
     if action == "press":
         for k in (keys or text or "Enter").replace(",", " ").split():
+            last = k.lower().split("+")
+            if last[-1] in ("enter", "return") and "shift" not in last:
+                no = _hold(ctx, b, "ctrl+enter" if {"ctrl", "control", "cmd", "meta"} & set(last) else "enter")
+                if no:
+                    return no
             b.key(k)
             time.sleep(0.08)
         b.wait_loaded(8)

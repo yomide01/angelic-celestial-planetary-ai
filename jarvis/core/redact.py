@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import os
 import re
+import traceback
 
 SHAPES = [
     re.compile(r"\b(sk-(?:or-|ant-|proj-)?[A-Za-z0-9_\-]{16,})"),        # OpenAI / OpenRouter / Anthropic style
     re.compile(r"\b(gsk_[A-Za-z0-9]{20,})"),                             # Groq
     re.compile(r"\b(AIza[0-9A-Za-z_\-]{30,})"),                          # Google
     re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{30,})"),                       # GitHub
+    re.compile(r"\b(github_pat_[A-Za-z0-9_]{30,}|hf_[A-Za-z0-9]{30,}|nvapi-[A-Za-z0-9_\-]{30,}|GOCSPX-[A-Za-z0-9_\-]{20,}|AKIA[0-9A-Z]{16})\b"),
     re.compile(r"\b(xox[abposr]-[A-Za-z0-9\-]{10,})"),                   # Slack
     re.compile(r"\b(ya29\.[A-Za-z0-9_\-]{20,})"),                        # Google OAuth access token
     re.compile(r"\b(eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})"),   # JWT
@@ -24,24 +26,45 @@ SHAPES = [
 ]
 CREDENTIAL = re.compile(
     r"(?i)\b(password|passwd|pwd|passcode|pass code|pin(?: code| number)?|otp|one[- ]time (?:code|password)|"
-    r"verification code|security code|cvv|cvc|api[_ ]?key|secret|token)\b(\s*(?:is|was|=|:|-)\s*|\s+)"
+    r"verification code|security code|cvv|cvc|api[_ ]?key|secret|token)\b([\"']?\s*(?:is|was|=|:|-)\s*[\"']?|\s+)"
     r"([^\s,;\"']{3,})")
 CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
 SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL", re.I)
-_known: dict[str, str] | None = None
+_own: tuple[float, frozenset] = (-1.0, frozenset())
 
 
 def _known_secrets() -> dict[str, str]:
-    global _known
-    if _known is None:
-        _known = {v: k for k, v in os.environ.items() if SECRET_ENV.search(k) and v and len(v) >= 8}
-    return _known
+    """Read afresh each time: keys are loaded after the first log line, and new ones can be saved while Junior runs."""
+    got = {v: k for k in list(os.environ) if SECRET_ENV.search(k) and len(v := os.environ.get(k) or "") >= 8}
+    return dict(sorted(got.items(), key=lambda x: -len(x[0])))
 
 
-def refresh():
-    """Call after .env changes (e.g. new keys saved)."""
-    global _known
-    _known = None
+def own_keys() -> frozenset:
+    """The values of the keys in Junior's own .env."""
+    global _own
+    from ..config import ROOT
+    try:
+        at = (ROOT / ".env").stat().st_mtime
+    except OSError:
+        return frozenset()
+    if at != _own[0]:
+        from dotenv import dotenv_values
+        _own = at, frozenset(v for k, v in dotenv_values(ROOT / ".env").items() if SECRET_ENV.search(k) and v and len(v) >= 8)
+    return _own[1]
+
+
+def without_keys(env=None) -> dict:
+    """An environment for programs Junior starts: a script or package it runs has no business with Junior's own AI keys."""
+    mine = own_keys()
+    return {k: v for k, v in (os.environ if env is None else env).items() if v not in mine}
+
+
+def mask(text: str) -> str:
+    """Tool output on its way to a model: only Junior's own keys are taken out, everything else stays exact."""
+    for v in own_keys():
+        if v in text:
+            text = text.replace(v, "[my own key: hidden]")
+    return text
 
 
 def _luhn(digits: str) -> bool:
@@ -114,6 +137,8 @@ class RedactingFilter:
             clean = redact(msg)
             if clean != msg:
                 record.msg, record.args = clean, ()
+            if record.exc_info and record.exc_info[0] and not record.exc_text:      # crash texts too
+                record.exc_text = redact("".join(traceback.format_exception(*record.exc_info)).rstrip())
         except Exception:
             pass
         return True

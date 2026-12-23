@@ -11,13 +11,14 @@ import datetime
 import glob
 import io
 import os
+import re
 import shutil
 from email.message import EmailMessage
 from pathlib import Path
 
 from ..config import DATA
 from ..util import truncate
-from . import ask_if, tool
+from . import tool
 
 CLIENT = DATA / "google_client.json"
 TOKEN = DATA / "google_token.json"
@@ -98,7 +99,6 @@ def _body(payload) -> str:
         if t:
             return t
     if payload.get("body", {}).get("data"):
-        import re
         html = base64.urlsafe_b64decode(payload["body"]["data"]).decode("utf-8", "replace")
         return re.sub(r"<[^>]+>", " ", html)
     return ""
@@ -115,9 +115,25 @@ def _when(s: str) -> dict:
 
 
 def _send_question(a, ctx):
-    if a.get("action") in ("gmail_send", "gmail_reply", "calendar_create"):
-        return ask_if(ctx, "ask_before_sending", f"Google: {a.get('action')} {a.get('to') or a.get('summary') or ''}?")
+    act = a.get("action")
+    if act in ("gmail_send", "gmail_reply"):          # who gets it and what it says: a page or a mail may have put words in it
+        to, about = a.get("to") or "", a.get("subject") or ""
+        if act == "gmail_reply":
+            try:
+                orig = svc("gmail", "v1").users().messages().get(userId="me", id=a.get("id") or "", format="metadata",
+                                                                 metadataHeaders=["From", "Subject", "Reply-To"]).execute()
+                to, about = _header(orig, "reply-to") or _header(orig, "from"), "Re: " + _header(orig, "subject")
+            except Exception:
+                to = "(couldn't look up who)"
+        copy = f", copy to {a['cc']}" if a.get("cc") else ""
+        return f"Email {to}{copy}: \"{about[:100]}\"?\n\n{truncate(str(a.get('body') or '').strip(), 500)}"
     return None
+
+
+def _safe_name(name: str) -> str:
+    """A file in Drive can be called anything, also a path into another folder: here it is only ever a name."""
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name or "").strip(" .")[:150] or "download"
+    return "_" + name if re.fullmatch(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", name, re.I) else name
 
 
 def _headers(g, ids: list[str]) -> list[dict]:
@@ -240,16 +256,28 @@ def google(ctx, action: str, query: str = "", id: str = "", to: str = "", cc: st
             else:
                 req, name = d.files().get_media(fileId=id), meta["name"]
             DOWNLOADS.mkdir(parents=True, exist_ok=True)
-            target = DOWNLOADS / name
-            with io.FileIO(target, "wb") as fh:
-                dl = MediaIoBaseDownload(fh, req)
-                done = False
-                while not done:
-                    _, done = dl.next_chunk()
+            from .documents import free_name
+            target = free_name(DOWNLOADS / _safe_name(name))      # nothing already there is written over
+            part = target.with_name(target.name + ".part")
+            try:
+                with io.FileIO(part, "wb") as fh:
+                    dl = MediaIoBaseDownload(fh, req)
+                    done = False
+                    while not done:
+                        _, done = dl.next_chunk()
+                part.replace(target)
+            finally:
+                part.unlink(missing_ok=True)
             return f"Downloaded to {target}"
         if action == "drive_upload":
             from googleapiclient.http import MediaFileUpload
-            p = Path(path)
+            from ..config import ROOT
+            from .files import resolve
+            p = resolve(path)
+            if not p.is_file():
+                return f"Error: there is no file at {p}."
+            if DATA.resolve() in p.parents or p == (ROOT / ".env").resolve():
+                return "Not run: that is one of my own private files (keys, memory); it stays on this laptop."
             f = d.files().create(body={"name": p.name}, media_body=MediaFileUpload(str(p), resumable=True),
                                  fields="id,webViewLink").execute()
             return f"Uploaded {p.name} to Drive: {f.get('webViewLink')}"

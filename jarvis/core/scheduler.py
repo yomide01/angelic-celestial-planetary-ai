@@ -8,6 +8,7 @@ alarm keeps ringing until you say stop). Reminders that came due while Junior wa
 from __future__ import annotations
 
 import logging
+import re
 import sqlite3
 import threading
 import time
@@ -19,6 +20,9 @@ from . import when as when_
 
 log = logging.getLogger("jarvis.scheduler")
 KINDS = ("reminder", "alarm", "timer", "task")   # task = a scheduled job (cron): Junior DOES the text when due
+
+
+_NEVER = re.compile(r"\s*every\s+0+\s*[mh]", re.I)      # "every 0 minutes" would never get past now
 
 
 class Scheduler:
@@ -43,7 +47,7 @@ class Scheduler:
     def add(self, kind: str, text: str, due: datetime, repeat: str = "none") -> dict:
         if kind not in KINDS:
             raise ValueError(f"kind must be one of {KINDS}")
-        if not when_.valid_repeat(repeat):
+        if not when_.valid_repeat(repeat) or _NEVER.match(repeat or ""):
             raise ValueError("repeat must be none, hourly, daily, weekdays, weekly or 'every N minutes/hours'")
         with self._lock, self._db:
             cur = self._db.execute("insert into items (kind, text, due, repeat, created) values (?,?,?,?,?)",
@@ -80,7 +84,8 @@ class Scheduler:
             return None
         due = datetime.now() + timedelta(minutes=float(minutes))
         with self._lock, self._db:
-            if item["status"] == "pending":       # still pending (or a repeating one): move this occurrence
+            # still to come: move it. A repeating one that just went off gets a copy, so 7:00 every day doesn't become 7:10
+            if item["status"] == "pending" and not (item["repeat"] != "none" and item["fired"]):
                 self._db.execute("update items set due=?, snoozed=snoozed+1 where id=?", (due.timestamp(), item_id))
                 return self.get(item_id)
             cur = self._db.execute("insert into items (kind, text, due, repeat, created, snoozed) values "
@@ -98,7 +103,7 @@ class Scheduler:
 
     # ── firing ──
     def _fire(self, item: dict, missed: bool):
-        nxt = when_.next_repeat(datetime.fromtimestamp(item["due"]), item["repeat"])
+        nxt = None if _NEVER.match(item["repeat"] or "") else when_.next_repeat(datetime.fromtimestamp(item["due"]), item["repeat"])
         with self._lock, self._db:
             if nxt:
                 self._db.execute("update items set due=?, fired=? where id=?", (nxt.timestamp(), time.time(),
@@ -118,7 +123,7 @@ class Scheduler:
         now = now or time.time()
         late = [i for i in self.pending() if i["due"] <= now - 2]
         for i in late:
-            if now - i["due"] <= max_late:
+            if now - i["due"] <= max_late or _NEVER.match(i["repeat"] or ""):
                 self._fire(i, True)
             else:
                 nxt = when_.next_repeat(datetime.fromtimestamp(i["due"]), i["repeat"], datetime.fromtimestamp(now))

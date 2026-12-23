@@ -26,6 +26,7 @@ import threading
 import time
 from pathlib import Path
 
+from ..core.redact import without_keys
 from . import gate, tool
 
 DEFAULT_MODELS = ["opencode/hy4-flash-free", "opencode/muse-ember-1.1-free", "opencode/mimo-v2.6-flash-free", "opencode/big-pickle",
@@ -64,7 +65,7 @@ def _config() -> str:
 
 
 def _env() -> dict:
-    env = dict(os.environ)
+    env = without_keys()
     env["OPENCODE_CONFIG_CONTENT"] = _config()
     if os.getenv("GEMINI_API_KEY"):
         env["GOOGLE_GENERATIVE_AI_API_KEY"] = os.environ["GEMINI_API_KEY"]

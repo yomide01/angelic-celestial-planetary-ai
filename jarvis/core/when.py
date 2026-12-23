@@ -137,7 +137,7 @@ def next_repeat(due: datetime, repeat: str, now: datetime | None = None) -> date
     """The next time a repeating reminder is due after `now` (None = it doesn't repeat)."""
     now = now or datetime.now()
     r = (repeat or "none").lower().strip()
-    m = re.match(r"every\s+(\d+)\s*(m|min|minutes?|h|hours?)$", r)
+    m = re.match(r"every\s+(0*[1-9]\d*)\s*(m|min|minutes?|h|hours?)$", r)
     if m:
         step = timedelta(minutes=int(m.group(1)) * (60 if m.group(2).startswith("h") else 1))
     elif r == "hourly":
@@ -156,7 +156,7 @@ def next_repeat(due: datetime, repeat: str, now: datetime | None = None) -> date
 
 def valid_repeat(repeat: str) -> bool:
     r = (repeat or "none").lower().strip()
-    return r in REPEATS or bool(re.match(r"every\s+\d+\s*(m|min|minutes?|h|hours?)$", r))
+    return r in REPEATS or bool(re.match(r"every\s+0*[1-9]\d*\s*(m|min|minutes?|h|hours?)$", r))
 
 
 def say_time(when: datetime, now: datetime | None = None) -> str:

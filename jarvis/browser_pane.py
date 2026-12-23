@@ -116,6 +116,59 @@ FIND_JS = r"""
 })
 """
 
+# What has the keyboard focus, or lies under a point, and what sending from there would mean: the box or button, its form,
+# what is written in it. {frame, left, top} when it is inside an embedded frame.
+WHO_JS = r"""
+((how, x, y) => {
+  let el = how === 'at' ? document.elementFromPoint(x, y) : document.activeElement;
+  for (let i = 0; el && el.shadowRoot && i < 9; i++) {
+    const inner = how === 'at' ? el.shadowRoot.elementFromPoint(x, y) : el.shadowRoot.activeElement;
+    if (!inner || inner === el) break;
+    el = inner;
+  }
+  if (!el || el === document.body || el === document.documentElement) return null;
+  if (/^I?FRAME$/.test(el.tagName)) {
+    const r = el.getBoundingClientRect();
+    return {frame: el.src || '', left: r.left + el.clientLeft, top: r.top + el.clientTop};
+  }
+  const isBox = e => e.isContentEditable || e.tagName === 'TEXTAREA' ||
+    (e.tagName === 'INPUT' && !/^(button|submit|checkbox|radio|file|image|reset|range|color|hidden)$/.test(e.type));
+  const says = e => !e ? '' : (e.getAttribute('aria-label') || e.innerText || (/^(submit|button|image)$/.test(e.type) ? e.value || e.alt : '') ||
+    e.title || e.getAttribute('data-tooltip') || '').trim().replace(/\s+/g, ' ').slice(0, 90);
+  const name = e => [e.placeholder, e.getAttribute('aria-placeholder'), e.getAttribute('data-placeholder'), e.getAttribute('aria-label'),
+    e.labels && e.labels[0] && e.labels[0].innerText, e.name, e.id].filter(Boolean).join(' | ').slice(0, 240);
+  const typed = isBox(el);
+  if (typed) while (el.isContentEditable && el.parentElement && el.parentElement.isContentEditable) el = el.parentElement;
+  else el = el.closest('button,a,[role=button],[role=menuitem],[role=link],input,summary,label') || el;
+  const f = el.form || el.closest('form,[role=form],[role=search],[role=dialog],dialog');
+  const shown = e => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2; };
+  const all = [...(f || document).querySelectorAll('input,textarea,[contenteditable=true],[contenteditable=""]')].filter(shown);
+  const boxes = all.filter(isBox), texts = boxes.filter(e => e.tagName !== 'INPUT');
+  const val = e => ((e.value === undefined ? e.innerText : e.value) || '').trim();
+  const send = f && [...f.querySelectorAll('button,input[type=submit],input[type=image]')].find(b => b.type === 'submit' && shown(b));
+  const about = f ? [f.getAttribute('role'), f.id, f.getAttribute('name'), f.getAttribute('action'), f.getAttribute('aria-label')].filter(Boolean).join(' ') : '';
+  let text = typed ? '' : says(el);
+  if (!typed && text.length < 3) {
+    const icon = [el, ...el.querySelectorAll('*')].slice(0, 6).map(e => [e.getAttribute('class'), e.id, e.getAttribute('data-testid'),
+      e.getAttribute('data-icon'), e.getAttribute('name')].filter(Boolean).join(' ')).join(' ');
+    if (/(^|[\s_-])send([\s_-]|$)/i.test(icon)) text = 'Send';
+  }
+  const href = el.tagName === 'A' ? el.getAttribute('href') || '' : '';
+  return {typed, text, link: !!href && !/^(#|javascript:)/i.test(href), label: typed ? name(el) : '', kind: (el.type || el.getAttribute('role') || '') + '',
+    multi: typed && el.tagName !== 'INPUT', area: el.tagName === 'TEXTAREA', written: (typed && val(el) || (f ? boxes.filter(e => e.type !== 'password') : texts).map(val).find(Boolean) || '').slice(0, 200),
+    form: f ? {dialog: /dialog/i.test(f.tagName + f.getAttribute('role')), get: f.tagName === 'FORM' && f.method === 'get', about: about.slice(0, 200),
+      search: f.getAttribute('role') === 'search' || boxes.some(e => e.type === 'search' || e.getAttribute('role') === 'searchbox'),
+      secret: boxes.some(e => e.type === 'password'), boxes: boxes.length, texts: texts.length,
+      files: [...f.querySelectorAll('input[type=file]')].some(e => e.files.length), button: says(send)} : null,
+    host: location.host, title: document.title.slice(0, 60)};
+})
+"""
+
+# a box Junior never types in: passwords, cards, codes
+SECRET_JS = """((el) => { if (!el) return false; const t = (el.type || '').toLowerCase();
+  const a = [el.autocomplete, el.name, el.id, el.placeholder, el.getAttribute && el.getAttribute('aria-label')].join(' ');
+  return t === 'password' || /cc-number|cc-csc|cc-exp|one-time-code|cvv|cvc|\\botp\\b|card.?number|security.?code/i.test(a); })"""
+
 # Where each embedded frame sits in the page (to turn a position inside a frame into a page position).
 IFRAMES_JS = r"""
 (() => [...document.querySelectorAll('iframe,frame')].map(f => {
@@ -318,7 +371,7 @@ class JuniorBrowser:
     def _pilot(self):
         """Background helper: skips YouTube ads the moment 'Skip' is offered (with a real click)."""
         last = 0.0
-        while True:
+        while self._thread.is_alive():
             _rt_sleep(1.0)
             try:
                 if not self.visible():
@@ -739,8 +792,12 @@ class JuniorBrowser:
     def to_url(text: str) -> str:
         from urllib.parse import quote_plus
         t = (text or "").strip()
-        if t.startswith(("http://", "https://", "file:", "about:", "edge:")):
+        if t.lower().startswith(("http://", "https://", "file:", "about:", "edge:")):
             return t
+        if re.match(r"(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(/|$)", t, re.I):      # a site running on this laptop
+            return "http://" + t
+        if re.match(r"[A-Za-z]:[\\/]", t):
+            return Path(t).as_uri()
         if "." in t and " " not in t:
             return "https://" + t
         return "https://www.google.com/search?q=" + quote_plus(t)
@@ -961,13 +1018,37 @@ class JuniorBrowser:
         self._pointer(x, y, 0, "up")
 
     def click(self, target: str = "", double: bool = False, x: float | None = None, y: float | None = None,
-              button: str = "left"):
+              button: str = "left", check=None) -> str:
+        """check(x, y) is asked just before the click: None = go, "" = the user was asked and agreed, words = why not."""
+        hit = None
         if x is None or y is None:
             hit = self._find(target)
+            x, y = self._settle(hit)
+        why = check(x, y) if check else None
+        if why:
+            return why
+        if why == "" and hit and not hit.get("xy"):      # the page may have moved while the question was open
             x, y = self._settle(hit)
         self._mouse(x, y, 2 if double else 1, button)
         _rt_sleep(0.8)
         self.wait_loaded(10)
+        return ""
+
+    def who(self, how: str = "focus", x: float = 0, y: float = 0) -> dict:
+        """What has the keyboard focus ("focus") or lies under a point ("at"), also inside embedded frames ({} = can't tell)."""
+        w = self.js(f"({WHO_JS})('{how}', {x:.1f}, {y:.1f})", 6) or {}
+        if "frame" not in w:
+            return w
+        src = json.dumps(w["frame"].split("#")[0])
+        here = ("document.hasFocus()" if how == "focus" else f"location.href.split('#')[0] === {src}")
+        for fr in self._live_frames()[:8]:
+            try:
+                got = self._frame_js(fr, f"{here} ? ({WHO_JS})('{how}', {x - w['left']:.1f}, {y - w['top']:.1f}) : null", 5)
+            except Exception:
+                continue
+            if got and "frame" not in got:
+                return got
+        return {}
 
     def _settle(self, hit: dict) -> tuple[float, float]:
         """Move the pointer over the target, let the page react (menus close, things shift), then aim again."""
@@ -1105,10 +1186,14 @@ class JuniorBrowser:
             if clear:
                 self.key("ctrl+a")
                 self.key("Backspace")
-        secret = self._ctx_js(fr, """(() => { const el = document.activeElement || window.__juniorLast;
-            if (!el) return false; const t = (el.type || '').toLowerCase(), a = ((el.autocomplete || '') + ' ' +
-            (el.name || '') + ' ' + (el.id || '')).toLowerCase();
-            return t === 'password' || /cc-number|cc-csc|one-time-code|cvv|cvc|otp/.test(a); })()""")
+        focused = f"({SECRET_JS})(document.activeElement || window.__juniorLast)"
+        secret = self._ctx_js(fr, focused)
+        if not secret and fr is None and self.js("/^I?FRAME$/.test((document.activeElement || {}).tagName || '')"):
+            for f in self._live_frames()[:8]:        # the keyboard is inside an embedded frame (a payment or sign-in box)
+                try:
+                    secret = secret or self._frame_js(f, f"document.hasFocus() && {focused}", 5)
+                except Exception:
+                    continue
         if secret:
             raise BrowserError("that's a password / card / code box: I never type those. I've clicked into it - "
                                "ask the user to type it themselves (the browser stays signed in afterwards).")
@@ -1120,10 +1205,13 @@ class JuniorBrowser:
             for ch in text:
                 self._type_char(ch)
         if submit:
-            _rt_sleep(0.25)
-            self.key("Enter")
-            _rt_sleep(1.0)
-            self.wait_loaded(15)
+            self.enter()
+
+    def enter(self):
+        _rt_sleep(0.25)
+        self.key("Enter")
+        _rt_sleep(1.0)
+        self.wait_loaded(15)
 
     def scroll(self, direction: str = "down", amount: int = 700, target: str = "",
                x: float | None = None, y: float | None = None) -> str:

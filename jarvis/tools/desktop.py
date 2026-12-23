@@ -56,10 +56,14 @@ def _ui_act_confirm(args, ctx):
     import re
 
     from ..core.policy import speaks_or_pays
+    from .browser import COMPOSER, SEARCHES, asked_to_send
     label = desktop.describe_ref(args.get("ref", 0)).lower()
     named = re.search(r"['\"](.*)['\"]", label)
-    if (args.get("action") or "click") in ("click", "invoke", "press", "double_click") and \
-            speaks_or_pays(named.group(1) if named else label):
+    name = named.group(1) if named else label
+    if args.get("action") == "type" and "\n" in str(args.get("value") or "") and COMPOSER.search(name) and not SEARCHES.search(name):
+        return None if asked_to_send(ctx) else f"Send this in \"{name[:60]}\"?\n\"{str(args['value']).strip()[:160]}\""
+    if (args.get("action") or "click") in ("click", "invoke", "press", "double_click") and speaks_or_pays(name) and \
+            not asked_to_send(ctx, name):
         return f"Click {desktop.describe_ref(args.get('ref', 0))}? It may send, buy, delete or publish something."
     return None
 

@@ -121,6 +121,9 @@ def list_folder(ctx, path: str, pattern: str = ""):
       ["path"])
 def read_file(ctx, path: str, start: int = 0, max_chars: int = 10000):
     p = resolve(path)
+    from ..core.policy import secret_file
+    if secret_file(p):
+        return "Error: that file holds my own keys or sign-ins; I don't read it out."
     if not p.is_file():
         return f"Error: {'that is a folder, not a file (use list_folder)' if p.is_dir() else 'file not found'}: {p}"
     suffix = p.suffix.lower()

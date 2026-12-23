@@ -20,9 +20,10 @@ def run_process(args, timeout: float = 60, cwd=None, env=None, shell: bool = Fal
     import time
 
     from .core import runtime
+    from .core.redact import without_keys
     # output goes to temp files, not pipes: a long chatty command can't fill a pipe and hang
     with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
-        p = subprocess.Popen(args, stdout=fo, stderr=fe, stdin=subprocess.DEVNULL, cwd=cwd, env=env, shell=shell,
+        p = subprocess.Popen(args, stdout=fo, stderr=fe, stdin=subprocess.DEVNULL, cwd=cwd, env=without_keys(env), shell=shell,
                              creationflags=CREATE_NO_WINDOW)
         end = time.time() + timeout
         code = None
@@ -48,14 +49,10 @@ def run_process(args, timeout: float = 60, cwd=None, env=None, shell: bool = Fal
 
 
 def run_powershell(script: str, timeout: int = 60, cwd=None, env=None) -> tuple[int, str]:
-    """Run a PowerShell script and return (exit code, combined output). Cancellable."""
-    full = (
-        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
-        "$ProgressPreference='SilentlyContinue'; " + script
-    )
-    code, out, err = run_process(
-        ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", full],
-        timeout=timeout, cwd=cwd, env=env)
+    """Run a PowerShell script and return (its real exit code, combined output). Cancellable."""
+    from .tools.coding import EXIT, SHELL, UTF8
+    code, out, err = run_process([*SHELL, "-NonInteractive", "-Command", UTF8 + script + EXIT + "exit $junior"],
+                                 timeout=timeout, cwd=cwd, env=env)
     if err:
         out = f"{out}\n[errors]\n{err}" if out else f"[errors]\n{err}"
     return code, out

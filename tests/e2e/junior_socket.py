@@ -15,7 +15,8 @@ DB = ROOT / "data" / "memory.db"
 
 def send(cmd: str, timeout: float = 10) -> str:
     with socket.create_connection(("127.0.0.1", 47391), timeout=timeout) as c:
-        c.sendall(cmd.encode())
+        token = ROOT / "data" / "control.token"          # made fresh at each start; only programs that can read it may command Junior
+        c.sendall((f"{token.read_text().strip()} {cmd}" if token.exists() else cmd).encode() + b"\n")
         c.shutdown(socket.SHUT_WR)
         chunks = []
         while True:

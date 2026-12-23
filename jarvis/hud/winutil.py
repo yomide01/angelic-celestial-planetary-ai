@@ -51,7 +51,7 @@ def start_hotkey(text: str, callback) -> bool:
         result["ok"] = True
         ok.set()
         msg = wintypes.MSG()
-        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_HOTKEY:
                 try:
                     callback()
@@ -310,7 +310,7 @@ def idle_seconds() -> float:
     info = _LASTINPUTINFO(ctypes.sizeof(_LASTINPUTINFO))
     if not user32.GetLastInputInfo(ctypes.byref(info)):
         return 9999.0
-    return max(0, ctypes.windll.kernel32.GetTickCount() - info.dwTime) / 1000.0
+    return ((ctypes.windll.kernel32.GetTickCount() - info.dwTime) & 0xFFFFFFFF) / 1000.0     # the counter wraps after 25 days up
 
 
 def cursor_pos() -> tuple[int, int]:

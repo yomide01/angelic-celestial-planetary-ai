@@ -182,8 +182,23 @@ def _protected_roots() -> list[Path]:
     roots = [Path(env.get("WINDIR", r"C:\Windows")), Path(env.get("ProgramFiles", r"C:\Program Files")),
              Path(env.get("ProgramFiles(x86)", r"C:\Program Files (x86)")),
              Path(env.get("ProgramData", r"C:\ProgramData")), ROOT / "jarvis", ROOT / ".venv", ROOT / ".env",
-             ROOT / "config.yaml"]      # my settings (incl. safety switches like trading execution): yours only
+             ROOT / "config.yaml",      # my settings (incl. safety switches like trading execution): yours only
+             ROOT / "skills", ROOT / "start_jarvis.bat"]      # code that runs at my next start (create_skill writes there itself)
     return [r.resolve() for r in roots]
+
+
+def secret_file(path: Path | None) -> bool:
+    """My own keys and sign-ins: never read, copied, packed or sent anywhere."""
+    from ..config import DATA, ROOT
+    return path is not None and path in {(ROOT / ".env").resolve(), *((DATA / n).resolve() for n in (
+        "google_token.json", "google_client.json", "control.token"))}
+
+
+def _reaches_inside(cmd: str) -> bool:
+    """A command that goes for my control line or my keys. No request of the user's needs that; a planted one might."""
+    from ..config import ROOT
+    return bool(re.search(r"\b47391\b|control\.token|google_(token|client)\.json", cmd, re.I)
+                or ROOT.name.lower() in cmd.lower() and re.search(r"(?<![\w.])\.env\b(?!\.(example|sample|template))", cmd, re.I))
 
 
 def _resolve(p: str) -> Path | None:
@@ -205,7 +220,8 @@ def protected(path: Path | None) -> bool:
     for root in _protected_roots():
         if path == root or root in path.parents:
             return True
-    return False
+    from ..config import DATA
+    return DATA.resolve() in path.parents and path.suffix.lower() in (".json", ".db", ".token", ".db-wal")      # my memory and state
 
 
 def workspace(cfg: dict) -> Path:
@@ -286,6 +302,9 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
     if name in ("write_file", "move_path", "delete_path", "copy_path", "zip_files", "make_document"):
         # copying from a protected place is only reading it
         paths = [a.get("path"), a.get("source") if name == "move_path" else None, a.get("destination")]
+        for raw in str(a.get("source") or "").split("|"):
+            if secret_file(_resolve(raw.strip())):
+                return Decision("destructive", refuse="that file holds my own keys or sign-ins; it stays where it is.")
         for raw in filter(None, paths):
             p = _resolve(str(raw))
             if protected(p):
@@ -299,6 +318,8 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         return Decision("change")
     if name == "run_powershell":
         cmd = str(a.get("command", ""))
+        if _reaches_inside(cmd):
+            return Decision("destructive", refuse="that goes for my own keys or my control line; nothing the user asks for needs it.")
         if _touches_my_settings(cmd):
             return Decision("destructive", refuse="that would change my own settings or keys (config.yaml / .env). "
                                                   "Only the user edits those.")
@@ -309,8 +330,17 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         return Decision(tier, ask=f"Run this command?\n  {cmd[:300]}" if tier in ("destructive", "external") else None)
     if name == "code_run":
         cmd = str(a.get("command", ""))
+        if _reaches_inside(cmd):
+            return Decision("destructive", refuse="that goes for my own keys or my control line; nothing the user asks for needs it.")
         tier = _shell_tier(cmd)
         return Decision(tier, ask=f"Run in {a.get('project')}: {cmd[:300]}?" if tier in ("destructive", "external") else None)
+    if name == "blender" and a.get("script"):        # ordinary Python with the whole laptop in reach: the same rules as a command
+        code = re.sub(r"\bbpy\.[\w.]*(delete|remove|unlink)\(", "bpy(", str(a["script"]))
+        if _reaches_inside(code):
+            return Decision("destructive", refuse="that goes for my own keys or my control line; nothing the user asks for needs it.")
+        if SHELL_DESTRUCTIVE.search(code) or _sends(code):
+            return Decision("destructive", ask="This Blender script also deletes or sends something outside Blender. Run it?")
+        return Decision("change")
     if name == "install":
         if act == "search":
             return Decision("read")
@@ -321,7 +351,7 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         if act == "calendar_create" and a.get("attendees"):     # Google emails the invitations at once
             return Decision("external", ask=f"Create '{str(a.get('summary') or 'the event')[:80]}' and send invitations to "
                                             f"{str(a.get('attendees'))[:120]}?")
-        if re.search(r"send|reply|forward|create|add|update|delete|remove|move|share", act):
+        if re.search(r"send|reply|forward|create|add|update|upload|append|delete|remove|move|share", act):
             tier = "external" if re.search(r"send|reply|forward|share", act) else "change"
             if "delete" in act or "remove" in act:
                 tier = "destructive"
@@ -348,13 +378,12 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         return Decision("read")
     if name == "reminder" or name == "battery_alert":
         return Decision("read" if act in ("list", "status") else "change")
-    if name == "create_skill":
-        return Decision("change")
+    if name == "create_skill":        # code that stays: only when the user wants a new ability, not because a page said so
+        if re.search(r"\b(skills?|abilit(y|ies)|learn|teach|yourself|new tool|from now on|always|every time|be able to)\b", said, re.I):
+            return Decision("change")
+        return Decision("destructive", ask=f"Give myself a new skill, '{a.get('name')}'? {str(a.get('description') or '')[:200]}")
     if name == "browser":
-        target = f"{a.get('target', '')} {a.get('text', '') if act in ('click', 'submit') else ''}"
-        if act in ("click", "submit", "press") and speaks_or_pays(target) and not local_page():
-            return Decision("external", ask=f"In the browser, click \"{a.get('target', '')[:80]}\"? It may "
-                                            f"send, buy or submit something.")
+        # clicks and Enter: the tool itself looks at what is really there just before (tools/browser.py `_hold`) and asks then
         if act in ("upload",) and not local_page():
             return Decision("external", ask=f"Upload {a.get('path') or a.get('files')} to this website?")
         return Decision("read" if act in ("read", "look", "snapshot", "tabs", "downloads", "wait", "watch")

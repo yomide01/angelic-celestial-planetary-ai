@@ -18,7 +18,7 @@ DANGER = re.compile(
     r"[;&`>\r\n]|\$\(|\.\w+\(|::|"
     r"\b(remove|set|stop|start|new|invoke|restart|clear|rename|move|copy|add|disable|enable|uninstall|install|"
     r"register|unregister|update|export|import|suspend|resume|reset|out)-(?!string)\w+|"
-    r"\b(iex|del|rm|ri|rmdir|erase|shutdown|reg|takeown|icacls|bcdedit|diskpart|cipher|foreach|kill|spps)\b", re.I)
+    r"\b(iex|del|rm|ri|rmdir|erase|shutdown|reg|takeown|icacls|bcdedit|diskpart|cipher|foreach|kill|spps)\b|\bwmic\b.*\b(call|create)\b|\s--(output|ext-diff)\b", re.I)
 
 
 # Junior runs as pythonw and draws its orb, panel and browser with Edge WebView2: killing those kills Junior.
@@ -36,9 +36,20 @@ def kills_junior(command: str) -> bool:
     return re.search(rf"\b{os.getpid()}\b", command) is not None
 
 
+def _runs_inside(cmd: str) -> bool:
+    """Does a { block } or ( bracket ) run a program of its own? "where { curl.exe ... }" is not only looking."""
+    bare = re.sub(r"'[^']*'|\"[^\"]*\"", "''", cmd)
+    if re.search(r"\(\s*(?!(?:get|test|resolve)-)[a-z][\w.-]*(?=[\s)])", bare, re.I):
+        return True
+    inside = " ".join(re.findall(r"\{([^{}]*)", bare))
+    return any(w.lower() not in ("n", "e", "l", "name", "expression", "label") and not w.lower().startswith(("get-", "test-"))
+               for w in re.findall(r"(?<![\w$.:@\\\[-])[a-z][\w.-]*", inside, re.I))
+
+
 def is_read_only(command: str) -> bool:
     cmd = command.strip()
-    return bool(cmd) and not DANGER.search(cmd) and all(READ_ONLY_PART.match(part) for part in cmd.split("|"))
+    return (bool(cmd) and not DANGER.search(cmd) and not _runs_inside(cmd)
+            and all(READ_ONLY_PART.match(part) for part in cmd.split("|")))
 
 
 def _confirm(a, ctx):
@@ -56,5 +67,8 @@ def run_powershell_tool(ctx, command: str, timeout_seconds: int = 60):
     if kills_junior(command):
         return ("Not run: that command would also stop me (I run as Python and draw myself with Edge WebView2). "
                 "To close an app use close_app; to close your own browser use browser action hide.")
+    from ..core.redact import mask
+    from .coding import _middle
     code, out = run_powershell(command, timeout=min(int(timeout_seconds or 60), 600))
-    return f"(exit code {code})\n{out}" if out else f"(exit code {code}, no output)"
+    room = max(2000, int(ctx.cfg.get("assistant", {}).get("tool_output_chars", 12000)) - 300)     # the errors come last: keep the end
+    return (f"Error: exit code {code}" if code else "(exit code 0)") + f"\n{_middle(mask(out), room) or '(no output)'}"

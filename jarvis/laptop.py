@@ -60,7 +60,7 @@ def get_profile(refresh: bool = False) -> dict:
         start = out.index("{")
         data = json.loads(out[start:out.rindex("}") + 1])
     except Exception:
-        data = {"error": out[:500]}
+        return {"error": out[:500]}         # not kept: try again next time instead of having no profile for a day
     data["collected_at"] = time.time()
     PROFILE_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
     return data

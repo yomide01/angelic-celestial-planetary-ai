@@ -6,6 +6,7 @@ interface, so Outlook's calendar isn't wired up.
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 from datetime import datetime
@@ -13,7 +14,7 @@ from datetime import datetime
 from ..core import when as when_
 from ..core.scheduler import Scheduler
 from ..util import truncate
-from . import tool
+from . import GROUPS, request_of, tool
 
 _SCHED: Scheduler | None = None
 
@@ -59,6 +60,16 @@ def _fmt(item: dict, now: datetime | None = None) -> str:
     return f"#{item['id']} {item['kind']} {when_.say_time(due, now)}: {item['text']}{rep}"
 
 
+def _job_question(a, ctx):
+    """A scheduled job runs later as if the user had asked for it: one that their own words didn't ask for (a page or a mail
+    may have) needs a yes."""
+    said = request_of(ctx)
+    if a.get("action") != "add" or a.get("kind") != "task" or not said or re.search(GROUPS["productivity"][1], said, re.I):
+        return None
+    rep = f", {a['repeat']}" if a.get("repeat") not in (None, "", "none") else ""
+    return f"Do this by myself at {a.get('when')}{rep}?\n\"{str(a.get('text') or '')[:300]}\""
+
+
 @tool("reminder",
       "Reminders, alarms and timers (they survive restarts; when one is due I show a Windows notification and say "
       "it; an alarm keeps ringing until the user says stop). action add: text (what to remind about), when ('in 20 "
@@ -71,7 +82,7 @@ def _fmt(item: dict, now: datetime | None = None) -> str:
        "text": {"type": "string"}, "when": {"type": "string"},
        "kind": {"type": "string", "enum": ["reminder", "alarm", "timer", "task"]},
        "repeat": {"type": "string"}, "id": {"type": "integer"}, "minutes": {"type": "number"}},
-      ["action"], group="productivity")
+      ["action"], group="productivity", confirm=_job_question)
 def reminder(ctx, action: str, text: str = "", when: str = "", kind: str = "reminder", repeat: str = "none",
              id: int = 0, minutes: float = 10):
     s = scheduler(ctx)

@@ -9,9 +9,9 @@ from __future__ import annotations
 import base64
 import html
 import json
-import os
 import re
 
+from ..core.redact import without_keys
 from . import tool
 from .windows_more import MORE, NEEDS_NEW, SLOW, WINRT
 
@@ -297,7 +297,7 @@ def windows_skills(ctx, skill: str, options: dict | None = None):
     # stops with everything it started when the user says stop or the time is up
     code, out, err = run_process(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
                                   base64.b64encode(full.encode("utf-16-le")).decode()], timeout=600 if name == "virus_scan" else SLOW.get(name, 100),
-                                 env={**os.environ, "JUNIOR_OPTIONS": json.dumps(options)})
+                                 env={**without_keys(), "JUNIOR_OPTIONS": json.dumps(options)})
     if code in (124, 130):
         return f"Error: {name} " + ("took too long." if code == 124 else "was stopped.")
     if "#< CLIXML" in err:       # only real errors: Windows also writes its progress bars there
