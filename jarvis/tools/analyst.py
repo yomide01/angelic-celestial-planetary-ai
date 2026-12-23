@@ -237,7 +237,7 @@ def think(router, f: dict, charts: bytes | None = None, question: str = "", canc
         log.info("analysis by %s: %s, %d thing(s) to correct %s", brain.name, view["decision"], len(wrong), wrong)
         if best is None or len(wrong) < len(best_wrong):
             best, best_wrong, name = view, wrong, brain.model
-        if not wrong or len(history) >= 4:
+        if not wrong or len(history) >= 4 or wrong == ["soft: against and invalid_if are missing"]:       # (not worth another round)
             break
         history += [{"role": "assistant", "content": json.dumps(view)},
                     {"role": "user", "content": "I compared that with the real prices. Fix these, rethinking the idea if it "

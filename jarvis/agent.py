@@ -487,7 +487,9 @@ class Agent:
             for h in hist:
                 if h["role"] == "assistant" and OLD_VIEW in h["content"]:
                     h["content"] = "(I looked at the market with my market tool then and drew it. Those prices are old.)"
-            user_text = ("[This needs a fresh look at the market: call the `market` tool now. Anything about prices from earlier in "
+            there = " with platform=tradingview (it opens its own chart there: no browser needed first)" if \
+                "tradingview" in user_text.lower().replace(" ", "") else ""
+            user_text = (f"[This needs a fresh look at the market: call `market` setup now{there}. Anything about prices from earlier in "
                          f"this chat is old.]\n\n{user_text}")
         if was_offline:
             user_text = f"[The internet is back: you're online with all your tools. Do the request now.]\n\n{user_text}"

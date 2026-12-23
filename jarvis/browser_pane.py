@@ -26,6 +26,9 @@ PROFILE = DATA / "junior_browser"
 PORT_FILE = PROFILE / "EBWebView" / "DevToolsActivePort"
 DOWNLOADS = Path(os.path.expanduser("~")) / "Downloads" / "Junior"
 HOME = "https://www.google.com/"
+# a page behind another window normally stops painting; Junior must be able to work there while you use something else
+AWAKE = ("--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows "
+         "--disable-renderer-backgrounding --disable-background-timer-throttling")
 SLEEP_AFTER = 180                    # seconds hidden and unused before the browser's page sleeps
 
 
@@ -431,7 +434,7 @@ class JuniorBrowser:
                 # Playwright attaches through this (jarvis/env/web.py). Port 0 = a free port chosen by the
                 # browser, listening on this laptop only; the number is written to DevToolsActivePort.
                 PORT_FILE.unlink(missing_ok=True)
-                props.AdditionalBrowserArguments = "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1"
+                props.AdditionalBrowserArguments = "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1 " + AWAKE
             view.CreationProperties = props
             view.DefaultBackgroundColor = Color.FromArgb(10, 14, 28)
 

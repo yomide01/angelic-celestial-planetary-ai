@@ -108,8 +108,15 @@ class Chart:
         if not got:
             raise TVError(f"TradingView shows no prices for {self.symbol}")
         self.digits = max(len(x.partition(".")[2]) for x in got)
-        self._wait(1.2)
+        end = time.time() + 15
+        while time.time() < end:                                 # until the candles have stopped arriving
+            self._wait(0.8)
+            was, got = got, self.b.js(LEGEND)
+            if got and got[0] == was[0]:
+                break
         self.area = self.b.js(PANE)
+        if not self.area:
+            raise TVError("the chart didn't appear")
         self.b.js(PAINTED)
         self.bars = np.zeros(0, BAR)
 
@@ -160,8 +167,12 @@ class Chart:
         """Turn the wheel until about this many candles fit."""
         left, top, width, height = self.area
         for _ in range(9):
-            self._measure()
-            fit = (self.last_x - left) / self.step
+            try:
+                self._measure()
+            except TVError:                                      # still loading: look again
+                self._wait(1.5)
+                self._measure()
+            fit = max(8.0, (self.last_x - left) / self.step)
             if 0.85 * bars <= fit <= 1.3 * bars:
                 return
             turns = int(np.clip(round(np.log(fit / bars) / np.log(1.1)), -6, 6)) or (1 if fit > bars else -1)
