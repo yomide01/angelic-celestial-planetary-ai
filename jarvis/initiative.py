@@ -283,9 +283,12 @@ class Initiative:
              (f"\nThings you said on your own today (don't repeat yourself): {earlier}" if earlier else "") +
              f"\n\nWhat happened: {situation}"}]
         from .core.orchestrator import _json_from
-        brain, resp = h.ctx.extra["helpers"].complete(lambda b: messages, max_tokens=room, role="fast")
-        got = _json_from(resp.choices[0].message.content or "")
-        return got if isinstance(got, dict) else {}
+        for more in (0, 700):              # a model that thinks first can run out of room before its answer
+            _, resp = h.ctx.extra["helpers"].complete(lambda b: messages, max_tokens=room + more, role="fast")
+            got = _json_from(resp.choices[0].message.content or "")
+            if isinstance(got, dict) and "say" in got:
+                return got
+        return {}
 
     def _think(self):
         self.last_try = time.time()
