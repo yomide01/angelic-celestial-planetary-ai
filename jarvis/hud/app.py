@@ -86,6 +86,24 @@ EARS_ON = re.compile(r"^\W*(?:(?:please|junior|ok(?:ay)?|now)\W+)*(?:start|resum
 # Secrets are never passed on: not to the AI services, not to memory, not to the log.
 SECRET = re.compile(r"\b(?:pass ?word|passcode|pass code|pin code|pin number|my pin|pwd|cvv|cvc|otp|one[- ]time (?:code|password)|"
                     r"card number|security code|verification code)\b", re.I)
+_NOT_A_VALUE = re.compile(r"(?:not|no|wrong|right|correct|incorrect|invalid|valid|missing|empty|required|optional|too|the|an?|in|on|at|for|from|with|when|"
+                          r"what|that|this|it|saved|set|weak|strong|short|long|asked|needed|expired|gone|lost|forgotten|hidden|shown|accepted|"
+                          r"rejected|checked|done|fine|ok(?:ay)?|here|there|never|always|also|still|only|being|by|to|and|or|if)\b", re.I)
+
+
+def tells_secret(text: str) -> bool:
+    """Is a real password or code being given ("my password is ...", "the otp 482913")? Just talking about one
+    ("the checkout accepts abc as a card number") is an ordinary request."""
+    for m in SECRET.finditer(text):
+        after = text[m.end():m.end() + 80]
+        v = re.match(r"[^.?!\n]{0,25}?(?:\b(?:is|was)\b|=|:)\s*[\"'`]?(\S{3,})", after, re.I)
+        if v and not _NOT_A_VALUE.match(v.group(1)):
+            return True
+        if re.match(r"\W{0,3}(?:\w+\W+){0,2}?(?:\d[ -]?){4,19}\b", after):
+            return True
+    return False
+
+
 CLOSE_MY_BROWSER = re.compile(  # Junior's OWN browser ("your browser" from where you stand)
     r"^\W*(?:(?:please|junior|ok(?:ay)?|now|can you|could you|go ahead and)\W+)*"
     r"(?:close|hide|shut(?: down)?|put away|exit|dismiss|minimi[sz]e)\s+"
@@ -787,7 +805,7 @@ class Hud:
 
     # ── doing the work ──
     def submit(self, text: str, voice: bool = False):
-        if SECRET.search(text) and re.search(r"\b(?:is|was|=|:)\s*\S|\bmy\b", text, re.I):
+        if tells_secret(text):
             # A password / code was said or typed: it goes no further than this line.
             if self.busy:
                 self.agent.cancel.set()
