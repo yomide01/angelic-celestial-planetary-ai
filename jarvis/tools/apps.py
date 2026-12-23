@@ -49,36 +49,53 @@ def match(name: str) -> tuple[dict | None, list[str]]:
 def _is_window_of(w, label: str) -> bool:
     n = label.casefold()
     exe = w.process.casefold().removesuffix(".exe")
+    if n == "file explorer":
+        return exe == "explorer"
     return (exe == ALIASES.get(n, n.replace(" ", "")) or w.title.casefold() == n
             or w.title.casefold().endswith((f"- {n}", f"\u2014 {n}")))
 
 
+_mine: dict[str, set] = {}        # app name -> windows (and programs) that appeared when Junior opened it
+WRITING = r"notepad|wordpad|word|excel|powerpoint|paint"
+
+
 @tool("open_app", "Open an application by name (anything in the Start menu: e.g. Chrome, Word, Spotify, Settings, "
-      "Calculator, File Explorer).", {"name": {"type": "string"}}, ["name"])
-def open_app(ctx, name: str):
+      "Calculator, File Explorer). If it's already open, that window comes to the front instead: don't open it again. "
+      "new_window=true only when a second, fresh window is really wanted.",
+      {"name": {"type": "string"}, "new_window": {"type": "boolean"}}, ["name"])
+def open_app(ctx, name: str, new_window: bool | None = None):
     app, close = match(name)
     if app:
         from ..env import desktop
         label = app["Name"]
         before = desktop.windows()
-        there = [w for w in before if _is_window_of(w, label)]
-        if there and not re.search(r"notepad|wordpad|word|excel|powerpoint|explorer|chrome|edge|firefox|paint|terminal|"
-                                   r"powershell|command prompt", label, re.I):
-            desktop.focus(there[0])            # one window is all it has: bring that one forward
-            return f"{label} was already open; it's in front now."
+        mine = _mine.setdefault(label, set())
+        there = [w for w in before if _is_window_of(w, label) or w.hwnd in mine or w.process in mine]
+        if there and not new_window:
+            # a page of YOUR writing is never handed to Junior to type in by accident: it gets a fresh one of its own
+            usable = [w for w in there if w.hwnd in mine] if new_window is None and re.search(WRITING, label, re.I) else there
+            if usable:
+                w = usable[0]
+                desktop.focus(w)
+                note = " It may still hold earlier work: new_window=true opens a fresh one." if re.search(WRITING, label, re.I) else ""
+                return f"{label} was already open; it's in front now ({w.title!r}).{note}"
         subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app['AppID']}"])
-        old = {w.hwnd for w in before}
+        old, programs = {w.hwnd for w in before}, {w.process for w in before}
         end = time.time() + 12
         while time.time() < end:              # "opened" means its window is really there
             runtime.sleep(0.25)
             new = next((w for w in desktop.windows() if w.hwnd not in old), None)
             if new is not None:
+                if _is_window_of(new, label) or new.process not in programs:
+                    mine.add(new.hwnd)
+                    if new.process.lower() not in ("applicationframehost.exe", "explorer.exe") and not re.search(WRITING, label, re.I):
+                        mine.add(new.process)
                 also = f" ({len(there)} other {label} window{'s were' if len(there) > 1 else ' was'} open already.)" if there else ""
                 return f"Opened {label}." + also
             front = desktop.find_window("") if desktop.windows() else None
             if front is not None and _is_window_of(front, label):
                 return f"{label} is open and in front."
-        return f"Started {label}, but its window hasn't appeared yet (it may still be loading)."
+        return f"Started {label}, but its window hasn't appeared yet (it may still be loading): wait for it, don't open it again."
     if re.fullmatch(r"[\w .+&-]+", name) and os.path.splitext(name)[1].lower() not in RISKY_EXT - {".exe"}:
         try:
             os.startfile(name)  # e.g. "notepad", "calc", "msedge" (a path or script goes through open_target)
@@ -96,6 +113,30 @@ def _confirm_target(a, ctx):
     return None
 
 
+def _already_showing(p) -> str:
+    """The title of the window that already shows this folder or file (brought to the front), or ""."""
+    from ..env import desktop
+    try:
+        hwnds = set()
+        if p.is_dir():
+            import pythoncom
+            import win32com.client
+            from urllib.parse import unquote, urlparse
+            pythoncom.CoInitialize()
+            for w in win32com.client.Dispatch("Shell.Application").Windows():
+                at = unquote(urlparse(str(w.LocationURL or "")).path).lstrip("/").replace("/", "\\")
+                if at and os.path.normcase(at) == os.path.normcase(str(p)):
+                    hwnds.add(int(w.HWND))
+        for w in desktop.windows():
+            same = w.hwnd in hwnds if p.is_dir() else p.name.casefold() in w.title.casefold()
+            # a file changed since that program started may be shown out of date there: open it afresh
+            if same and (p.is_dir() or psutil.Process(w.pid).create_time() > p.stat().st_mtime) and desktop.focus(w):
+                return w.title
+    except Exception:
+        pass
+    return ""
+
+
 @tool("open_target", "Open a file, folder or web address with its default program (e.g. a PDF, a folder in "
       "File Explorer, or a URL in the user's normal browser).", {"target": {"type": "string"}}, ["target"],
       confirm=_confirm_target)
@@ -108,6 +149,9 @@ def open_target(ctx, target: str):
     p = resolve(t)
     if not p.exists():
         return f"Not found: {p}"
+    shown = _already_showing(p)
+    if shown:
+        return f"{p} was already open; it's in front now ({shown!r})."
     os.startfile(str(p))
     return f"Opened {p}."
 

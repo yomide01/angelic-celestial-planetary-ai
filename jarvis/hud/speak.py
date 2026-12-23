@@ -77,7 +77,11 @@ from ..net import net  # noqa: E402
 class Speaker:
     def __init__(self, cfg: dict, on_level: Callable[[float], None]):
         h = cfg.get("hud", {})
-        self.voice = h.get("voice", "en-GB-RyanNeural")
+        self.voice = h.get("voice", "en-US-BrianMultilingualNeural")
+        # the same man in Microsoft's other set of voices: when one set has a bad moment, the voice stays the same
+        self.twin = self.voice.replace("Multilingual", "") or self.voice
+        self._voices, self._windows_only = set(), False
+        self.sing_studio = bool(h.get("sing_studio", True))
         self.rate = str(h.get("voice_rate", "+4%"))
         self.offline_voice = str(h.get("offline_voice", "David"))
         self.offline_rate = int(cfg.get("voice", {}).get("tts_rate", 185))
@@ -124,14 +128,14 @@ class Speaker:
 
             def make():
                 for i, c in enumerate(chunks):
-                    for attempt in (1, 2):          # one hiccup shouldn't change the voice
+                    for attempt, (v, patience) in enumerate(((self.voice, 6), (self.twin, 7), (self.voice, 9)), 1):   # a hiccup shouldn't change the voice
                         if self._stop.is_set() or net.offline():
                             break
                         try:
-                            ready[i] = self._neural(c, timeout=10)
+                            ready[i] = self._neural(c, timeout=patience, voice=v)
                             break
                         except Exception as e:
-                            log.info("neural voice failed, try %d (%s)", attempt, e)
+                            log.info("neural voice failed, try %d (%s: %s)", attempt, type(e).__name__, str(e)[:100])
                     if ready[i] is None:
                         break                       # the rest of this reply stays in the offline voice: no switching back
                     events[i].set()
@@ -152,38 +156,46 @@ class Speaker:
             self.now_saying = ""
             self.on_level(0.0)
 
+    @staticmethod
+    def _timed(text: str, voice: str, patience: float) -> tuple[np.ndarray, list]:
+        """Spoken by Microsoft's voice: (audio at 24 kHz, [(start, end, word)])."""
+        import edge_tts
+        import miniaudio
+
+        async def fetch():
+            buf, words = bytearray(), []
+            async for c in edge_tts.Communicate(text, voice, rate="-14%", boundary="WordBoundary").stream():
+                if c["type"] == "audio":
+                    buf += c["data"]
+                elif c["type"] == "WordBoundary":
+                    a = c["offset"] / 1e7
+                    words.append((a, a + c["duration"] / 1e7, c["text"]))
+            return bytes(buf), words
+        mp3, words = asyncio.run(asyncio.wait_for(fetch(), timeout=patience))
+        if not mp3 or not words:
+            raise RuntimeError("no audio returned")
+        dec = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=24000)
+        return np.frombuffer(dec.samples.tobytes(), np.int16).astype(np.float64) / 32768, words
+
     def _words(self, text: str) -> tuple[np.ndarray, list]:
         """One line spoken, with when each word starts and ends: (audio at 24 kHz, [(start, end, word)]). For singing."""
         import miniaudio
-        if not net.offline():
-            import edge_tts
-
-            async def fetch():
-                buf, words = bytearray(), []
-                async for c in edge_tts.Communicate(text, self.voice, rate="-8%", boundary="WordBoundary").stream():
-                    if c["type"] == "audio":
-                        buf += c["data"]
-                    elif c["type"] == "WordBoundary":
-                        a = c["offset"] / 1e7
-                        words.append((a, a + c["duration"] / 1e7, c["text"]))
-                return bytes(buf), words
-            for attempt in (1, 2):
+        if not net.offline() and not self._windows_only:
+            for attempt, (v, patience) in enumerate(((self.voice, 6), (self.twin, 7), (self.voice, 12)), 1):
                 try:
-                    mp3, words = asyncio.run(asyncio.wait_for(fetch(), timeout=15))
-                    if mp3 and words:
-                        dec = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=24000)
-                        return np.frombuffer(dec.samples.tobytes(), np.int16).astype(np.float64) / 32768, words
+                    out = self._timed(text, v, patience)
+                    self._voices.add("internet")
+                    return out
                 except Exception as e:
-                    log.info("singing voice failed, try %d (%s)", attempt, e)
+                    log.info("singing voice failed, try %d (%s: %s)", attempt, type(e).__name__, str(e)[:100])
         # no internet: the Windows voice, with the words' places estimated from their length
+        self._voices.add("windows")
         import os
         import tempfile
-        with self._sing_lock:
-            eng = self._offline_engine()
-            path = os.path.join(tempfile.mkdtemp(), "line.wav")
-            eng.save_to_file(text, path)
-            eng.runAndWait()
-        dec = miniaudio.decode_file(path, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=24000)
+        with self._sing_lock, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+            path = os.path.join(folder, "line.wav")
+            self._windows_voice_to_file(text, path)
+            dec = miniaudio.decode_file(path, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=24000)
         x = np.frombuffer(dec.samples.tobytes(), np.int16).astype(np.float64) / 32768
         loud = np.flatnonzero(np.abs(x) > 0.02)
         a, b = (loud[0] / 24000, loud[-1] / 24000) if len(loud) else (0.0, len(x) / 24000)
@@ -191,22 +203,114 @@ class Speaker:
         edges = a + (b - a) * np.cumsum([0] + [len(w) + 1.5 for w in ws]) / sum(len(w) + 1.5 for w in ws)
         return x, [(edges[k], edges[k + 1], w) for k, w in enumerate(ws)]
 
-    def sing(self, lyrics: str, style: str = "pop", delivery: str = "auto", beatbox: bool = False) -> str:
-        """Really sing (or rap, or beatbox): see hud/singer.py. Says what was performed."""
-        from . import singer
+    def _all_lines(self, lines: list[str]) -> dict:
+        """A song's lines a few at a time (quicker, and the voice service refuses many small requests), cut apart by their words."""
+        if net.offline() or self._windows_only or not lines:
+            return {}
+        from concurrent.futures import ThreadPoolExecutor
+
+        def plain(s):
+            return re.sub(r"[\W_]+", "", s.lower())
+
+        def block(some: list[str]) -> dict:
+            text = "\n".join(ln if ln[-1] in ".!?" else ln.rstrip(",;:") + "." for ln in some)
+            for attempt, v in enumerate((self.voice, self.twin), 1):
+                try:
+                    x, words = self._timed(text, v, 8 + 1.5 * len(some))
+                    break
+                except Exception as e:
+                    log.info("singing voice failed, lines together, try %d (%s: %s)", attempt, type(e).__name__, str(e)[:100])
+            else:
+                return {}
+            out, k = {}, 0
+            for ln in some:
+                first, got, want = k, "", plain(ln)
+                while k < len(words) and len(got) < len(want):
+                    got += plain(words[k][2])
+                    k += 1
+                if got != want or not want:
+                    break                              # words were written differently: the rest is spoken line by line
+                a, b = max(0.0, words[first][0] - 0.05), min(len(x) / 24000, words[k - 1][1] + 0.25)
+                out[ln] = (x[int(a * 24000):int(b * 24000)], [(s - a, e - a, w) for s, e, w in words[first:k]])
+                self._voices.add("internet")
+            return out
+        found: dict = {}
+        size = max(3, -(-len(lines) // 3))
+        with ThreadPoolExecutor(3) as pool:
+            for part in pool.map(block, [lines[i:i + size] for i in range(0, len(lines), size)]):
+                found.update(part)
+        return found
+
+    def _windows_voice_to_file(self, text: str, path: str):
+        """Straight through Windows' speech engine (pyttsx3 freezes when used from more than one thread)."""
+        import comtypes
+        import comtypes.client
+        comtypes.CoInitialize()
+        voice, out = comtypes.client.CreateObject("SAPI.SpVoice"), comtypes.client.CreateObject("SAPI.SpFileStream")
+        found = list(voice.GetVoices())
+        pick = next((v for v in found if self.offline_voice.lower() in v.GetDescription().lower()), None) or next(
+            (v for v in found if (v.GetAttribute("Gender") or "").lower() == "male"), None)
+        if pick is not None:
+            voice.Voice = pick
+        voice.Rate = -1
+        out.Format.Type = 26                  # 24 kHz, 16 bit, mono
+        out.Open(path, 3)
+        voice.AudioOutputStream = out
+        voice.Speak(text)
+        out.Close()
+
+    def _keep_song(self, pcm: np.ndarray, sr: int, style: str) -> str:
+        """Save the song (the last 20 are kept), so it can be played again."""
+        import wave
+        from ..config import DATA
+        folder = DATA / "songs"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / f"{time.strftime('%Y-%m-%d %H-%M-%S')} {style}.wav"
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(pcm.shape[1] if pcm.ndim > 1 else 1)
+            w.setsampwidth(2)
+            w.setframerate(sr)
+            w.writeframes(pcm.tobytes())
+        for old in sorted(folder.glob("*.wav"))[:-20]:
+            old.unlink(missing_ok=True)
+        return str(path)
+
+    def sing(self, lyrics: str, style: str = "pop", delivery: str = "auto", beatbox: bool = False, own_voice: bool = False,
+             on_start=lambda: None) -> str:
+        """Really sing (or rap, or beatbox): a studio song when the free one is available (hud/studio.py), else Junior's own
+        singing (hud/singer.py). Says what was performed."""
+        from . import singer, studio
         self._stop.clear()
         self.speaking, self.now_saying = True, lyrics
         try:
             t0 = time.time()
-            song, about = singer.render(lyrics, style, self._words, delivery, beatbox)
-            log.info("song ready in %.1fs: %s, %d bpm, %d lines, %.0fs long", time.time() - t0, about["style"], about["bpm"],
+            if not (beatbox or own_voice) and self.sing_studio:
+                kind = singer.style_name(style)
+                full = studio.make(singer._sections(lyrics), kind, delivery, self._stop.is_set)
+                if full is not None and not self._stop.is_set():
+                    saved = self._keep_song(full, studio.SR, kind)
+                    on_start()
+                    self._play(full, studio.SR)
+                    return (f"performed a full {kind} studio song ({len(full) / studio.SR:.0f}s)" + (" (stopped before the end)" if self._stop.is_set() else "")
+                            + f"; saved as {saved}")
+            self._voices, self._windows_only = set(), False
+            song, about = singer.render(lyrics, style, self._words, delivery, beatbox, self._all_lines)
+            if len(self._voices) > 1:                 # the internet gave up halfway: one voice for the whole song
+                self._windows_only = True
+                song, about = singer.render(lyrics, style, self._words, delivery, beatbox, self._all_lines)
+                self._windows_only = False
+            log.info("song ready in %.1fs (%s voice): %s, %d bpm, %d lines, %.0fs long", time.time() - t0, "/".join(self._voices), about["style"], about["bpm"],
                      about["lines"], len(song) / singer.SR)
+            saved = ""
             if not self._stop.is_set():
-                self._play((song * 32767).astype(np.int16), singer.SR)
+                pcm = (song * 32767).astype(np.int16)
+                saved = "; saved as " + self._keep_song(pcm, singer.SR, about["style"])
+                on_start()
+                self._play(pcm, singer.SR)
             sung = sum(1 for n in about["notes"] if n[2] is not None)
             what = "made a beat" if not about["lines"] else "sang" if sung == len(about["notes"]) else "rapped" if not sung else "rapped and sang"
             return (f"{what} in {about['style']} style at {about['bpm']} beats a minute" + (", with a beatbox beat" if beatbox else "")
-                    + (" (stopped before the end)" if self._stop.is_set() else ""))
+                    + (" (stopped before the end)" if self._stop.is_set() else "") + saved)
         finally:
             self.speaking, self.now_saying = False, ""
             self.on_level(0.0)
@@ -245,13 +349,13 @@ class Speaker:
             log.info("Fish voice failed (%s); using the usual voice", e)
             return None
 
-    def _neural(self, text: str, rate: str | None = None, pitch: str = "+0Hz", timeout: float = 20):
+    def _neural(self, text: str, rate: str | None = None, pitch: str = "+0Hz", timeout: float = 20, voice: str = ""):
         import edge_tts
         import miniaudio
 
         async def fetch() -> bytes:
             buf = bytearray()
-            comm = edge_tts.Communicate(text, self.voice, rate=rate or self.rate, pitch=pitch)
+            comm = edge_tts.Communicate(text, voice or self.voice, rate=rate or self.rate, pitch=pitch)
             async for chunk in comm.stream():
                 if chunk.get("type") == "audio":
                     buf += chunk["data"]

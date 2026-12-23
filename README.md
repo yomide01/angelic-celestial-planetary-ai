@@ -93,8 +93,12 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   video). "Junior, open your eyes" keeps it on, so Junior knows who's at the laptop (offline face recognition,
   frames are never saved) and says "welcome back" when you return; "close your eyes" turns it off again.
   `eyes_live: true` in `config.yaml` makes always-on the default.
-- **Singing and music:** "Junior, sing me a song" (its own lyrics, a sing-song synthetic voice over a little
-  backing track) or "play Burna Boy" (finds it on YouTube in its browser and plays it).
+- **Singing and music:** "Junior, sing me an amapiano song" (its own lyrics; sung or rapped over a beat made for that
+  song) or "play Burna Boy" (finds it on YouTube in its browser and plays it). Songs come from a free open music model on
+  Hugging Face first: about one a day without an account, more with a free token as `HF_TOKEN=` in `.env`; only the
+  lyrics and the style are sent (`sing_studio: false` turns that off). Otherwise Junior sings with its own voice. The
+  last 20 songs are kept in `data/songs`.
+- **Taskbar:** one AAT Junior button: tap it to open or close the panel; orange means Junior has a question for you.
 - **Long jobs:** every task, its plan and each finished step are saved (`data/tasks.db`), so after a stop or a
   restart Junior offers to pick the job up where it was ("say continue"). The real limit is the free AI quota:
   roughly a few hundred steps a day.

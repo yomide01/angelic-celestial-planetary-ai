@@ -34,8 +34,11 @@ pyttsx3               # offline text-to-speech (Windows voices)
 # On-screen Jarvis (glowing face, voice, tray)
 pywebview>=6.2        # the see-through face window (uses Edge WebView2, built into Windows)
 pystray               # tray icon
+pywin32               # the taskbar button
 edge-tts              # natural neural voice
-pyworld               # Junior's singing: puts its voice on real notes (offline)
+praat-parselmouth     # Junior's singing: moves its recorded voice onto notes (offline)
+pyworld               # its beatbox sounds (offline)
+gradio_client         # whole songs from a free open music model (Hugging Face)
 scipy
 miniaudio             # decodes that voice for playback
 faster-whisper        # offline speech-to-text fallback

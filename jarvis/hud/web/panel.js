@@ -72,9 +72,11 @@ function showPermission(id, question) {
   if (parts[1]) card.append(el('pre', {}, parts[1].replace('--- end ---', '').trim()));
   const actions = el('div', { class: 'actions' });
   const no = el('button', { class: 'btn', type: 'button' }, 'Deny (N)');
-  const yes = el('button', { class: 'btn primary', type: 'button' }, 'Allow (Y)');
+  const yes = el('button', { class: 'btn primary', type: 'button' }, 'Allow');
   no.onclick = () => answer(id, false);
-  yes.onclick = () => answer(id, true);
+  // a click already on its way when the card popped up under the mouse is not a yes
+  const since = Date.now();
+  yes.onclick = (ev) => { if (ev.isTrusted && Date.now() - since > 800) answer(id, true); };
   actions.append(no, yes); card.append(actions);
   card.dataset.id = id;
   card.classList.remove('hidden');
@@ -317,7 +319,7 @@ $('close').onclick = () => api() && api().hide_panel();
 document.addEventListener('keydown', (ev) => {
   if (cardKind === 'permission' && document.activeElement !== $('input')) {
     const id = $('card').dataset.id;
-    if (ev.key === 'y' || ev.key === 'Y') { ev.preventDefault(); answer(id, true); return; }
+    // (no key for Allow: a letter typed for another window must never approve anything)
     if (ev.key === 'n' || ev.key === 'N') { ev.preventDefault(); answer(id, false); return; }
   }
   if (ev.key === 'Escape') {

@@ -218,9 +218,12 @@ hud:
   you_idle_seconds: 10          # ...and comes back after this many seconds without input
   hide_while_working: true      # hide the dot/panel while Junior uses the screen, apps or browser
   hide_in_fullscreen: true      # hide the dot during full-screen videos, games and slideshows
-  voice: en-GB-RyanNeural       # Junior's one voice (a man's, needs internet); without internet: offline_voice
+  voice: en-US-BrianMultilingualNeural   # warm and natural; Junior's one voice (a man's, needs internet); without internet: offline_voice
   offline_voice: David          # the Windows voice used only when there's no internet (a man's too)
-  voice_rate: "+4%"
+  voice_rate: "+0%"
+  # Songs: first a free open music model on Hugging Face (only the lyrics and the style are sent; about one song a day, more with
+  # a free HF_TOKEN in .env), then Junior's own singing. false = always its own singing, nothing sent.
+  sing_studio: true
   # Fish Audio S3 Pro (free, through OpenRouter): a more expressive voice. It shares OpenRouter's 50 free requests
   # a day with the OpenRouter brains, so Junior uses it for at most `fish_daily` replies a day and only while
   # OpenRouter has requests left; otherwise (or if it fails) the Microsoft voice above speaks. 0 = off.

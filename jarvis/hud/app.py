@@ -150,7 +150,7 @@ class Bridge:
     hide = hide_panel
 
     def answer_permission(self, pid, ok):
-        self._hud.answer_permission(str(pid), bool(ok))
+        self._hud.answer_permission(str(pid), bool(ok), "the panel")
         return True
 
     def dismiss_task(self, tid):
@@ -250,6 +250,7 @@ class Hud:
         self.router.local = LocalBrain(self.cfg)          # loaded only when it's needed
         self.ctx = ToolContext(cfg=self.cfg, memory=self.memory, router=self.router, watcher=self.watcher,
                                confirm=self.request_permission, notify=self.notice, on_tool=self.on_tool)
+        self.taskbar = None
         self.speaker = Speaker(self.cfg, on_level=self.level)
         self.listener = Listener(self, self.cfg)
         if self._state_get("ears_off"):
@@ -579,6 +580,8 @@ class Hud:
             self._raw_show(self.hwnd_panel, activate=focus)
         if focus:
             winutil.bring_to_front(self.hwnd_panel)
+        if self.taskbar and (self.question or self.permissions) and winutil.foreground() != self.hwnd_panel:
+            self.taskbar.call()              # you're busy elsewhere: orange until you look
         self.emit(type="show", focus=focus)
         self.emit(type="panel", open=True)
         if self.docked:
@@ -645,6 +648,11 @@ class Hud:
             self.show_panel(focus=False)
 
     # ── summoning ──
+    def _hands_free(self) -> bool:
+        """May the panel take the keyboard? Not while you're typing: what you type would land in it."""
+        from . import winutil
+        return winutil.foreground() == self.hwnd_panel or winutil.idle_seconds() > 3
+
     def on_hotkey(self):
         self.toggle_panel()
 
@@ -682,9 +690,9 @@ class Hud:
         if self.voice_perm:
             pid = self.voice_perm
             if NO.search(text):
-                self.answer_permission(pid, False)
+                self.answer_permission(pid, False, "your voice")
             elif YES.search(text):
-                self.answer_permission(pid, True)
+                self.answer_permission(pid, True, "your voice")
             else:
                 self.set_state("asking", "Say yes or no, or use the buttons")
             return
@@ -1192,7 +1200,7 @@ class Hud:
             restealth = True
         else:
             restealth = False
-        self.show_panel(focus=True)
+        self.show_panel(focus=self._hands_free())
         self.set_state("asking")
         self.emit(type="permission", id=pid, question=question)
         by_voice = bool(self.agent and self.agent.voice)
@@ -1221,10 +1229,10 @@ class Hud:
         self.set_state("thinking")
         return answered and entry["ok"]
 
-    def answer_permission(self, pid: str, ok: bool):
+    def answer_permission(self, pid: str, ok: bool, by: str = "?"):
         entry = self.permissions.get(pid)
         if entry:
-            log.info("permission %s: %s", "ALLOWED" if ok else "denied", entry["question"][:120].replace("\n", " "))
+            log.info("permission %s in %s: %s", "ALLOWED" if ok else "denied", by, entry["question"][:120].replace("\n", " "))
             entry["ok"] = ok
             entry["ev"].set()
 
@@ -1330,6 +1338,8 @@ class Hud:
         dead, seen_alive = 0, False
         while True:
             time.sleep(1.5)
+            if self.taskbar and self.taskbar.orange and (not (self.question or self.permissions) or winutil.foreground() == self.hwnd_panel):
+                self.taskbar.calm()
             # watchdog: if the display engine died (e.g. something closed all "Edge" processes), restart
             alive = self._display_alive()
             seen_alive |= alive
@@ -1479,8 +1489,8 @@ class Hud:
         log.info("window handles: dot %s, panel %s", self.hwnd_dot, self.hwnd_panel)
         for h in (self.hwnd_dot, self.hwnd_panel):
             if h:
-                winutil.hide_window(h)  # pywebview shows transparent windows on load; we decide when
-                winutil.make_tool_window(h)
+                winutil.make_tool_window(h)  # (hides it too: pywebview shows transparent windows on load; we decide when)
+        self.taskbar = winutil.TaskbarButton(self.name, WEB / "junior.ico", self.toggle_panel)
         time.sleep(0.3)
         if self.hwnd_dot:
             x, y = self._dot_home()
@@ -1589,7 +1599,7 @@ class Hud:
         if self.stealth:
             self.stealth = False
             self.update_dot()
-        self.show_panel(focus=True)
+        self.show_panel(focus=self._hands_free())
         self.set_state("asking", "Question for you")
         self.emit(type="question", id=qid, question=question, choices=choices)
         self.memory.add_message("assistant", f"[asked] {question}")
@@ -1757,7 +1767,7 @@ def serve_instance_requests(server: socket.socket, hud: Hud):
                                              for k, v in list(hud.permissions.items())]).encode())
                 elif cmd in (b"answer yes", b"answer no"):   # same as the Allow / Deny buttons
                     for pid in list(hud.permissions):
-                        hud.answer_permission(pid, cmd.endswith(b"yes"))
+                        hud.answer_permission(pid, cmd.endswith(b"yes"), "the test socket")
                 elif cmd == b"stop":   # same as Esc / saying "stop"
                     hud.stop()
                 elif cmd.startswith(b"tasks"):   # recent tasks with their recorded actions (testing)

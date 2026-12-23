@@ -19,15 +19,17 @@ from . import tool
       {"lyrics": {"type": "string"},
        "style": {"type": "string", "enum": ["pop", "hiphop", "trap", "drill", "afrobeats", "amapiano", "afro-amapiano", "rnb", "gospel",
                                             "reggae", "ballad", "lullaby"]},
-       "delivery": {"type": "string", "enum": ["auto", "sing", "rap"]}, "beatbox": {"type": "boolean"}}, ["style"], group="media")
-def sing(ctx, style: str = "pop", lyrics: str = "", delivery: str = "auto", beatbox: bool = False, mood: str = ""):
+       "delivery": {"type": "string", "enum": ["auto", "sing", "rap"]}, "beatbox": {"type": "boolean"},
+       "own_voice": {"type": "boolean", "description": "only when they want your own voice rather than a studio singer"}}, ["style"], group="media")
+def sing(ctx, style: str = "pop", lyrics: str = "", delivery: str = "auto", beatbox: bool = False, own_voice: bool = False, mood: str = ""):
     hud = ctx.extra.get("hud")
     if hud is None:
         return "I can only sing in my on-screen mode."
     prev = hud.state
-    hud.set_state("speaking")
+    hud.set_state("thinking", "Making the song")
     try:
-        return "Done out loud: " + hud.speaker.sing(lyrics or "", style or mood or "pop", delivery, bool(beatbox)) + "."
+        return "Done out loud: " + hud.speaker.sing(lyrics or "", style or mood or "pop", delivery, bool(beatbox), bool(own_voice),
+                                                    lambda: hud.set_state("speaking")) + "."
     finally:
         hud.set_state(prev)
 

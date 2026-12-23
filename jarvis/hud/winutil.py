@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import threading
+import time
 from ctypes import wintypes
 from pathlib import Path
 
@@ -113,16 +114,114 @@ def sample_edges(hwnd: int) -> list[tuple[int, int, int]]:
 
 
 def make_tool_window(hwnd: int):
-    """Keep the HUD out of the taskbar and Alt+Tab."""
+    """Keep a HUD window out of the taskbar and Alt+Tab. Windows only updates its taskbar when a window is hidden or shown, so
+    it must be REALLY hidden before its kind changes: otherwise its button stays behind, dead, and can flash orange for ever."""
     GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW = -20, 0x80, 0x40000
-    get = user32.GetWindowLongPtrW if hasattr(user32, "GetWindowLongPtrW") else user32.GetWindowLongW
-    set_ = user32.SetWindowLongPtrW if hasattr(user32, "SetWindowLongPtrW") else user32.SetWindowLongW
-    get.restype = ctypes.c_ssize_t
-    get.argtypes = [wintypes.HWND, ctypes.c_int]
-    set_.restype = ctypes.c_ssize_t
-    set_.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
-    style = get(hwnd, GWL_EXSTYLE)
-    set_(hwnd, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW)
+    get, set_ = user32.GetWindowLongPtrW, user32.SetWindowLongPtrW
+    get.restype, get.argtypes = ctypes.c_ssize_t, [wintypes.HWND, ctypes.c_int]
+    set_.restype, set_.argtypes = ctypes.c_ssize_t, [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    hide_window(hwnd)
+    for _ in range(100):
+        if not user32.IsWindowVisible(wintypes.HWND(hwnd)):
+            break
+        time.sleep(0.02)
+    time.sleep(0.15)
+    set_(hwnd, GWL_EXSTYLE, (get(hwnd, GWL_EXSTYLE) | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW)
+    user32.SetWindowPos(wintypes.HWND(hwnd), None, 0, 0, 0, 0, 0x37)      # no move, size, order or focus; frame changed
+    _drop_button(hwnd)
+
+
+def _drop_button(hwnd: int):
+    """Tell the taskbar itself to take this window's button away (it can miss the change above)."""
+    try:
+        import pythoncom
+        from win32com.shell import shell
+        pythoncom.CoInitialize()
+        bar = pythoncom.CoCreateInstance(shell.CLSID_TaskbarList, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_ITaskbarList)
+        bar.HrInit()
+        bar.DeleteTab(hwnd)
+    except Exception as e:
+        log.info("taskbar button not removed (%s)", e)
+
+
+class TaskbarButton:
+    """Junior's one button on the taskbar. The face and panel are floating windows without buttons; this is a tiny window that
+    always stays minimised, so its button behaves like any app's: a tap opens or closes the panel, orange means "I need you"
+    and goes away as soon as you look."""
+
+    def __init__(self, title: str, icon: Path, on_tap):
+        self.title, self.icon, self.on_tap, self.hwnd, self.orange = title, str(icon), on_tap, 0, False
+        self._ready = threading.Event()
+        threading.Thread(target=self._run, name="taskbar", daemon=True).start()
+        self._ready.wait(5)
+
+    def _tap(self):
+        self.orange = True                 # (whatever turned it orange)
+        self.calm()
+        threading.Thread(target=self.on_tap, daemon=True).start()
+
+    def _run(self):
+        try:
+            import pythoncom
+            import win32con as wc
+            import win32gui as g
+
+            def proc(h, msg, wp, lp):
+                if msg == wc.WM_QUERYOPEN:             # the button was tapped: stay minimised, open the panel
+                    self._tap()
+                    return 0
+                if msg == wc.WM_CLOSE:                 # "Close window" on the button: Junior keeps running (quit is in the tray)
+                    return 0
+                return g.DefWindowProc(h, msg, wp, lp)
+            pythoncom.CoInitialize()
+            cls = g.WNDCLASS()
+            cls.lpszClassName, cls.lpfnWndProc = "JuniorTaskbar", proc
+            small, big = (g.LoadImage(0, self.icon, wc.IMAGE_ICON, n, n, wc.LR_LOADFROMFILE) for n in (16, 32))
+            cls.hIcon = big
+            g.RegisterClass(cls)
+            self.hwnd = g.CreateWindowEx(wc.WS_EX_APPWINDOW, "JuniorTaskbar", self.title, wc.WS_OVERLAPPED | wc.WS_SYSMENU | wc.WS_MINIMIZEBOX,
+                                         -32000, -32000, 200, 60, 0, 0, 0, None)
+            g.SendMessage(self.hwnd, wc.WM_SETICON, 0, small)
+            g.SendMessage(self.hwnd, wc.WM_SETICON, 1, big)
+            try:
+                self._name_it()
+            except Exception as e:
+                log.info("taskbar name not set (%s)", e)
+            g.ShowWindow(self.hwnd, wc.SW_SHOWMINNOACTIVE)
+            self._ready.set()
+            g.PumpMessages()
+        except Exception:
+            log.exception("no taskbar button")
+            self._ready.set()
+
+    def _name_it(self):
+        """Its own name and icon on the taskbar, not Python's."""
+        from win32com.propsys import propsys, pscon
+        root = Path(__file__).resolve().parents[2]
+        store = propsys.SHGetPropertyStoreForWindow(self.hwnd, propsys.IID_IPropertyStore)
+        for key, value in ((pscon.PKEY_AppUserModel_RelaunchCommand, f'"{root / "start_jarvis.bat"}"'),
+                           (pscon.PKEY_AppUserModel_RelaunchDisplayNameResource, self.title),
+                           (pscon.PKEY_AppUserModel_RelaunchIconResource, f"{self.icon},0"),
+                           (pscon.PKEY_AppUserModel_ID, "AAT.Junior")):
+            store.SetValue(key, propsys.PROPVARIANTType(value))
+        store.Commit()
+
+    def _flash(self, flags: int, count: int):
+        class INFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.UINT), ("hwnd", wintypes.HWND), ("dwFlags", wintypes.DWORD), ("uCount", wintypes.UINT),
+                        ("dwTimeout", wintypes.DWORD)]
+        user32.FlashWindowEx(ctypes.byref(INFO(ctypes.sizeof(INFO), self.hwnd, flags, count, 0)))
+
+    def call(self):
+        """Orange: something needs you."""
+        if self.hwnd:
+            self.orange = True
+            self._flash(2, 4)
+
+    def calm(self):
+        if self.hwnd and self.orange:
+            self.orange = False
+            self._flash(0, 0)
 
 
 def bring_to_front(hwnd: int):

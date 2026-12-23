@@ -169,8 +169,10 @@ def _open(run, m):
     app, _ = match(name)
     if not app or not app["Name"].casefold().startswith(name.casefold()):
         return None
-    out = run("open_app", {"name": app["Name"]})
-    return f"{app['Name']} is opening." if out.startswith("Opened") else None
+    out = run("open_app", {"name": app["Name"], "new_window": False})
+    if "already open" in out or "in front" in out:
+        return f"{app['Name']} was already open, so I brought it to the front."
+    return f"{app['Name']} is opening." if out.startswith(("Opened", "Started")) else None
 
 
 def _close(run, m):
@@ -255,7 +257,7 @@ def _has_time(m) -> bool:
 
 def _is_app(m) -> bool:
     name = m.group("app")
-    return len(name.split()) <= 4 and not _NOT_AN_APP.search(name)
+    return name.strip().lower() == "file explorer" or len(name.split()) <= 4 and not _NOT_AN_APP.search(name)
 
 
 WHOLE = {_open: _is_app, _close: _is_app, _timer: _has_time}      # what the captured words must look like
