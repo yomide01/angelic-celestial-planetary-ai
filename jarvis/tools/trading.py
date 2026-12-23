@@ -283,7 +283,7 @@ def _draw(mt5, hand, analyst, chart: int, view: dict, f: dict, tf: str) -> tuple
     hand.set_view(high, low, digits)
     frame = hand.Frame(high, low, tf, times)
     for _ in range(3):                           # a key press can get lost while the chart is still loading
-        want = max((s for s in (1, 2, 4, 8, 16) if s * n <= frame.x(times[-1]) - frame.left), default=1)
+        want = max((s for s in (1, 2, 4, 8, 16) if s * n * 0.94 <= frame.x(times[-1]) - frame.left), default=1)
         if frame.step == want:
             break
         log.info("zoom: candles are %s px apart, wanted %s", frame.step, want)

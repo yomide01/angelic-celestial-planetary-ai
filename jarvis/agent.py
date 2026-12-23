@@ -91,6 +91,15 @@ MARKETS = re.compile(r"\b(gold|xau\w*|silver|xag\w*|nasdaq\S*|us ?100|dow|dj30|u
 MORE_TO_DO = re.compile(r"\b(report|save|send|e-?mail|whatsapp|compare|then|after that|tradingview|each|markets|both|remind|word|excel)\b", re.I)
 
 
+CHART_WORK = re.compile(r"\b(analy[sz]\w*|compare|draw|chart|setup|trade|strategy|price|market)\b", re.I)
+NOT_JUST_CHARTS = re.compile(r"\b(report|save|send|e-?mail|whatsapp|tradingview|remind|word|excel|indicator|order|browser)\b", re.I)
+
+
+def charts_only(request: str) -> bool:
+    """Analysing and drawing markets: `market` does each one whole, so steps would only cut one action in pieces."""
+    return bool(MARKETS.search(request) and CHART_WORK.search(request)) and not NOT_JUST_CHARTS.search(request)
+
+
 def one_market(request: str) -> bool:
     """Is this request just the analysis of one market, with nothing else to do afterwards?"""
     return len({m.lower() for m in MARKETS.findall(request)}) <= 1 and not MORE_TO_DO.search(request)
@@ -662,7 +671,7 @@ class Agent:
         # planning needs the panel (to show the plan and ask questions); tests switch it on with plan_without_ui
         can_plan = oc.get("plan", True) and (self.ctx.extra.get("ask_user") is not None
                                              or oc.get("plan_without_ui", False))
-        if not resumed and can_plan and orch.needs_plan(user_text, self.groups):
+        if not resumed and can_plan and not charts_only(user_text) and orch.needs_plan(user_text, self.groups):
             base = self._plan(base, voice)
             if base is None:
                 return self._stopped()

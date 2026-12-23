@@ -52,6 +52,24 @@ _LOOKING = re.compile(r"\W*(confirm|check|verify|report|record|read|note|tell|ma
                       r"summari[sz]e|give|list|describe|capture)\b", re.I)    # steps that may need no action of their own
 
 
+_COMMON = frozenset("open switch look locate identify analyze analyse draw drawing check using with that this from into then "
+                    "relevant technical objects levels trends key chart charts create make find show timeframe hour".split())
+
+
+def _covered(step: str, acts: list[dict]) -> bool:
+    """Was this step already done by one successful action taken in another step (one tool call can finish several)?"""
+    words = {w.lower() for w in re.findall(r"[A-Za-z0-9][\w.\-]{2,}", step)} - _COMMON
+    names = {w.lower() for w in re.findall(r"\b(?:[A-Z]{2,}[\w.\-]*|\w+\.\w{2,4})\b", step)}      # EURUSD, MT5, index.html
+    for a in acts:
+        if a["status"] != "ok":
+            continue
+        did = f"{a.get('args') or ''} {a.get('result') or ''}".lower()
+        if (names and all(n in did for n in names)) or (not names and len(words) >= 3 and
+                                                        sum(w in did for w in words) >= 0.7 * len(words)):
+            return True
+    return False
+
+
 def _unproven(ctx, db, tid, n: int, steps_text: str = "") -> str:
     """Why step n can't be called done yet (empty = fine): nothing was done in it, or its last action failed. Asked
     twice, it is accepted but marked as unproven, and the final check looks at it."""
@@ -59,7 +77,7 @@ def _unproven(ctx, db, tid, n: int, steps_text: str = "") -> str:
     mine = [a for a in acts if int(a.get("step") or 0) == n]
     if mine and mine[-1]["status"] != "ok":
         return f"the last action in it failed ({(mine[-1].get('result') or '')[:160]})"
-    if not mine and not (_LOOKING.match(steps_text) and any(a["status"] == "ok" for a in acts)):
+    if not mine and not (_LOOKING.match(steps_text) and any(a["status"] == "ok" for a in acts)) and not _covered(steps_text, acts):
         return "no action has been taken in it"
     return ""
 
