@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 import openai
 
-from .brains import Brain, classify, is_free
+from .brains import LEDGER, Brain, classify, is_free
 
 CHECK_EVERY = 24 * 3600
 BAD_FOR = 24 * 3600
@@ -42,6 +42,7 @@ class ModelWatcher:
         self.notices: list = _load(self.notice_file, [])
         self.notify = notify
         self._redirects_seen: set[tuple[str, str]] = set()
+        self._asked_left = 0.0
 
     # ── notices (Jarvis's self-awareness log) ──
     def add_notice(self, text: str, level: str = "info"):
@@ -139,8 +140,12 @@ class ModelWatcher:
         return sorted(usable, key=score)
 
     def probe(self, brain: Brain, model_id: str) -> tuple[bool, str]:
-        """One tiny request to check the model really answers on this key."""
+        """One tiny request to check the model really answers on this key. None is spent on an allowance that is used up."""
+        pool, now = LEDGER.pool(brain), time.time()
+        if pool.zone and pool.wait(0, 0, now)[0] > 0 or brain.provider_rest(now):
+            return True, "daily_quota"
         try:
+            pool.log.append([now, 0, 0])
             brain.client.chat.completions.create(
                 model=model_id, messages=[{"role": "user", "content": "Reply with: OK"}], max_tokens=32)
             return True, "ok"
@@ -150,7 +155,23 @@ class ModelWatcher:
                 return True, kind  # it exists; it's just busy right now
             return False, kind
 
+    def openrouter_left(self, brains: list[Brain]):
+        """OpenRouter says how many of the account's free requests are used today; asking isn't a model request."""
+        b = next((b for b in brains if "openrouter.ai" in b.base_url and b.api_key), None)
+        if b is None or time.time() - self._asked_left < 1800:
+            return
+        self._asked_left = now = time.time()
+        try:
+            r = httpx.get(b.base_url + "/key", headers={"Authorization": f"Bearer {b.api_key}"}, timeout=15)
+            r.raise_for_status()
+            d = (r.json().get("data") or {}).get("free_model_daily_requests") or {}
+            if d.get("limit"):
+                LEDGER.pool(b).learn("rpd", float(d["limit"]), now, float(d.get("used") or 0))
+        except Exception:
+            pass                            # Junior's own count goes on
+
     def refresh_all(self, brains: list[Brain], force: bool = False):
+        self.openrouter_left(brains)
         for b in brains:
             if b.client is None:
                 continue
@@ -210,7 +231,7 @@ class ModelWatcher:
         ranked = [m for m in self.rank(brain, models) if m["id"] not in bad]
         if current and ranked and ranked[0]["id"] == current:
             return self._pick(brain, entry, ranked[0])
-        for m in ranked[:6]:
+        for m in ranked[:3]:
             ok, why = self.probe(brain, m["id"])
             if ok:
                 return self._pick(brain, entry, m)

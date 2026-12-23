@@ -28,6 +28,9 @@ brains:
     model: gemini-4-helium      # the smartest Gemini on the free tier: Gemini 4 family (tested 2026-12-21)
     # Free limits are per model, so each of these adds its own daily allowance. They take over (invisibly)
     # when Helium is busy or used up - best first. A model that turns out to be paid-only is switched off.
+    # Google publishes no free numbers for these models (aistudio.google.com/docs/rate-limits); its refusals name them (20
+    # requests a day for Helium, seen 2026-12-23; 3.5 Flash is counted as 3.6 Flash). Junior learns them from there and counts
+    # along; the day starts at midnight Pacific time. `limits:` here is only for numbers a provider really publishes.
     fallback_models: [gemini-4-hydrogen, gemini-3.8-flash, gemini-3.7-flash, gemini-3.6-flash, gemini-3.5-flash,
                       gemini-2.5-flash]
     # If Google retires Helium, only these free-tier families are considered as a replacement
@@ -45,13 +48,15 @@ brains:
     base_url: https://api.groq.com/openai/v1
     api_key_env: GROQ_API_KEY
     # Groq's free tier (Dec 2026) has only 3 models that can use tools, each 100 requests/day and
-    # 8,000 tokens/minute. GPT-OSS 120B is the smartest; the small GPT-OSS 20B is kept for side jobs only (helper-2).
+    # 8,000 tokens/minute, and 200,000 tokens/day (that one runs out first).
+    # GPT-OSS 120B is the smartest; the small GPT-OSS 20B is kept for side jobs only (helper-2).
     model: openai/gpt-oss-120b
     fallback_models: [{model: qwen/qwen3.8-27b, vision: true}]   # Qwen can also see (1-2 s)
     prefer: ['gpt-oss-120b', 'qwen3', 'kimi', 'deepseek', 'llama-4-maverick', 'llama-4', 'gpt-oss-20b']
     avoid: [whisper, guard, safeguard, orpheus, tts, distil, compound, saba, allam]
     vision: false
     timeout: 40
+    limits: {rpm: 10, rpd: 100, tpm: 8000, tpd: 200000}   # console.groq.com/docs/rate-limits, free plan, per model
     max_prompt_tokens: 5600     # must fit inside 8K tokens/minute together with the reply
     max_output_tokens: 1500
 
@@ -65,6 +70,7 @@ brains:
     model: nvidia/nemotron-3-ultra-550b-a55b:free
     fallback_models: [{model: 'nvidia/nemotron-3.5-super-vl:free', vision: true}]   # reads images; often busy (503)
     scarce: true                # too few requests to spend on "asking a second model as well"
+    limits: {rpm: 20, rpd: 50}  # openrouter.ai/docs/api-reference/limits, all free models together, per UTC day
     prefer: ['nemotron.*ultra', 'nemotron.*super', 'qwen3', 'deepseek', 'gpt-oss-120b', 'glm']
     avoid: []
     vision: false
@@ -99,6 +105,7 @@ brains:
     api_key_env: SAMBANOVA_API_KEY
     model: gemma-4-31B-it
     scarce: true
+    limits: {rpm: 20, rpd: 20, tpd: 200000}    # docs.sambanova.ai/docs/en/models/rate-limits, free tier
     vision: true
     timeout: 60
     max_prompt_tokens: 24000
@@ -139,6 +146,7 @@ helpers:
     model: openai/gpt-oss-20b
     vision: false
     timeout: 25
+    limits: {rpm: 10, rpd: 100, tpm: 8000, tpd: 200000}
     max_prompt_tokens: 5600
     max_output_tokens: 1500
   - name: helper-3

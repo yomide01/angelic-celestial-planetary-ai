@@ -580,7 +580,7 @@ class Initiative:
              f"\nWhat happened: {situation}"}]
         from .core.orchestrator import _json_from
         for more in (0, 700):              # a model that thinks first can run out of room before its answer
-            _, resp = h.ctx.extra["helpers"].complete(lambda b: messages, max_tokens=room + more, role="fast")
+            _, resp = h.ctx.extra["helpers"].complete(lambda b: messages, max_tokens=room + more, role="fast", background=True)
             got = _json_from(resp.choices[0].message.content or "")
             if isinstance(got, dict) and "say" in got:
                 return got
