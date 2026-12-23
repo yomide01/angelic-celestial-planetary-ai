@@ -11,13 +11,22 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
-from ..util import truncate
 from . import ask_if, gate, tool
 
 CODE = Path(os.path.expanduser("~")) / "Documents" / "Code"
 NO_WINDOW = 0x08000000
+NEW_WINDOW = subprocess.CREATE_NEW_CONSOLE
+# PowerShell 5.1 left alone garbles anything but plain English, blocks npm (a script) and turns every exit code into 1
+SHELL = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass"]
+UTF8 = ("[Console]::OutputEncoding=$OutputEncoding=New-Object Text.UTF8Encoding $false; "
+        "$ProgressPreference='SilentlyContinue'; ")
+# the real exit code of the last command; a program that only wrote warnings to 2>&1 and ended with 0 did work
+EXIT = ("\n$junior = if ($?) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } elseif ($LASTEXITCODE -eq 0 -and "
+        "$Error[0].FullyQualifiedErrorId -like 'NativeCommandError*') { 0 } else { 1 }\n")
 
 
 def known_projects(most: int = 20) -> str:
@@ -43,12 +52,61 @@ def _python() -> str:
 
 def _run(cmd: str, cwd: Path | None = None, timeout: int = 180, env: dict | None = None) -> tuple[int, str]:
     from ..util import run_process
-    code, out, err = run_process(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd], timeout=timeout,
-                                 cwd=cwd, env=env)
+    code, out, err = run_process([*SHELL, "-NonInteractive", "-Command", UTF8 + cmd + EXIT + "exit $junior"],
+                                 timeout=timeout, cwd=cwd, env=env)
     text = (out + ("\n" + err if err.strip() else "")).strip()
     if code == 124:
         text += " - for servers or long jobs use background=true"
     return code, text
+
+
+def _middle(text: str, limit: int) -> str:
+    """Long output keeps its beginning and its end: the error and the test summary come last."""
+    if len(text) <= limit:
+        return text
+    head = limit // 3
+    return f"{text[:head]}\n...[cut: {len(text) - limit} characters in the middle]...\n{text[head - limit:]}"
+
+
+def _start(p: Path, command: str) -> str:
+    """Start a server or long job in its own window, and see whether it really runs before saying so."""
+    from ..core import runtime
+    from ..util import kill_tree
+    fd, name = tempfile.mkstemp(prefix="junior_run_", suffix=".txt")
+    os.close(fd)
+    note = Path(name)
+    script = (UTF8 + "Set-Content -LiteralPath $env:JUNIOR_NOTE 'started'; " + command + EXIT +
+              "if (Test-Path -LiteralPath $env:JUNIOR_NOTE) { Set-Content -LiteralPath $env:JUNIOR_NOTE \"ended $junior\" }")
+    w = subprocess.Popen([*SHELL, "-NoExit", "-Command", script], cwd=p, env={**_env_for(p), "JUNIOR_NOTE": name},
+                         creationflags=NEW_WINDOW)
+    said, since, end = "", None, time.time() + 30
+    try:
+        while w.poll() is None and time.time() < end:
+            runtime.sleep(0.3)
+            try:
+                said = note.read_text(encoding="ascii", errors="replace").strip()
+            except OSError:
+                continue
+            if said.startswith("ended"):
+                break
+            if said and since is None:
+                since = time.time()
+            if since and time.time() - since > 4:
+                break
+    except runtime.Cancelled:
+        kill_tree(w.pid)
+        raise
+    finally:
+        note.unlink(missing_ok=True)
+    code = w.poll() if w.poll() is not None else int(said.split()[1]) if said.startswith("ended") else None
+    if code is None and said:
+        return (f"Started in its own window (process id {w.pid}) and still running after 4 s: {command}\n"
+                f"Check that it answers before you say it works. To stop it: taskkill /T /F /PID {w.pid}")
+    kill_tree(w.pid)          # nothing runs in that window any more
+    if code == 0:
+        return f"It already finished (exit code 0), so nothing is running in the background: {command}"
+    why = f"it ended at once with exit code {code}" if code is not None else "PowerShell couldn't read the command"
+    return f"Error: that didn't start: {why}. Run it without background to see its message: {command}"
 
 
 def _env_for(p: Path) -> dict:
@@ -78,7 +136,7 @@ def code_project(ctx, action: str, name: str = "", kind: str = "python"):
         items = sorted(p.name for p in CODE.iterdir() if p.is_dir())
         return f"Projects in {CODE}: " + (", ".join(items) if items else "none yet")
     if not name:
-        return "Give the project a name."
+        return "Error: give the project a name."
     p = _project(name)
     ctx.extra["last_project"] = str(p)   # later installs/runs without a project name go here
     if action == "create":
@@ -122,19 +180,22 @@ def code_project(ctx, action: str, name: str = "", kind: str = "python"):
         nxt = (" NEXT: build it." if not plans_first(ctx) else "" if _approved(ctx, p) else
                " NEXT: before writing the code, show the user the plan with code_proposal (the files you'll create, "
                "the dependencies and the exact install/run/test commands) and wait for their go-ahead.")
+        if any("failed" in x for x in log):
+            return f"Error: the project folder {p} ({kind}) is there, but not everything worked: " + "; ".join(log)
         return f"Project ready at {p} ({kind}). " + "; ".join(log) + "." + nxt
     if not p.exists():
-        return f"No project at {p}. Create it first."
+        return f"Error: no project at {p}. Create it first."
     if action == "open":
         code_cmd = shutil.which("code") or shutil.which("code.cmd")
         if not code_cmd:
-            return "VS Code isn't installed. Install it with install winget Microsoft.VisualStudioCode."
+            return "Error: VS Code isn't installed. Install it with install winget Microsoft.VisualStudioCode."
         subprocess.Popen([code_cmd, str(p)], creationflags=NO_WINDOW, shell=False)
         return f"Opened {p.name} in VS Code."
     if action == "terminal":
-        act = f"& '{p / '.venv' / 'Scripts' / 'Activate.ps1'}'; " if (p / ".venv").exists() else ""
-        subprocess.Popen(["powershell", "-NoExit", "-Command", f"Set-Location '{p}'; {act}"],
-                         creationflags=subprocess.CREATE_NEW_CONSOLE)
+        q = str(p).replace("'", "''")
+        act = f"& '{q}\\.venv\\Scripts\\Activate.ps1'; " if (p / ".venv").exists() else ""
+        subprocess.Popen(["powershell", "-ExecutionPolicy", "Bypass", "-NoExit", "-Command", f"Set-Location -LiteralPath '{q}'; {act}"],
+                         creationflags=NEW_WINDOW)
         return f"Opened a terminal in {p.name}" + (" with its Python environment active." if act else ".")
     if action == "info":
         files = []
@@ -148,7 +209,7 @@ def code_project(ctx, action: str, name: str = "", kind: str = "python"):
                 break
         env = "python venv" if (p / ".venv").exists() else "node" if (p / "package.json").exists() else "plain"
         return f"{p} [{env}]\n" + "\n".join(files)
-    return "Unknown action."
+    return "Error: unknown action."
 
 
 @tool("code_run",
@@ -162,14 +223,12 @@ def code_project(ctx, action: str, name: str = "", kind: str = "python"):
 def code_run(ctx, project: str, command: str, timeout: int = 180, background: bool = False):
     p = _project(project)
     if not p.exists():
-        return f"No project at {p}."
+        return f"Error: no project at {p}."
     ctx.extra["last_project"] = str(p)
     if background:
-        subprocess.Popen(["powershell", "-NoExit", "-Command", command], cwd=p, env=_env_for(p),
-                         creationflags=subprocess.CREATE_NEW_CONSOLE)
-        return f"Started in its own window: {command}"
+        return _start(p, command)
     code, out = _run(command, p, max(5, min(int(timeout), 1800)), _env_for(p))
-    return f"exit code {code}\n{truncate(out, 7000) or '(no output)'}"
+    return f"{'Error: ' if code else ''}exit code {code}\n{_middle(out, 7000) or '(no output)'}"
 
 
 @tool("install",
@@ -222,8 +281,8 @@ def install(ctx, manager: str, package: str, action: str = "install", project: s
             code, out = _run(f"npm {verb} {'' if cwd else '-g '}{pkg}", cwd, 900, env)
     out = "\n".join(ln for ln in out.splitlines()   # drop winget's spinner and progress-bar lines
                     if ln.strip() and not re.fullmatch(r"\s*[-\\|/]\s*", ln) and "█" not in ln and "▒" not in ln)
-    tail = truncate(out, 3500)
-    return f"{'OK' if code == 0 else f'Failed (exit {code})'}: {manager} {action} {pkg}\n{tail}"
+    tail = _middle(out, 3500)
+    return f"{'OK' if code == 0 else f'Error: failed (exit {code})'}: {manager} {action} {pkg}\n{tail}"
 
 
 # ── the professional workflow: show the plan, build, check, fix, and only then say it's done ──
@@ -369,7 +428,8 @@ def _check_python(p: Path, tests: bool) -> list[tuple[str, bool | None, str]]:
         return res
     test_files = [f for f in files if f.name.startswith("test_") or f.name.endswith("_test.py")]
     if not test_files:
-        res.append(("tests", None, "no test files (test_*.py) found"))
+        if not (p / "package.json").exists() and not _node_tests(p):      # a Node project's own tests count instead
+            res.append(("tests", None, "no test files (test_*.py) found"))
         return res
     has_pytest = _run(f'& "{py}" -c "import pytest"', p, 60, env)[0] == 0
     if not has_pytest and py.startswith(str(p)) and any(
@@ -387,6 +447,12 @@ def _check_python(p: Path, tests: bool) -> list[tuple[str, bool | None, str]]:
     return res
 
 
+def _node_tests(p: Path) -> list[Path]:
+    """The files `node --test` runs: a.test.js, test-a.js, test.js, and everything in a folder called test."""
+    return [f for f in _sources(p, (".js", ".mjs", ".cjs")) if re.fullmatch(r"(.+[._-]test|test(-.+)?)", f.stem)
+            or "test" in f.relative_to(p).parts[:-1]]
+
+
 def _check_node(p: Path, tests: bool) -> list[tuple[str, bool | None, str]]:
     res = []
     env = _env_for(p)
@@ -401,7 +467,8 @@ def _check_node(p: Path, tests: bool) -> list[tuple[str, bool | None, str]]:
     if (p / "tsconfig.json").exists() and (p / "node_modules" / ".bin" / "tsc.cmd").exists():
         code, out = _run("tsc --noEmit -p .", p, 300, env)
         res.append(("TypeScript type check", code == 0, out))
-    if tests and (p / "package.json").exists():
+    mine = _node_tests(p) if tests else []
+    if tests and ((p / "package.json").exists() or mine):
         try:
             script = (json.loads((p / "package.json").read_text(encoding="utf-8")).get("scripts") or {}).get("test", "")
         except (OSError, ValueError):
@@ -409,8 +476,11 @@ def _check_node(p: Path, tests: bool) -> list[tuple[str, bool | None, str]]:
         if script and "no test specified" not in script:
             code, out = _run("npm test --silent", p, 600, env)
             res.append(("npm test", code == 0, out))
+        elif mine and shutil.which("node"):
+            code, out = _run("node --test", p, 600, env)
+            res.append((f"tests (node --test, {len(mine)} files)", code == 0, out))
         elif js:
-            res.append(("tests", None, "no npm test script"))
+            res.append(("tests", None, "no npm test script and no *.test.js files"))
     return res
 
 
@@ -445,7 +515,7 @@ def code_check(ctx, project: str, tests: bool = True):
         mark = {True: "ok  ", False: "FAIL", None: "--  "}[ok]
         lines.append(f"[{mark}] {name}")
         if ok is False and detail:
-            lines.append(truncate(detail.strip(), 2500))
+            lines.append(_middle(detail.strip(), 3000))
         elif ok is None and detail:
             lines.append(f"       ({detail})")
     head = (f"FAIL: {len(failed)} of {len(results)} checks failed in {p.name}. Fix these, then run code_check again."
@@ -514,8 +584,9 @@ def ide(ctx, action: str, project: str = "", path: str = "", line: int = 1, find
             return "Error: give find + replace, or start_line (+ end_line) + text."
         after = file.read_text(encoding="utf-8", errors="replace")
         landed = (replace in after) if find else (text in after)
-        return (f"Edited and saved {file.name} in VS Code ({r.get('lines')} lines). "
-                + ("The new text is in the file." if landed else "WARNING: the new text isn't in the file on disk."))
+        if not landed:
+            return f"Error: VS Code took the edit, but the new text isn't in {file.name} on disk. Read the file before trying again."
+        return f"Edited and saved {file.name} in VS Code ({r.get('lines')} lines). The new text is in the file."
     if action == "save_all":
         vs.call(w, "save_all")
         return "Saved every open file in VS Code."
@@ -525,4 +596,4 @@ def ide(ctx, action: str, project: str = "", path: str = "", line: int = 1, find
         vs.call(w, "terminal", command=command, cwd=str(proj))
         return (f"Sent to VS Code's Junior terminal: {command} (the user can watch it there; use code_run when you "
                 "need the output).")
-    return "Unknown action."
+    return "Error: unknown action."

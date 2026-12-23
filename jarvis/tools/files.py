@@ -17,16 +17,51 @@ SKIP_DIRS = {"$recycle.bin", "system volume information", "windows", "appdata", 
              "__pycache__", ".venv", "venv", "programdata", "$windows.~ws", "$winreagent"}
 
 
-def resolve(path: str) -> Path:
+NAMED = {"desktop": "Desktop", "documents": "Documents", "downloads": "Downloads", "pictures": "Pictures",
+         "videos": "Videos", "music": "Music", "home": ""}
+
+
+def place(path: str) -> Path:
+    """The full path, exactly as named: a link stays the link (not what it points to), capitals stay as typed.
+    "Desktop\\Trip" is on the user's Desktop, and a new relative name goes to the user's folder, never into Junior's own."""
     path = (path or "").strip().strip('"')
     home = Path.home()
-    named = {"desktop": "Desktop", "documents": "Documents", "downloads": "Downloads", "pictures": "Pictures",
-             "videos": "Videos", "music": "Music", "home": ""}
-    if path.lower() in named:
-        p = home / named[path.lower()]
-        onedrive = home / "OneDrive" / named[path.lower()]
-        return onedrive if not p.exists() and onedrive.exists() else p
-    return Path(os.path.expandvars(os.path.expanduser(path or "~"))).resolve()
+    first, *rest = re.split(r"[\\/]+", path, maxsplit=1)
+    if first.lower() in NAMED:
+        p = home / NAMED[first.lower()]
+        onedrive = home / "OneDrive" / NAMED[first.lower()]
+        p = onedrive if not p.exists() and onedrive.exists() else p
+        return Path(os.path.abspath(p / rest[0])) if rest and rest[0] else p
+    p = Path(os.path.expandvars(os.path.expanduser(path or "~")))
+    if not p.drive and not p.root and not Path(p.parts[0] if p.parts else ".").exists():
+        p = home / p
+    return Path(os.path.abspath(p))
+
+
+def resolve(path: str) -> Path:
+    p = place(path)
+    return p if (path or "").strip().strip('"').lower() in NAMED else p.resolve()
+
+
+def _bad_name(p: Path) -> str:
+    """Why Windows can't have a file or folder with this name ('' = it can). "a: b.txt" would silently make an empty "a"."""
+    for part in p.parts[1:]:
+        if re.search(r'[<>:"|?*\x00-\x1f]', part):
+            return f"Error: Windows doesn't allow < > : \" | ? * in names, so {part!r} can't be made. Pick another name."
+        if re.fullmatch(r"(con|prn|aux|nul|com\d|lpt\d)(\..*)?", part.strip(), re.I):
+            return f"Error: {part!r} is a name Windows keeps for itself. Pick another name."
+    return ""
+
+
+def _decode(raw: bytes) -> str:
+    """Text from bytes: UTF-8, UTF-16 (what PowerShell's > makes) or old Windows text."""
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = raw.decode("utf-16", errors="replace")
+    else:
+        text = raw.decode("utf-8-sig", errors="replace")
+        if (bad := text.count("\ufffd")) and bad * 4 >= sum(c > "\x7f" for c in text):
+            text = raw.decode("cp1252", errors="replace")
+    return text.replace("\r\n", "\n")
 
 
 def _size(n: float) -> str:
@@ -44,7 +79,7 @@ def _size(n: float) -> str:
 def list_folder(ctx, path: str, pattern: str = ""):
     p = resolve(path)
     if not p.is_dir():
-        return f"Not a folder: {p}"
+        return f"Error: {'that is a file, not a folder' if p.exists() else 'there is no folder'}: {p}"
     rows, pattern = [], (pattern or "").replace("\\", "/").strip().lower()
     deep = "**" in pattern or "/" in pattern              # "**/*.webp": look inside the folders too
     if deep:
@@ -59,8 +94,10 @@ def list_folder(ctx, path: str, pattern: str = ""):
                  if fnmatch.fnmatch(e.relative_to(p).as_posix().lower(), pattern.replace("**/", "*")) or
                  "/" not in tail and fnmatch.fnmatch(e.name.lower(), tail)]
     else:
-        everything = sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
-        items = [e for e in everything if not pattern or fnmatch.fnmatch(e.name.lower(), pattern)]
+        items = sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+        if pattern:
+            plain = not re.search(r"[*?]", pattern)
+            items = [e for e in items if fnmatch.fnmatch(e.name.lower(), pattern) or plain and pattern in e.name.lower()]
     if pattern and not items:
         return f"Nothing in {p} matches {pattern!r}, but the folder isn't necessarily empty: list it without a pattern."
     for e in items:
@@ -74,7 +111,7 @@ def list_folder(ctx, path: str, pattern: str = ""):
         if len(rows) >= 300:
             rows.append("...more items not shown")
             break
-    return f"{p} ({len(rows)} items)\n" + "\n".join(rows)
+    return f"{p} ({len(items)} items{', the first 300 shown' if len(items) > 300 else ''})\n" + "\n".join(rows)
 
 
 @tool("read_file", "Read a file's text (plain text, code, PDF, Word, Excel, PowerPoint). Use start to read further into long files.",
@@ -84,7 +121,7 @@ def list_folder(ctx, path: str, pattern: str = ""):
 def read_file(ctx, path: str, start: int = 0, max_chars: int = 10000):
     p = resolve(path)
     if not p.is_file():
-        return f"File not found: {p}"
+        return f"Error: {'that is a folder, not a file (use list_folder)' if p.is_dir() else 'file not found'}: {p}"
     suffix = p.suffix.lower()
     if suffix == ".pdf":
         from pypdf import PdfReader
@@ -98,9 +135,12 @@ def read_file(ctx, path: str, start: int = 0, max_chars: int = 10000):
     else:
         with open(p, "rb") as f:
             head = f.read(4096)
-        if b"\x00" in head:
-            return f"{p.name} is a binary file ({_size(p.stat().st_size)}); I can't read it as text."
-        text = p.read_text(encoding="utf-8", errors="replace")
+        if b"\x00" in head and head[:2] not in (b"\xff\xfe", b"\xfe\xff"):
+            return f"Error: {p.name} is a binary file ({_size(p.stat().st_size)}); I can't read it as text."
+        if p.stat().st_size > 60e6:
+            return (f"Error: {p.name} is too big to read whole ({_size(p.stat().st_size)}). Look at parts with run_powershell: "
+                    "Get-Content -TotalCount / -Tail, or Select-String.")
+        text = _decode(p.read_bytes())
     chunk = text[start:start + max_chars]
     more = len(text) - (start + len(chunk))
     note = f"\n...[{more} more characters; call again with start={start + len(chunk)}]" if more > 0 else ""
@@ -114,8 +154,11 @@ def read_file(ctx, path: str, start: int = 0, max_chars: int = 10000):
 def find_files(ctx, name: str, root: str = "~", max_results: int = 40):
     import difflib
     base = resolve(root)
-    wild = any(c in name for c in "*?[")
-    pattern = name.lower() if wild else f"*{name.lower()}*"
+    if not base.is_dir():
+        return f"Error: there is no folder {base} to search in."
+    wild = any(c in name for c in "*?")
+    pattern = re.sub(r"\[", "[[]", name.lower())       # brackets in names are just brackets
+    pattern = pattern if wild else f"*{pattern}*"
     q = _norm(name)
 
     def hit(n: str) -> bool:
@@ -174,27 +217,51 @@ def _norm(s: str) -> str:
                                     f"({len(a.get('content', ''))} characters)?\n{truncate(a.get('content', ''), 400)}"))
 def write_file(ctx, path: str, content: str, append: bool = False):
     p = resolve(path)
+    if why := _bad_name(p):
+        return why
+    if p.is_dir():
+        return f"Error: {p} is a folder; give the file a name inside it."
+    enc, before = "utf-8", 0
+    if append and p.is_file():
+        before = p.stat().st_size
+        with open(p, "rb") as f:
+            enc = {b"\xff\xfe": "utf-16-le", b"\xfe\xff": "utf-16-be"}.get(f.read(2), "utf-8")
+    try:                   # turned into bytes before the file is opened: a bad character mustn't empty the old file
+        data = content.encode(enc)
+    except UnicodeEncodeError:          # an emoji that came in two halves is joined again
+        data = content.encode("utf-16", "surrogatepass").decode("utf-16", "replace").encode(enc)
     p.parent.mkdir(parents=True, exist_ok=True)
-    with open(p, "a" if append else "w", encoding="utf-8", newline="") as f:
-        f.write(content)
-    return f"Saved {p} ({len(content)} characters)."
+    with open(p, "ab" if append else "wb") as f:
+        f.write(data)
+    if not p.is_file() or p.stat().st_size != before + len(data):
+        return f"Error: {p} wasn't saved completely."
+    return f"Saved {p} ({len(content)} characters{' added at the end' if append else ''})."
 
 
 @tool("move_path", "Move or rename a file or folder.",
       {"source": {"type": "string"}, "destination": {"type": "string"}},
       ["source", "destination"],
       group="files", confirm=lambda a, ctx: ask_if(ctx, "ask_before_file_changes",
-                                                   f"Move {resolve(a.get('source', ''))} -> {resolve(a.get('destination', ''))}?"))
+                                                   f"Move {place(a.get('source', ''))} -> {place(a.get('destination', ''))}?"))
 def move_path(ctx, source: str, destination: str):
-    src, dst = resolve(source), resolve(destination)
-    if not src.exists():
-        return f"Not found: {src}"
-    if dst.is_dir():
+    src, dst = place(source), place(destination)
+    if not os.path.lexists(src):
+        return f"Error: not found: {src}"
+    same = os.path.normcase(src) == os.path.normcase(dst)          # only the capitals change
+    if same and dst.name in os.listdir(src.parent):
+        return f"Error: nothing to do: {dst} already has that name and place."
+    if not same and (dst.is_dir() or src.is_file() and destination.strip().strip('"').endswith(("/", "\\"))):
         dst = dst / src.name             # "move it to Documents" = into that folder
-    if dst.exists() and not (src.parent == dst.parent and src.name.lower() == dst.name.lower()):
+    if why := _bad_name(dst):
+        return why
+    if not same and src in dst.parents:
+        return "Error: a folder can't be moved into itself."
+    if not same and os.path.lexists(dst):
         return f"Not run: {dst} already exists. Nothing was moved; ask whether to replace it or use another name."
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.move(str(src), str(dst))
+    if not os.path.lexists(dst) or not same and os.path.lexists(src):
+        return f"Error: {src} wasn't moved completely to {dst}."
     return f"Moved {src} -> {dst}"
 
 
@@ -205,14 +272,18 @@ def copy_path(ctx, source: str, destination: str):
     from .documents import free_name
     src, dst = resolve(source), resolve(destination)
     if not src.exists():
-        return f"Not found: {src}"
-    if dst.is_dir():
+        return f"Error: not found: {src}"
+    if dst != src and (dst.is_dir() or src.is_file() and destination.strip().strip('"').endswith(("/", "\\"))):
         dst = dst / src.name
+    if why := _bad_name(dst):
+        return why
     dst = free_name(dst)
     if src.is_dir() and (dst == src or src in dst.parents):
         return "Error: a folder can't be copied into itself."
     dst.parent.mkdir(parents=True, exist_ok=True)
-    (shutil.copytree if src.is_dir() else shutil.copy2)(str(src), str(dst))
+    (shutil.copytree if src.is_dir() else shutil.copy2)(str(src), str(dst))      # says so itself if any file fails
+    if not dst.exists() or src.is_file() and dst.stat().st_size != src.stat().st_size:
+        return f"Error: {src} wasn't copied completely to {dst}."
     return f"Copied {src} -> {dst}"
 
 
@@ -224,30 +295,70 @@ def copy_path(ctx, source: str, destination: str):
 def zip_files(ctx, action: str, source: str, destination: str = ""):
     from ..core import runtime
     from .documents import free_name
-    items = [resolve(s) for s in source.split("|") if s.strip()]
+    items = list(dict.fromkeys(resolve(s) for s in source.split("|") if s.strip()))
     missing = [str(p) for p in items if not p.exists()]
     if missing or not items:
-        return f"Not found: {', '.join(missing) or source}"
+        return f"Error: not found: {', '.join(missing) or source}"
     first = items[0]
     if action == "unzip":
+        import gzip
+        import tarfile
+        if not first.is_file():
+            return f"Error: {first} is a folder, not an archive."
         name = re.sub(r"\.(tar\.\w+|\w+)$", "", first.name)
-        dst = free_name(resolve(destination) if destination else first.with_name(name))
+        dst = resolve(destination) if destination else first.with_name(name)
+        if destination and dst.is_dir() and any(dst.iterdir()):
+            dst = dst / name                       # "unzip it to Documents" = into a new folder in there
+        if not dst.is_dir() or any(dst.iterdir()):
+            dst = free_name(dst)
+        is_zip, new = zipfile.is_zipfile(first), not dst.exists()
+        want = 0
         try:
-            shutil.unpack_archive(str(first), str(dst), **({"filter": "data"} if zipfile.is_zipfile(first) is False else {}))
-        except (shutil.ReadError, ValueError) as e:
-            return f"Error: can't unpack {first.name}: {e}"
-        return f"Unpacked {first.name} into {dst} ({sum(1 for x in dst.rglob('*') if x.is_file())} files)."
-    dst = resolve(destination) if destination else first.with_name(first.stem + ".zip")
-    dst = free_name(dst if dst.suffix.lower() == ".zip" else dst.with_name(dst.name + ".zip"))
+            if is_zip:
+                with zipfile.ZipFile(first) as z:
+                    want = len({n.lower() for n in z.namelist() if not n.endswith("/")})
+                shutil.unpack_archive(str(first), str(dst), "zip")
+            elif first.suffix.lower() == ".gz" and not tarfile.is_tarfile(first):      # one packed file, not an archive
+                dst.mkdir(parents=True, exist_ok=True)
+                with gzip.open(first, "rb") as f, open(dst / name, "wb") as g:
+                    shutil.copyfileobj(f, g, 1 << 20)
+            else:
+                shutil.unpack_archive(str(first), str(dst), filter="data")
+        except Exception as e:
+            if new and dst.is_dir():
+                shutil.rmtree(dst, ignore_errors=True)       # half an archive is no use
+            why = "it needs a password" if "password" in str(e) else str(e)
+            return f"Error: can't unpack {first.name}: {why}"
+        got = sum(1 for x in dst.rglob("*") if x.is_file()) if dst.is_dir() else 0
+        if got < want:
+            return f"Error: only {got} of the {want} files in {first.name} were unpacked into {dst} (the others have unsafe names)."
+        return f"Unpacked {first.name} into {dst} ({got} files)."
+    own = first.name if first.is_dir() else first.stem
+    dst = resolve(destination) if destination else first.with_name(own + ".zip")
+    if dst.is_dir():
+        dst = dst / (own + ".zip")
+    dst = dst if dst.suffix.lower() == ".zip" else dst.with_name(dst.name + ".zip")
+    if why := _bad_name(dst):
+        return why
+    dst = free_name(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
-    count = 0
-    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in items:
-            for f in ([p] if p.is_file() else [x for x in p.rglob("*") if x.is_file()]):
-                runtime.check()
-                if f != dst:
-                    z.write(f, f.relative_to(p.parent))
-                    count += 1
+    count, tops = 0, set()
+    try:
+        with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
+            for p in items:
+                top, n = p.name, 2
+                while top.lower() in tops:           # two files with the same name from different folders: both go in
+                    top, n = f"{p.stem} ({n}){p.suffix}", n + 1
+                tops.add(top.lower())
+                for f in ([p] if p.is_file() else [p, *p.rglob("*")]):
+                    runtime.check()
+                    if f == dst or f.is_dir() and any(f.iterdir()):
+                        continue                     # an empty folder goes in as itself
+                    z.write(f, Path(top) / f.relative_to(p))
+                    count += f.is_file()
+    except BaseException:
+        dst.unlink(missing_ok=True)                  # never leave half a zip behind
+        raise
     return f"Zipped {count} file(s) into {dst} ({_size(dst.stat().st_size)})."
 
 
@@ -261,7 +372,7 @@ def scan_folder(ctx, path: str, what: str):
     from ..core import runtime
     root = resolve(path)
     if not root.is_dir():
-        return f"Not a folder: {root}"
+        return f"Error: there is no folder {root}."
     files, end, cut = [], time.time() + 60, ""
     for folder, dirs, names in os.walk(root):
         runtime.check()
@@ -323,11 +434,19 @@ def scan_folder(ctx, path: str, what: str):
 @tool("delete_path", "Delete a file or folder by sending it to the Recycle Bin (recoverable).",
       {"path": {"type": "string"}}, ["path"], group="files",
       confirm=lambda a, ctx: ask_if(ctx, "ask_before_file_changes",
-                                    f"Send {resolve(a.get('path', ''))} to the Recycle Bin?"))
+                                    f"Send {place(a.get('path', ''))} to the Recycle Bin?"))
 def delete_path(ctx, path: str):
     from send2trash import send2trash
-    p = resolve(path)
-    if not p.exists():
-        return f"Not found: {p}"
+    p = place(path)
+    if not os.path.lexists(p):
+        return f"Error: not found: {p}"
+    home = Path.home()
+    if p == home or p in home.parents or p.parent in (home, home / "OneDrive") and p.name.lower() in NAMED:
+        return f"Not run: {p} is one of the laptop's main folders. Say which things inside it should go."
+    if p.is_symlink() or p.is_junction():      # only the link goes; what it points to stays where it is
+        os.unlink(p)
+        return f"Error: {p} is still there." if os.path.lexists(p) else f"Removed the link {p}; what it points to is untouched."
     send2trash(str(p))
+    if os.path.lexists(p):
+        return f"Error: {p} is still there: Windows didn't move it to the Recycle Bin."
     return f"Moved {p} to the Recycle Bin."
