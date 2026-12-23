@@ -84,11 +84,12 @@ def _unproven(ctx, db, tid, n: int, steps_text: str = "") -> str:
 
 @tool("step", "Mark a finished step of your plan: 'done' (note = the evidence, e.g. 'file exists, 2 tests passed'), "
       "'failed' (note = why) or 'skipped'. The next step then starts by itself. Send it together with the next "
-      "step's first action, not on its own.",
+      "step's first action, not on its own. With the LAST step, give `answer` too: your final reply to the user.",
       {"number": {"type": "integer", "description": "The step number in the plan"},
        "status": {"type": "string", "enum": ["done", "failed", "skipped"]},
-       "note": {"type": "string", "description": "Short evidence or reason"}}, ["number", "status"])
-def step(ctx, number: int, status: str, note: str = ""):
+       "note": {"type": "string", "description": "Short evidence or reason"},
+       "answer": {"type": "string", "description": "Only with the last step: your final reply to the user"}}, ["number", "status"])
+def step(ctx, number: int, status: str, note: str = "", answer: str = ""):
     db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
     steps = db.steps(tid) if db and tid else []
     if not steps:
@@ -124,6 +125,8 @@ def step(ctx, number: int, status: str, note: str = ""):
     if status == "running":
         return f"Step {n} is running."
     left = nxt or next((s for s in db.steps(tid) if s["status"] in ("pending", "running")), None)
+    if not left and str(answer or "").strip():
+        ctx.extra["final_answer"] = str(answer).strip()      # agent.py sends it (after its checks): no extra model call for it
     return f"Step {n} marked {status}." + (f" Now step {left['idx']}: {left['text']}" if left else
                                           " That was the last step: check the result, then answer.")
 

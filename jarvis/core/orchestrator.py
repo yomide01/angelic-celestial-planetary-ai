@@ -62,11 +62,11 @@ def needs_plan(text: str, groups: set[str] | frozenset = frozenset()) -> bool:
     words = len(t.split())
     if words < 7:
         return False
-    if len(_STEPS.findall(t)) >= 2 or _SEQ.search(t):
-        return True
-    if _BUILD.search(t) or _RESEARCH.search(t):
+    if len(_STEPS.findall(t)) >= 2 or _BUILD.search(t) or _RESEARCH.search(t):
         return True
     verbs = {m.lower() for m in _VERBS.findall(t)}
+    if _SEQ.search(t):           # one "then" in a short request ("open Notepad then type hello") needs no planner, ticks and checker
+        return words > 14 or len(verbs) > 2 or len(_SEQ.findall(t)) > 1 or bool(re.search(r"\bplan\b|step by step", t, re.I))
     return len(verbs) >= 3 and words >= 12
 
 
@@ -202,10 +202,12 @@ def plan_text(steps: list[dict]) -> str:
 
 
 def executor_brief(steps: list[dict]) -> str:
-    return ("[Your plan for this request (the user can see it). Work through it in order; the running step is marked "
-            "[>]. When a step is finished, call `step` (number, \"done\", a short note of the evidence, or \"failed\" and "
+    return ("[Your plan for this request (the user can see it), as it stood when you took over. Work through it in order; the "
+            "running step was marked [>], and the results of `step` say where you are since. When a step is finished, call `step` "
+            "(number, \"done\", a short note of the evidence, or \"failed\" and "
             "why) TOGETHER with the next step's first action, in the same reply. Never spend a reply on `step` alone: the "
-            "action matters, the marking is only for the display. Don't skip the checks.]\n" + plan_text(steps))
+            "action matters, the marking is only for the display. When everything is done and checked, mark the last step with "
+            "`answer` = your final reply to the user. Don't skip the checks.]\n" + plan_text(steps))
 
 
 def final_state(actions: list[dict], limit: int = 900) -> str:
@@ -344,6 +346,9 @@ def verify(router, request: str, steps: list[dict], actions: list[dict], answer:
     if wrong:                            # certain, so no model needs to be asked (or can wave it through)
         log.info("checked by code: NOT ok %s", wrong[:200])
         return Verdict(ok=False, problems=wrong, steps=[], brain="code", checked=True)
+    if proven(steps, actions):
+        log.info("checked by code: ok")
+        return Verdict(ok=True, steps=[], brain="code", checked=True)
     lines = []
     for a in actions[-25:]:
         res = (a.get("result") or "").replace("\n", " ")
@@ -364,7 +369,7 @@ def verify(router, request: str, steps: list[dict], actions: list[dict], answer:
     avoid = {exclude_model} if exclude_model else set()
     for _ in range(3):              # a cut-off or garbled verdict: ask another model instead of skipping the check
         try:
-            brain, resp = router.complete(lambda b: msgs, role="verifier", max_tokens=2000, cancel=cancel,
+            brain, resp = router.complete(lambda b, msgs=msgs: msgs, role="verifier", max_tokens=2000, cancel=cancel,
                                           prefer_not=frozenset(avoid), need_vision=bool(shot))
         except Exception as e:
             log.info("verification %s: %s", "without eyes" if shot else "skipped", e)
@@ -422,6 +427,17 @@ def made_up(request: str, steps: list[dict], actions: list[dict], answer: str, m
     return bool(_CLAIM.search(answer or "")) and not _ASKED_BACK.search(request or "")
 
 
+# Tools that read back what they changed (the volume now, the time an alarm is set for): their result IS the evidence.
+_READS_BACK = {"pc_settings", "reminder", "battery_alert", "laptop_info", "open_app", "close_app"}
+
+
+def proven(steps: list[dict], actions: list[dict]) -> bool:
+    """Every step done with proof, every action went well, and each of them checks itself: a second model has nothing to add."""
+    did = [a for a in actions if a["tool"] not in BOOKKEEPING]
+    return bool(did) and all(a["status"] == "ok" and a["tool"] in _READS_BACK for a in did) and all(
+        s.get("status") == "done" and not str(s.get("note") or "").startswith("(unproven:") for s in steps)
+
+
 def should_verify(steps: list[dict], actions: list[dict]) -> bool:
     """Verify planned tasks, and unplanned ones that changed things in several steps."""
     if steps:
@@ -474,15 +490,18 @@ A_PATH = re.compile(r"[`\"'(]([A-Za-z]:\\[^`\"'<>|*?\n]{3,240})[`\"')]")
 
 
 def answers(host: str, port: int) -> bool:
-    """Is anything really listening there?"""
+    """Is anything really listening there? (Both kinds of address at once: Windows takes seconds to say that nobody is.)"""
     import socket
-    for h in {host.strip("[]"), "127.0.0.1", "::1"}:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def there(h: str) -> bool:
         try:
             with socket.create_connection((h, port), timeout=1.5):
                 return True
         except OSError:
-            continue
-    return False
+            return False
+    with ThreadPoolExecutor(2) as pool:
+        return any(pool.map(there, ("127.0.0.1", "::1")))
 
 
 def false_claims(text: str, steps: list[dict]) -> list[str]:

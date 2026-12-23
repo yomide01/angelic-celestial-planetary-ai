@@ -95,6 +95,22 @@ _POWER = {
 _POWER["logoff"] = _POWER["sign_out"]
 
 
+# Ending these by force can lose the user's own work (node, python and other tools of a project can't)
+_KILLS = re.compile(r"\b(stop-process|spps|taskkill|kill|pskill)\b|\.kill\(|\bwmic\b.*\bterminate\b", re.I)
+_HOLDS_WORK = re.compile(r"\b(winword|word|excel|powerpnt|powerpoint|onenote|outlook|notepad|notepad\+\+|wordpad|code|chrome|msedge|edge|firefox|"
+                         r"terminal64|metatrader|mt5|photoshop|blender|capcut|vlc|whatsapp|telegram|explorer)\b", re.I)
+
+
+def _loses_work(cmd: str, said: str) -> str:
+    """The user's program this command would end by force without their word, "" if none."""
+    if not _KILLS.search(cmd):
+        return ""
+    for m in _HOLDS_WORK.finditer(cmd):
+        if not _asked_end(m.group(1), said):
+            return m.group(1)
+    return ""
+
+
 def _asks(pattern: str, said: str) -> bool:
     """Do the user's words ask for this? "Don't restart it" doesn't."""
     said = re.sub(r"[ \t]+", " ", said.replace("\u2019", "'"))
@@ -323,6 +339,9 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         if _touches_my_settings(cmd):
             return Decision("destructive", refuse="that would change my own settings or keys (config.yaml / .env). "
                                                   "Only the user edits those.")
+        lost = _loses_work(cmd, said)
+        if lost:
+            return Decision("destructive", ask=f"Force {lost} to close? Anything unsaved in it is lost.\n  {cmd[:200]}")
         tier = _shell_tier(cmd)
         if tier == "destructive":
             tier = _shell_tier(_asked_in_words(cmd, said))

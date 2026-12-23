@@ -41,7 +41,7 @@ class ToolContext:
         line = json.dumps({"time": datetime.datetime.now().isoformat(timespec="seconds"), "tool": name,
                            "tier": tier, "status": status, "args": redact_args(args),
                            "result": redact((out or "")[:300])}, ensure_ascii=False, default=str)
-        with open(DATA / "audit.log", "a", encoding="utf-8") as f:
+        with open(DATA / "audit.log", "a", encoding="utf-8", errors="replace") as f:     # (half an emoji mustn't stop the tool)
             f.write(line + "\n")
 
 
@@ -72,11 +72,14 @@ GROUPS = {
               r"\b(videos?|clips?|youtu\w*|tik ?tok|reels?|shorts|footage|movies?|film|trailer|vlog|mp4|captions?|subtitles?|"
               r"edit(ing)? (the |my |a |this )?(video|clip|footage)|montage|watch (this|the|a|it|my)|fast.?forward|rewind)\b"),
     "windows": ("ready Windows skills: Wi-Fi, Bluetooth, hotspot, dark mode, startup apps, health check, crashes, why it slept, "
-                "search inside files, Recycle Bin, printers, read text in a picture",
+                "search inside files, Recycle Bin, printers, read text in a picture, PDF pages, convert pictures and sound, record the "
+                "screen, sound devices, data use, backup, USB drives, what takes the space",
                 r"\b(wi-?fi|bluetooth|hotspot|internet|network|connect(ion|ed)?|(dark|light) (mode|theme)|uninstall|(empty|clear) the bin|start ?up|health|check.?up|crash\w*|"
                 r"blue screen|error\w*|virus|malware|defender|antivirus|lid|power plan|battery|sleep|slept|projector|second screen|"
                 r"printers?|print|recycle|restore|undelete|temp(orary)?|clean|slow|shortcut|extensions?|hidden|services?|drivers?|"
-                r"devices?|virtual desktop|desktops?|notif\w+|text (in|from)|contain\w*|recent(ly)?|default (app|browser)|data)\b"),
+                r"devices?|virtual desktop|desktops?|notif\w+|text (in|from)|contain\w*|recent(ly)?|default (app|browser)|data|"
+                r"pdfs?|pages?|scan(s|ned|ning)?|convert\w*|mp3|gifs?|record(ing)? (my|the) screen|speakers?|headphones?|microphone|mic|metered|speed.?test|"
+                r"back(ing)? ?up|usb|flash ?drive|eject|resolution|clock|in use|signed|taking (up )?(the most |all (the |my )?)?space)\b"),
     "team": ("your subagents: workers with their own tools who do parts of a bigger job at the same time",
              r"\b(sub.?agents?|agents|specialists?|team|delegate|in parallel|at the same time|simultaneously|research\w*|"
              r"investigat\w*|compar(e|ison)\w*|in.?depth|thorough\w*|deep dive|find out everything|each of|market analysis|audit)\b"),
@@ -222,6 +225,14 @@ def _record(ctx: ToolContext, name: str, args: dict, tier: str, status: str, out
 # Tools that only look and don't share a window, page or device: several of them can run at the same time.
 PARALLEL = {"list_folder", "read_file", "find_files", "laptop_info", "web_search", "read_webpage", "recall"}
 
+
+def only_looks(name: str, args: Any) -> bool:
+    """Can this call run beside other look-ups?"""
+    if name == "run_powershell":
+        from .shell import is_read_only
+        return isinstance(args, dict) and is_read_only(str(args.get("command") or ""))
+    return name in PARALLEL
+
 GATES: dict[str, list[Callable]] = {}   # tool name -> checks(args, ctx) returning a "Not run: ..." reason or None
 
 
@@ -286,7 +297,11 @@ def keep_old(path, cfg: dict) -> None:
         for old in box.iterdir():
             if time.time() - old.stat().st_mtime > 14 * 86400:
                 old.unlink(missing_ok=True)
-        to = box / f"{time.strftime('%Y%m%d-%H%M%S')} {p.name}"
+        stamp, n = time.strftime("%Y%m%d-%H%M%S"), 1
+        to = box / f"{stamp} {p.name}"
+        while to.exists():              # two of the same name within a second: keep both
+            n += 1
+            to = box / f"{stamp}-{n} {p.name}"
         shutil.copyfile(p, to)
         log_.info("kept the old %s as %s", p, to)
     except OSError as e:
@@ -342,9 +357,18 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
     if name in ("write_file", "make_document") and not args.get("append"):
         keep_old(args.get("path"), ctx.cfg)
 
+    limit, sent = int(ctx.cfg.get("assistant", {}).get("tool_output_chars", 12000)), args
+    if name == "read_file":
+        # A part that fits, so the file's own "call again with start=..." is never cut off: without it a model asked for the
+        # same file again and again, and never saw the end of it.
+        big = bool(ctx.extra.get("roomy"))            # the model at work takes long texts: fewer calls for a long file
+        limit = max(limit, 16000) if big else limit
+        asked = args.get("max_chars")
+        sent = {**args, "max_chars": max(200, min(asked if isinstance(asked, int) and asked > 0 else 16000 if big else 10000, limit - 400))}
+
     def call():
         try:
-            return t.fn(ctx, **args)
+            return t.fn(ctx, **sent)
         except TypeError as e:
             if "argument" in str(e):
                 return f"Error: wrong arguments for {name}: {e}"
@@ -352,7 +376,8 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
 
     res = runtime.execute(call, timeout=_timeout(name, args), cancel=ctx.cancel, label=name)
     _record(ctx, name, args, decision.tier, res.status, res.value, res.seconds)
-    return truncate(res.value, int(ctx.cfg.get("assistant", {}).get("tool_output_chars", 12000)))
+    from ..core.redact import mask
+    return truncate(mask(res.value), limit)      # (Junior's own keys never reach a model, whatever tool came across them)
 
 
 def load_builtin_tools():

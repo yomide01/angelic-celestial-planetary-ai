@@ -496,7 +496,9 @@ class Listener:
             heard = self.voiced >= 3
             if heard and self.silent >= self.early_after and (self._early is None or self._early[0] != self.voiced):
                 # a pause: probably the end. Start turning it into text now; if you go on talking, it's redone.
-                self._early = (self.voiced, self._start_early(np.concatenate(self.buf)))
+                # (Every pause costs one of the day's free recordings: with few left, only the finished request is sent.)
+                from ..voice import stt_left
+                self._early = (self.voiced, self._start_early(np.concatenate(self.buf)) if stt_left(self.cfg) > 25 else None)
             ready = self._early[1] if self._early and self._early[0] == self.voiced else None
             done = ((heard and ready is not None and ready.get("complete")) or (heard and self.silent >= self.end_silence) or elapsed >= self.max_request
                     or (not heard and elapsed >= self.no_speech_timeout))
@@ -561,6 +563,9 @@ class Listener:
     def _cloud(self, audio: np.ndarray) -> str:
         """Groq's Whisper. The audio is sent from memory; nothing is written to disk."""
         from ..voice import transcribe
+        x = audio[: len(audio) // FRAME * FRAME].astype(np.float32).reshape(-1, FRAME) / 32768.0
+        if not len(x) or float(np.sqrt((x ** 2).mean(axis=1)).max()) < 0.002:
+            return ""                     # nothing but silence: no recording spent, and no words made up by the model
         out = io.BytesIO()
         with wave.open(out, "wb") as w:
             w.setnchannels(1)

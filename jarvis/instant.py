@@ -16,7 +16,7 @@ import re
 POLITE = re.compile(r"^\W*(?:(?:please|junior|hey|hi|ok(?:ay)?|so|now|um+|uh+|can you|could you|would you|will you|"
                     r"help me(?: to)?|i want you to|i need you to|just|kindly|quickly|tell me|do you know|"
                     r"let me know|abeg|pls|plz|oya|biko|i want to know)\b\W*)+", re.I)
-TAIL = re.compile(r"(?:\W+(?:please|junior|now|right now|for me|at the moment|currently|again|thanks?|thank you|abeg|pls|o+|jare|joor|sha|sir))+\W*$",
+TAIL = re.compile(r"(?:\W+(?:please|junior|now|rn|right now|for me|at the moment|currently|again|thanks?|thank you|abeg|pls|o+|jare|joor|sha|sir))+\W*$",
                   re.I)
 NUMS = {"zero": 0, "five": 5, "ten": 10, "fifteen": 15, "twenty": 20, "twenty five": 25, "thirty": 30, "forty": 40,
         "fifty": 50, "half": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90, "hundred": 100,
@@ -101,6 +101,43 @@ def _model(run, m):
     if r.local is not None and r.local.installed:
         parts.append(f"Without internet, or when all of those are used up for the day, I use {r.local.brain.model} on this laptop.")
     return " ".join(parts) + " All of them are free."
+
+
+def _hello(run, m):
+    import random
+    h = datetime.datetime.now().hour
+    day = "Good morning" if 4 <= h < 12 else "Good afternoon" if 12 <= h < 17 else "Good evening"
+    return random.choice((f"{day}. What do you need?", "Hello. What are we doing?", "I'm here. What do you need?"))
+
+
+def _here(run, m):
+    from .net import net
+    return "Yes, I'm here" + (", but there's no internet right now, so I'm in offline mode." if net.offline() else ".")
+
+
+def _heaviest(run, m):
+    """The programs using the most memory, each one's processes added up (a browser has dozens)."""
+    import collections
+
+    import psutil
+    use = collections.Counter()
+    for p in psutil.process_iter(["name", "memory_info"]):
+        if p.info["memory_info"] and p.info["name"] and p.info["name"].lower() not in ("memory compression", "system", "registry"):
+            use[re.sub(r"\.exe$", "", p.info["name"], flags=re.I)] += p.info["memory_info"].rss
+    top = [f"{n} ({b / 2**30:.1f} GB)" if b >= 2**30 else f"{n} ({b / 2**20:.0f} MB)" for n, b in use.most_common(4)]
+    return f"The most memory goes to {', '.join(top[:-1])} and {top[-1]}. In all, {psutil.virtual_memory().percent:.0f}% is in use." if len(top) > 1 else None
+
+
+def _reminders(run, m):
+    out = run("reminder", {"action": "list"})
+    return None if out.startswith(("Error", "Not run", "Refused")) else re.sub(r"(?m)^#\d+\s*", "", out)
+
+
+def _folder(run, m):
+    name = m.group("dir").lower().rstrip("s") + "s" if m.group("dir").lower() != "desktop" else "desktop"
+    out = run("open_target", {"target": name})
+    return f"Your {name.capitalize()} folder is open." if out.startswith("Opened") else f"Your {name.capitalize()} folder was already open; it's in front now." \
+        if "already open" in out else None
 
 
 def _stop_watch(run, m):
@@ -201,7 +238,7 @@ RULES: list[tuple[str, object]] = [
      r"what does the clock say)", _time),
     (r"(?:what(?:'s| is)? (?:the |today'?s )?(?:date|day)(?: (?:is it|today|is today))?|what day is (?:it|today)(?: today)?|"
      r"(?:today'?s|the) date)", _date),
-    (rf"(?:what(?:'s| is)?|how(?:'s| is)?|check|show)?\s*{MY}(?:laptop'?s? |computer'?s? |pc'?s? )?battery"
+    (rf"(?:what(?:'s| is)?|how(?:'s| is)?|check|show)?\s*{MY}(?:current )?(?:laptop'?s? |computer'?s? |pc'?s? )?battery"
      r"(?: (?:level|percent(?:age)?|status|life|left|charge|like|at|doing))*", _battery),
     (r"how much (?:battery|charge|power) (?:do i have|is|have i got|have we got|does it have)(?: left| remaining)?", _battery),
     (r"(?:is|am) (?:my |the )?(?:laptop|battery|computer|pc|i) (?:plugged in|charging)", _battery),
@@ -219,6 +256,12 @@ RULES: list[tuple[str, object]] = [
     # not "what is RAM?" (a lesson) nor "what's your memory" (mine, not the laptop's)
     (r"(?:(?:what(?:'s| is)|check|show) )?(?:the |my |this |your )?(?:ram|memory|cpu) (?:usage|use)|(?:check|how much) (?:the |my )?(?:ram|memory|cpu)|"
      r"what(?:'s| is) (?:the |my )(?:ram|memory|cpu)|how much (?:ram|memory|cpu) (?:is in use|is used|am i using)", _ram),
+    (r"(?:what|which)(?:'s)?(?: programs?| apps?| processes| process)?(?: is| are| uses?)? (?:using |eating |taking )?(?:up )?(?:the )?most (?:of )?(?:my |the )?"
+     r"(?:memory|ram)", _heaviest),
+    (r"(?:what|which|show(?: me)?|list|check|do i have any) ?(?:are )?(?:all )?(?:my |the )?(?:reminders|alarms|timers)"
+     r"(?:(?:,? (?:and|or) |, )(?:reminders|alarms|timers))*(?: (?:do i have|have i got|i have|are set|set))?", _reminders),
+    (r"(?:open|show)(?: me)? (?:the |my )?(?P<dir>downloads?|documents?|pictures?|desktop) folder|"
+     r"(?:open|show)(?: me)? my (?P<dir2>downloads|documents|pictures)", _folder),
     (r"(?:what|which) (?:wi-?fi|network) (?:am i|is it|are we|is my laptop) (?:on|connected to|using)", _wifi),
     (r"am i (?:online|connected(?: to (?:the )?(?:wi-?fi|internet))?)", _wifi),
     (r"(?:un-?mute|turn (?:the )?sound (?:back )?on)(?: (?:it|the sound|the volume|the laptop|my laptop))?", _volume("unmute")),
@@ -278,6 +321,10 @@ def _is_app(m) -> bool:
 
 WHOLE = {_open: _is_app, _close: _is_app, _timer: _has_time, _alarm: _just_time}      # what the captured words must look like
 _COMPILED = [(re.compile(p, re.I), fn) for p, fn in RULES]
+# whole greetings (the polite words are taken off everything else first, so these are looked at as they were said)
+_HELLO = re.compile(r"\W*(?:(?:hello|hi|hey|yo|good (?:morning|afternoon|evening))\W*)+(?:(?:junior|there|again|sir)\W*)*", re.I)
+_THERE = re.compile(r"\W*(?:(?:hello|hi|hey|yo|junior)\W+)*(?:are you (?:still )?(?:there|online|with me|awake)|(?:you|u) (?:still )?there|still (?:there|online))"
+                    r"\W*(?:junior\W*)?", re.I)
 
 
 class _Match:
@@ -295,6 +342,10 @@ def find(text: str):
     """(handler, match) when the whole request is one of the instant ones, else None."""
     if len(text or "") > 300:
         return None
+    for pat, fn in ((_HELLO, _hello), (_THERE, _here)):
+        m = pat.fullmatch(text or "")
+        if m:
+            return fn, _Match(m)
     t = _clean(text)
     if not t or len(t) > 80 or "\n" in (text or "").strip():
         return None
@@ -316,7 +367,7 @@ def is_side_request(text: str) -> bool:
 def is_complete(text: str) -> bool:
     """Nothing could sensibly follow ("what's the time", "mute"): no need to wait for more speech."""
     hit = find(text)
-    return hit is not None and not hit[1].m.groupdict()
+    return hit is not None and not hit[1].m.groupdict() and hit[0] is not _hello       # "hello..." and then the request comes
 
 
 def answer(text: str, ctx) -> str | None:

@@ -11,9 +11,15 @@ import threading
 import time
 
 from ..config import DATA
-from .redact import redact, redact_args
+from .redact import redact as _redact
+from .redact import redact_args
 
 ACTIVE = ("planned", "running", "waiting_user", "paused")
+
+
+def redact(text) -> str:
+    """Without secrets, and without half emojis (SQLite refuses those, and the whole request would fail)."""
+    return _redact(text).encode("utf-8", "replace").decode("utf-8")
 
 
 class TaskDB:
@@ -22,6 +28,8 @@ class TaskDB:
         self.lock = threading.Lock()
         self.db = sqlite3.connect(str(self.path), check_same_thread=False)
         self.db.executescript("""
+            PRAGMA journal_mode=WAL;       -- every step and action is saved: 0.1 ms instead of 20-400 ms on this disk
+            PRAGMA synchronous=NORMAL;
             CREATE TABLE IF NOT EXISTS tasks(
                 id INTEGER PRIMARY KEY, created REAL, updated REAL, request TEXT, kind TEXT,
                 status TEXT, goal TEXT, result TEXT, voice INTEGER DEFAULT 0);
@@ -131,7 +139,7 @@ class TaskDB:
                 "INSERT INTO actions(task_id, step_idx, ts, tool, args, tier, status, result, seconds) "
                 "VALUES (?,?,?,?,?,?,?,?,?)",
                 (task_id or 0, step_idx, time.time(), tool,
-                 json.dumps(redact_args(args), ensure_ascii=False, default=str)[:1500], tier, status,
+                 json.dumps(redact_args(args), ensure_ascii=False, default=str).encode("utf-8", "replace").decode("utf-8")[:1500], tier, status,
                  redact(result)[:600], round(seconds, 2)))
             self.db.commit()
             return cur.lastrowid

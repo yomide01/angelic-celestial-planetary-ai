@@ -161,7 +161,7 @@ def main():
         saved = mem.recent_messages()[-1]["content"]
         check(saved.startswith("Your battery is fine."), "conversation saved")
         check("done: laptop_info" in saved, "history records the actions really taken")
-        check(sent[0]["role"] == "system" and "battery health" in sent[0]["content"], "system prompt knows the laptop")
+        check(sent[0]["role"] == "system" and any("battery health" in str(m["content"]) for m in sent), "the prompt knows the laptop")
 
     print("Safety")
     check(is_read_only("Get-Process | Sort-Object CPU"), "Get-Process runs without asking")

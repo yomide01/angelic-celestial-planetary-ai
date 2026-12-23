@@ -94,6 +94,17 @@ class Speaker:
         self.fish = dict(h.get("fish_voice") or {})
         self.fish_used: dict[str, int] = {}     # day -> replies spoken with Fish
         self.fish_off_until = 0.0
+        threading.Thread(target=self._warm, name="voice-warm", daemon=True).start()
+
+    @staticmethod
+    def _warm():
+        """Load what speaking needs before the first reply: from a cold disk this took up to 20 seconds, in the middle of an answer."""
+        time.sleep(2)
+        try:
+            import edge_tts  # noqa: F401
+            import miniaudio  # noqa: F401
+        except Exception as e:
+            log.info("voice not loaded early: %s", e)
 
     def stop(self):
         self._stop.set()
@@ -128,14 +139,7 @@ class Speaker:
 
             def make():
                 for i, c in enumerate(chunks):
-                    for attempt, (v, patience) in enumerate(((self.voice, 6), (self.twin, 7), (self.voice, 9)), 1):   # a hiccup shouldn't change the voice
-                        if self._stop.is_set() or net.offline():
-                            break
-                        try:
-                            ready[i] = self._neural(c, timeout=patience, voice=v)
-                            break
-                        except Exception as e:
-                            log.info("neural voice failed, try %d (%s: %s)", attempt, type(e).__name__, str(e)[:100])
+                    ready[i] = self._first_voice(c)
                     if ready[i] is None:
                         break                       # the rest of this reply stays in the offline voice: no switching back
                     events[i].set()
@@ -155,6 +159,42 @@ class Speaker:
             self.speaking = False
             self.now_saying = ""
             self.on_level(0.0)
+
+    def _first_voice(self, text: str, patience: float = 3.0):
+        """Spoken by the usual voice. Not there in 3 seconds, or it failed: its twin is asked as well (then the first once
+        more), and whichever is ready first speaks. None = no internet voice at all."""
+        import queue
+        got: queue.Queue = queue.Queue()
+        tries, running = [(self.voice, 9), (self.twin, 8), (self.voice, 9)], 0
+
+        def ask(v, limit, n):
+            try:
+                got.put(self._neural(text, timeout=limit, voice=v))
+            except Exception as e:
+                log.info("neural voice failed, try %d (%s: %s)", n, type(e).__name__, str(e)[:100])
+                got.put(None)
+        for n, (v, limit) in enumerate(tries, 1):
+            if self._stop.is_set() or net.offline():
+                return None
+            threading.Thread(target=ask, args=(v, limit, n), name="voice", daemon=True).start()
+            running += 1
+            try:
+                res = got.get(timeout=patience)
+                running -= 1
+                if res is not None:
+                    return res
+            except queue.Empty:
+                pass
+        end = time.time() + 9
+        while running and time.time() < end and not self._stop.is_set():
+            try:
+                res = got.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            running -= 1
+            if res is not None:
+                return res
+        return None
 
     @staticmethod
     def _timed(text: str, voice: str, patience: float) -> tuple[np.ndarray, list]:
