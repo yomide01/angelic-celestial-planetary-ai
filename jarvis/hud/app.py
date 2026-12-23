@@ -1121,6 +1121,9 @@ class Hud:
             log.info("last model used: %s (%s)", b.name, b.model)  # kept out of the chat: Junior is one mind
         if stopped and self._superseded:
             return False          # replaced by your correction: say nothing, the next job takes over
+        if text.startswith("[Junior's own idea]") and (failed or stopped or not b or self.agent.last_status not in ("done", "")):
+            log.info("my own idea came to nothing: %s", reply[:120])
+            return False          # nobody asked for it, so nobody needs to hear that it failed
         self.emit(type="reply", text=reply)
         if failed:
             self.set_state("error")
@@ -1435,7 +1438,13 @@ class Hud:
         return msg + (" | " + "; ".join(trouble) if trouble else "")
 
     # ── greetings (spoken only; the dot just glows) ──
+    def _asked_quiet(self) -> bool:
+        mind = self.ctx.extra.get("initiative")
+        return bool(mind and time.time() < mind.quiet_until)
+
     def greet(self, kind: str):
+        if self._asked_quiet():
+            return
         hour = datetime.datetime.now().hour
         part = "morning" if hour < 12 else "afternoon" if hour < 18 else "evening"
         who = f", {self.user}" if self.user else ""
@@ -1459,7 +1468,7 @@ class Hud:
         threading.Thread(target=run, daemon=True).start()
 
     def on_eyes_event(self, kind: str, away: float = 0):
-        if kind == "owner_back" and self.hcfg.get("greet_on_return", True) and not self.busy and not self.locked:
+        if kind == "owner_back" and self.hcfg.get("greet_on_return", True) and not self.busy and not self.locked and not self._asked_quiet():
             log.info("owner back after %.0f min", away / 60)
             who = f", {self.user}" if self.user else ""
             self.say(f"Welcome back{who}.")

@@ -77,7 +77,7 @@ def create_skill(ctx, name: str, description: str, code: str, parameters: str = 
 
 
 @tool("your_day", "What the user has been doing on this laptop, from your own record: day = the day in order with times and totals per "
-      "app (date YYYY-MM-DD for an earlier day, up to 7 back). quiet = say nothing on your own for some hours; speak = you may again.",
+      "app (date YYYY-MM-DD or yesterday, up to 7 days back). quiet = say nothing on your own for some hours; speak = you may again.",
       {"action": {"type": "string", "enum": ["day", "quiet", "speak"]}, "date": {"type": "string"}, "hours": {"type": "number"}},
       ["action"], group="self")
 def your_day(ctx, action: str, date: str = "", hours: float = 3):
@@ -87,5 +87,9 @@ def your_day(ctx, action: str, date: str = "", hours: float = 3):
         return "Not available right now."
     if action == "day":
         return mind.day.story(date)
-    mind.quiet_until = time.time() + float(hours or 3) * 3600 if action == "quiet" else 0.0
+    try:
+        hours = min(72.0, float(hours)) if float(hours) > 0 else 3.0
+    except (TypeError, ValueError):
+        hours = 3.0
+    mind.quiet_until = time.time() + hours * 3600 if action == "quiet" else 0.0
     return f"I'll keep my thoughts to myself for {hours:g} hours." if action == "quiet" else "I'll speak up again when it's worth it."

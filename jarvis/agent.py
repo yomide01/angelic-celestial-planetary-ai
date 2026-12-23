@@ -293,6 +293,7 @@ class Agent:
 
     def _finish(self, text: str, status: str) -> str:
         """End the current task: record its outcome, and keep in history what was really done."""
+        self.last_status = status
         text = ECHOED_NOTE.sub("", text).strip() or "Done."
         summary = ""
         if self.task_id:
@@ -664,6 +665,7 @@ class Agent:
 
     def handle(self, user_text: str, voice: bool = False, context: str = "") -> str:
         """Carry out one request. `context` is background only the models see (e.g. the request it corrects)."""
+        self.last_status = ""
         self.voice = voice
         self.context = context
         self.cancel = threading.Event()     # a new one each time: clearing it would take back a stop that a tool hasn't seen yet

@@ -14,8 +14,10 @@ import dataclasses
 import datetime
 import json
 import logging
+import os
 import re
 import threading
+import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 
 from ..agent import SMALL_PROMPT, Agent
@@ -27,6 +29,8 @@ from . import TOOLS, groups_for, schemas, tool
 log = logging.getLogger("junior.subagents")
 FILE = DATA / "subagents.json"
 AT_ONCE, MAX_JOBS, MAX_STEPS, MAX_MINUTES = 3, 8, 26, 12
+ALL_MINUTES = 45          # the whole team together: `subagents` itself may take 50, and reports that come later are lost
+LAST_WORDS, LET_GO = 90, 20       # seconds: to write the reports once time is up; to wait for one that hangs after a stop
 
 # name: (what it is for, how it works, tool sets, role = which kind of model)
 TEAM: dict[str, tuple[str, str, list[str], str]] = {
@@ -59,15 +63,23 @@ TEAM: dict[str, tuple[str, str, list[str], str]] = {
 }
 NOT_THEIRS = {"subagents", "plan", "step", "ask_user", "remember", "forget", "lesson", "create_skill", "learn_my_voice", "sing",
               "listening", "voice_status", "trade_execute", "self_status"}
+NO_WORK = {"use_tools"}          # calls that prove nothing
 HANDS = {"open_app", "open_target", "close_app", "browser", "computer", "ui_act", "windows"}
 _hands = threading.Lock()
 
 
 def saved() -> dict:
     try:
-        return json.loads(FILE.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        all_ = json.loads(FILE.read_text(encoding="utf-8"))
+        return {k: v for k, v in all_.items() if isinstance(v, dict) and v.get("about") and v.get("how")}
+    except (OSError, ValueError, AttributeError):
         return {}
+
+
+def _save(all_: dict):
+    tmp = FILE.with_suffix(".new")                 # all or nothing: a shutdown halfway mustn't cost the whole team
+    tmp.write_text(json.dumps(all_, indent=1, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, FILE)
 
 
 def specialist(name: str) -> tuple[str, str, list[str], str] | None:
@@ -82,7 +94,8 @@ def specialist(name: str) -> tuple[str, str, list[str], str] | None:
 class Worker(Agent):
     """One subagent: Junior's own working loop with a narrower job, a clean memory and its own tools."""
 
-    def __init__(self, boss, name: str, kind: str, task: str, how: str, groups: list[str], role: str, given: str = ""):
+    def __init__(self, boss, name: str, kind: str, task: str, how: str, groups: list[str], role: str, given: str = "",
+                 until: float | None = None, why=None):
         # (not Agent.__init__: that one belongs to the main Junior and takes over the stop button and the database)
         extra = {k: v for k, v in boss.extra.items() if k not in ("ask_user", "told", "attach_image", "unlock", "groups")}
         extra["unlock"] = []
@@ -100,6 +113,7 @@ class Worker(Agent):
         self.used: list[tuple[str, dict, bool]] = []
         self.models: list[str] = []
         self.holds = False
+        self.until, self.why = until, why or (lambda: "Stopped by the user.")    # when the whole team must be done; who stopped it
 
     def _on_tool(self, boss):
         def tell(name, args):
@@ -149,20 +163,25 @@ class Worker(Agent):
                         "run_powershell instead, or do the rest of your job first and try again.")
             self.holds = True
         out = super()._run_call(name, args, request)
-        self.used.append((name, args if isinstance(args, dict) else {}, not out.startswith(("Error", "Refused", "Not run"))))
+        if name not in NO_WORK:
+            self.used.append((name, args if isinstance(args, dict) else {},
+                              not out.startswith(("Error", "Refused", "Not run", "Stopped", "The user said no"))))
         return out
 
     def work(self) -> dict:
         from ..core import runtime
         runtime.bind(self.cancel)
-        t0, steps, notes, pushed, status = runtime.awake(), [], [], 0, "done"
+        t0, steps, notes, pushed, status, paused = runtime.awake(), [], [], 0, "done", 0.0
         text = ""
         try:
             while True:
+                held = runtime.awake()
                 if not self._hold():
-                    status, text = "stopped", "Stopped by the user."
+                    status, text = self._cut_off(steps)
                     break
-                late = len(steps) >= MAX_STEPS or runtime.awake() - t0 > MAX_MINUTES * 60
+                paused += runtime.awake() - held          # "wait" doesn't use up its time
+                late = (len(steps) >= MAX_STEPS or runtime.awake() - t0 - paused > MAX_MINUTES * 60
+                        or self.until is not None and time.monotonic() > self.until)
                 if late and not any(n.startswith("[Time") for n in notes):
                     notes.append("[Time is up. Don't use any more tools: write your report now from what you have, and say what is "
                                  "missing.]")
@@ -180,11 +199,11 @@ class Worker(Agent):
                     mine = self._assistant_dict(msg, brain)
                     results, calls = [], []
                     self._run_calls(mine["tool_calls"], self.task, results, calls)
-                    if self.cancel.is_set():
-                        status, text = "stopped", "Stopped by the user."
-                        break
                     steps.append({"brain": brain.key, "assistant": mine, "results": results, "calls": calls,
                                   "image": self.ctx.extra.pop("attach_image", None)})
+                    if self.cancel.is_set():
+                        status, text = self._cut_off(steps)
+                        break
                     continue
                 text = (msg.content or "").strip()
                 if not late and pushed < 2 and (not any(ok for _, _, ok in self.used) or len(text) < 40):
@@ -195,22 +214,52 @@ class Worker(Agent):
                 if late:
                     status = "ran out of time"
                 elif not any(ok for _, _, ok in self.used):
-                    status, text = "failed", "It did nothing with its tools. " + text
+                    status, text = "failed", "It did nothing with its tools, so nothing here is proven. " + text
+                elif not text:
+                    status = "failed"
+                if not text:
+                    text = "It handed in no report. " + (self._did(steps) if steps else "")
                 break
         except AllBrainsBusy as e:
-            status = "stopped" if self.cancel.is_set() else "failed"
-            text = f"No model was free to finish this ({truncate(str(e), 160)}).\n" + (self._handover(steps, short=True) if steps else "")
+            status, text = self._cut_off(steps) if self.cancel.is_set() else ("failed", "")
+            text = text or f"No model was free to finish this ({truncate(str(e), 160)}).\n" + (self._did(steps) if steps else "")
         except Exception as e:   # one worker's accident mustn't take the others down
             log.exception("%s crashed", self.name)
-            status, text = "failed", f"{type(e).__name__}: {e}"
+            status, text = "failed", f"It broke down ({type(e).__name__}: {truncate(str(e), 200)}).\n" + (
+                self._did(steps) if steps else "")
         finally:
             if self.holds:
                 _hands.release()
+                self.holds = False
+        if status in ("done", "ran out of time"):
+            text += self._doubts(text)
         good = sum(ok for _, _, ok in self.used)
         log.info("%s (%s) %s in %.0f s: %d actions, %d good, with %s", self.name, self.kind, status, runtime.awake() - t0,
                  len(self.used), good, ", ".join(self.models))
         return {"name": self.name, "kind": self.kind, "status": status, "report": text, "seconds": round(runtime.awake() - t0),
                 "actions": len(self.used), "good": good, "opened": self._opened(), "models": self.models}
+
+    def _did(self, steps: list[dict]) -> str:
+        """What it had done so far, for Junior (the next one to read it isn't the worker itself)."""
+        return "What it did until then:\n" + "\n".join(self._handover(steps, short=True).split("\n")[1:-1])
+
+    def _cut_off(self, steps: list[dict]) -> tuple[str, str]:
+        why = self.why()
+        return ("stopped" if "user" in why else "ran out of time"), why + ("\n" + self._did(steps) if steps else "")
+
+    def _doubts(self, text: str) -> str:
+        """What the report claims and the laptop doesn't show: files that aren't there, links nobody opened."""
+        files = {f.rstrip(".,;:)*`'\" ") for f in re.findall(r"(?<![A-Za-z])[A-Za-z]:[\\/][^\n\r<>|\"*?`:]*?\.[A-Za-z0-9]{1,5}\b", text)}
+        lost = sorted(f for f in files if not os.path.exists(f))
+        touched = json.dumps([a for _, a, ok in self.used if ok], ensure_ascii=False, default=str)
+        links = list(dict.fromkeys(u.rstrip(".,;:)]}*`'\"") for u in re.findall(r"https?://[^\s<>\"')\]|]+", text)))
+        unread = [u for u in links if u.rstrip("/") not in touched]
+        out = []
+        if lost:
+            out.append("these files it names are not there now: " + ", ".join(lost[:6]))
+        if unread:
+            out.append("it gives these links but never opened them: " + ", ".join(unread[:6]))
+        return f"\n[Checked by the system: {'; '.join(out)}.]" if out else ""
 
     def _opened(self) -> list[str]:
         """What it really touched: pages read and files written, so a report can be held against it."""
@@ -254,51 +303,40 @@ def subagents(ctx, action: str, jobs: list | None = None, name: str = "", about:
         all_ = saved()
         all_[key] = {"about": about or name, "how": how[:3000], "tools": [t for t in (tools or []) if t in GROUPS],
                      "model_role": "coder" if "coding" in (tools or []) else "executor"}
-        FILE.write_text(json.dumps(all_, indent=1, ensure_ascii=False), encoding="utf-8")
+        _save(all_)
         return f"Saved the specialist '{key}'. Use it now with action run, kind '{key}'."
     if action == "delete":
         all_ = saved()
         if all_.pop(key, None) is None:
             return f"There's no saved specialist called {name!r}."
-        FILE.write_text(json.dumps(all_, indent=1, ensure_ascii=False), encoding="utf-8")
+        _save(all_)
         return f"Removed '{key}'."
     todo: list[dict] = []
-    for i, j in enumerate([j for j in jobs or [] if isinstance(j, dict)][:MAX_JOBS], 1):
+    asked = [j for j in jobs or [] if isinstance(j, dict)] if isinstance(jobs, (list, tuple)) else []
+    for i, j in enumerate(asked[:MAX_JOBS], 1):
         task = str(j.get("task") or "").strip()
         if len(task) < 15:
             return f"Error: job {i} has no proper task. Write everything the worker needs to know: it can't see this chat."
         kind = str(j.get("kind") or "researcher")
-        todo.append({"name": str(j.get("name") or f"{kind} {i}")[:40], "kind": kind, "task": task[:6000],
-                     "how": str(j.get("how") or "")[:3000], "after": [str(a) for a in j.get("after") or []]})
+        label = base = str(j.get("name") or f"{kind} {i}").strip()[:40]
+        n = 1
+        while any(x["name"].lower() == label.lower() for x in todo):       # two with one name: one report would replace the other
+            n += 1
+            label = f"{base} {n}"
+        after = j.get("after") or []
+        todo.append({"name": label, "kind": kind, "task": task[:6000], "how": str(j.get("how") or "")[:3000],
+                     "after": [after] if isinstance(after, str) else [str(a) for a in after], "missing": []})
     if not todo:
         return "Error: give me `jobs` to run."
-    names = {j["name"] for j in todo}
     for j in todo:
-        j["after"] = [a for a in j["after"] if a in names and a != j["name"]]
-    done: dict[str, dict] = {}
-    waiting, running = list(todo), {}
-    offline = getattr(ctx.router, "mode", "online") != "online"      # one small brain on the laptop: one at a time
-    with ThreadPoolExecutor(AT_ONCE, thread_name_prefix="subagent") as pool:
-        while waiting or running:
-            free = (1 if offline else AT_ONCE) - len(running)
-            ready = [j for j in waiting if all(a in done for a in j["after"])]
-            if not ready and not running:
-                ready = waiting[:1]                 # they wait for each other in a circle: start one anyway
-            for j in ready[:max(0, free)]:
-                waiting.remove(j)
-                found = specialist(j["kind"])
-                _, guide, groups, role = found or (j["kind"], "", ["files"], "executor")
-                given = "\n\n".join(f"[Report from {a}, already finished]\n{truncate(done[a]['report'], 5000)}" for a in j["after"]
-                                    if a in done)
-                w = Worker(ctx, j["name"], j["kind"], j["task"], "\n".join(x for x in (guide, j["how"]) if x), groups, role, given)
-                log.info("%s (%s) starts: %s", j["name"], j["kind"], j["task"][:120])
-                running[pool.submit(w.work)] = j
-            finished, _ = wait(list(running), return_when=FIRST_COMPLETED)
-            for f in finished:
-                j = running.pop(f)
-                done[j["name"]] = f.result()
-            if ctx.cancel is not None and ctx.cancel.is_set():
-                waiting.clear()
+        wanted, j["after"] = j["after"], []
+        for a in wanted:
+            who = _who(a, todo)
+            if who is None:
+                j["missing"].append(a)
+            elif who != j["name"] and who not in j["after"]:
+                j["after"].append(who)
+    done = _run_team(ctx, todo)
     room = max(1500, 9500 // len(todo))
     out = []
     for j in todo:
@@ -308,7 +346,104 @@ def subagents(ctx, action: str, jobs: list | None = None, name: str = "", about:
             continue
         out.append(f"## {r['name']} ({r['kind']}): {r['status']}, {r['good']} of {r['actions']} actions worked, {r['seconds']} s\n"
                    + truncate(r["report"], room) + ("\nReally opened or made: " + ", ".join(r["opened"]) if r["opened"] else ""))
-    bad = [r["name"] for r in done.values() if r["status"] != "done"]
+    if len(asked) > MAX_JOBS:
+        out.append(f"[Only the first {MAX_JOBS} jobs were given out. Not done: " +
+                   ", ".join(str(j.get("name") or j.get("kind")) for j in asked[MAX_JOBS:]) + ".]")
+    bad = [j["name"] for j in todo if (done.get(j["name"]) or {}).get("status") != "done"]
     return ("Error: none of them finished.\n\n" if len(bad) == len(todo) else "") + "\n\n".join(out) + \
         "\n\n[Now put it together yourself: settle contradictions, drop what has no evidence" + \
         (f", finish or redo what {', '.join(bad)} left" if bad else "") + ", then answer the user.]"
+
+
+def _who(ref: str, todo: list[dict]) -> str | None:
+    """Which job `after` means: its name, or its number, or its kind if there is only one of that kind."""
+    low = ref.strip().lower()
+    for j in todo:
+        if j["name"].lower() == low:
+            return j["name"]
+    m = re.fullmatch(r"(?:job )?(\d+)", low)
+    if m and 0 < int(m[1]) <= len(todo):
+        return todo[int(m[1]) - 1]["name"]
+    same = [j["name"] for j in todo if j["kind"].lower() == low]
+    return same[0] if len(same) == 1 else None
+
+
+def _given(j: dict, done: dict[str, dict]) -> str:
+    """The reports a job builds on, and plainly which of them never came or can't be relied on."""
+    out = []
+    for a in j["after"]:
+        r = done.get(a)
+        if r is None:
+            out.append(f"[There is no report from {a}: it hasn't run. Find out what you need from it yourself, and say so.]")
+        elif r["status"] == "done":
+            out.append(f"[Report from {a}, already finished]\n{truncate(r['report'], 5000)}")
+        else:
+            out.append(f"[{a} did NOT finish its part ({r['status']}). What it left, unproven: check it before you build on it, and say in "
+                       f"your report what is missing]\n{truncate(r['report'], 3000)}")
+    out += [f"[You were told to build on \"{a}\", but nobody by that name is on the team.]" for a in j["missing"]]
+    return "\n\n".join(out)
+
+
+def _run_team(ctx, todo: list[dict]) -> dict[str, dict]:
+    from ..core import runtime
+    # This request's own stop button: the next request puts a new one on ctx, and these workers must never answer to that.
+    user_stop = runtime.current() or ctx.cancel or threading.Event()
+    boss = dataclasses.replace(ctx, extra=dict(ctx.extra), cancel=user_stop)
+    stop = threading.Event()                            # what the workers listen to: you, or the time running out
+    until = time.monotonic() + ALL_MINUTES * 60
+
+    def why() -> str:
+        return "Stopped by the user." if user_stop.is_set() else "The time for the whole team was up."
+
+    def start(j: dict, given: str) -> dict:
+        try:
+            _, guide, groups, role = specialist(j["kind"]) or (j["kind"], "", ["files"], "executor")
+            if getattr(ctx.router, "mode", "online") != "online" and role != "coder":
+                role = "executor"                        # the brain on the laptop only does the main work
+            w = Worker(boss, j["name"], j["kind"], j["task"], "\n".join(x for x in (guide, j["how"]) if x), groups, role, given,
+                       until, why)
+            w.cancel = w.ctx.cancel = stop
+            return w.work()
+        except Exception as e:                           # it couldn't even start: that is its result, not the end of the others
+            log.exception("%s couldn't start", j["name"])
+            return {"name": j["name"], "kind": j["kind"], "status": "failed", "report": f"It couldn't start ({type(e).__name__}: {e}).",
+                    "seconds": 0, "actions": 0, "good": 0, "opened": [], "models": []}
+
+    done: dict[str, dict] = {}
+    waiting, running = list(todo), {}
+    pool = ThreadPoolExecutor(AT_ONCE, thread_name_prefix="subagent")
+    grace = 0.0
+    try:
+        while waiting or running:
+            if not stop.is_set() and (user_stop.is_set() or time.monotonic() > until + LAST_WORDS):
+                stop.set()
+            if stop.is_set() or time.monotonic() > until:
+                waiting.clear()                          # nobody starts any more
+            if stop.is_set():
+                grace = grace or time.monotonic() + LET_GO
+                if time.monotonic() > grace:             # one that hangs mustn't keep back what the others found
+                    break
+            offline = getattr(ctx.router, "mode", "online") != "online"      # one small brain on the laptop: one at a time
+            ready = [j for j in waiting if all(a in done for a in j["after"])]
+            if not ready and not running:                # they wait for each other in a circle: start the one that lacks least
+                ready = sorted(waiting, key=lambda j: sum(a not in done for a in j["after"]))[:1]
+            for j in ready[:max(0, (1 if offline else AT_ONCE) - len(running))]:
+                waiting.remove(j)
+                log.info("%s (%s) starts: %s", j["name"], j["kind"], j["task"][:120])
+                running[pool.submit(start, j, _given(j, done))] = j
+            if not running:
+                continue
+            t = time.monotonic()
+            finished, _ = wait(list(running), timeout=0.4, return_when=FIRST_COMPLETED)
+            if runtime.paused():
+                until += time.monotonic() - t            # "wait" doesn't use up the team's time
+            for f in finished:
+                done[running.pop(f)["name"]] = f.result()
+    finally:
+        stop.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+    for j in running.values():
+        done[j["name"]] = {"name": j["name"], "kind": j["kind"], "status": "ran out of time" if not user_stop.is_set() else "stopped",
+                           "report": why() + " It was still in the middle of an action, so there is no report.", "seconds": 0, "actions": 0,
+                           "good": 0, "opened": [], "models": []}
+    return done
