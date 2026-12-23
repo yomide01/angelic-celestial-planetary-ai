@@ -498,6 +498,10 @@ def spoken(v: dict, f: dict, drawn: str = "", picture: str = "") -> str:
     """What the user hears and reads: the analyst's own words, with the numbers added by code. No other model retells it."""
     p = lambda x: f"{x:.{f['digits']}f}"
     out = [str(v.get("answer") or "").strip() or " ".join(str(v.get(k) or "") for k in ("story", "why_fits", "wait_for")).strip()]
+    chosen = [s for s in v["strategies"] if s.get("name") and s.get("why")]
+    if chosen:
+        out.append("**Strategies:** " + " ".join(f"{str(s.get('verdict') or 'weighed').capitalize()}: {s['name']} - "
+                                                 f"{str(s['why']).rstrip('.')}." for s in chosen[:4]))
     if v["decision"] != "wait":
         risk = abs(v["entry"] - v["stop"])
         out.append(f"**{v['decision'].upper()} idea:** entry {p(v['entry'])}, stop {p(v['stop'])}, " + ", ".join(
@@ -584,9 +588,8 @@ def marks(v: dict, f: dict) -> list[dict]:
         slopes.append({"kind": "trend", "name": f"Junior trend {i}", "text": str(t.get("why") or "")[:32], "colour": "Gold",
                        "p1": a["price"], "p2": b["price"], "t1": a["t"], "t2": b["t"]})
     for i, z in enumerate(v["zones"][:2], 1):
-        start = ids.get(str(z.get("from")))
-        if not start or not z["low"] - 0.5 * E["atr"] <= start["price"] <= z["high"] + 0.5 * E["atr"]:     # where it began
-            start = next((s for s in E["turns"] if z["low"] - 0.2 * E["atr"] <= s["price"] <= z["high"] + 0.2 * E["atr"]), None)
+        start = next((s for s in E["turns"] if z["low"] - 0.2 * E["atr"] <= s["price"] <= z["high"] + 0.2 * E["atr"]),
+                     ids.get(str(z.get("from"))))           # from the first time price turned there
         boxes.append({"kind": "box", "name": f"Junior zone {i}", "text": str(z.get("why") or "zone")[:40],
                       "colour": "DarkSlateBlue", "p1": z["high"], "p2": z["low"], "t1": start["t"] if start else None,
                       "fill": True})

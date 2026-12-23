@@ -107,6 +107,26 @@ def how_ways_did(rates, spread: float, reward: float = 1.5, hold: int = 48) -> d
     return out
 
 
+def pokes(f: dict) -> list[str]:
+    """Plain facts about the last hours: price went a little past an earlier obvious high or low, and where it is now."""
+    from .analyst import when
+    say = lambda x: f"{x:.{f['digits']}f}"
+    E, out = f["tf"][f["names"][2]], []
+    known = [(k, v) for k, v in f["marks"].items() if k.startswith(("yesterday", "last week")) and k.endswith(("high", "low"))]
+    for kind, side in (("high", 1), ("low", -1)):
+        turns = [s for s in E["turns"] if s["kind"] == kind]
+        for s in turns[-2:]:
+            before = [(f"the {kind} of {when(x['t'])}", x["price"]) for x in turns if x["t"] < s["t"]] + [
+                (k, v) for k, v in known if k.endswith(kind)]
+            past = [(n, v) for n, v in before if 0 <= (s["price"] - v) * side < 0.6 * E["atr"]]
+            if past:
+                n, v = max(past, key=lambda x: x[1] * side)
+                back = (v - f["price"]) * side
+                out.append(f"At {when(s['t'])} price reached {say(s['price'])}, {say(abs(s['price'] - v))} past {n} ({say(v)}); it is now "
+                           + (f"back on the other side, {back / E['atr']:.1f} average candles away." if back > 0 else "still beyond it."))
+    return out
+
+
 def profile(mt5, f: dict) -> dict:
     """Adds what is measured about this market to the analyst's material."""
     sym, tf = f["symbol"], f["names"][2]
@@ -147,6 +167,7 @@ def profile(mt5, f: dict) -> dict:
     p["place"] = (f["price"] - low) / max(1e-12, top - low)
     p["facts"].append(f"In the last {n} {tf} candles price ranged {say(low)}-{say(top)} and is now {p['place'] * 100:.0f}% of the way "
                       "up it.")
+    p["facts"] += pokes(f)
     p["pools"] = []
     for kind in ("high", "low"):
         pts = sorted(s["price"] for s in E["turns"] if s["kind"] == kind)
