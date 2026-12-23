@@ -13,13 +13,8 @@ import os
 import re
 
 from . import tool
+from .windows_more import MORE, NEEDS_NEW, SLOW, WINRT
 
-# WinRT calls (Bluetooth, hotspot, reading text in pictures) are asynchronous: this waits for them in PowerShell 5.1
-WINRT = r"""
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
-function Wait-Op($op, $type) { $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); if (-not $t.Wait(20000)) { throw 'Windows did not answer in time' }; $t.Result }
-"""
 RADIO = WINRT + r"""
 [void][Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime]
 [void](Wait-Op ([Windows.Devices.Radios.Radio]::RequestAccessAsync()) ([Windows.Devices.Radios.RadioAccessStatus]))
@@ -221,6 +216,7 @@ $was = Get-Desks
 foreach ($k in 0x5B,0x11,$v) { [J.K]::keybd_event($k,0,1,0) }; foreach ($k in $v,0x11,0x5B) { [J.K]::keybd_event($k,0,3,0) }; Start-Sleep 1; $is = Get-Desks
 if (($o.action -eq 'new' -and $is -le $was) -or ($o.action -eq 'close' -and $is -ge $was)) { "Error: Windows still has $is desktop(s): '$($o.action)' didn't happen." } else { "Pressed the keys for '$($o.action)'; there are $is desktop(s) now." }"""),
 }
+SKILLS.update(MORE)
 
 
 def _match(words: str) -> list[str]:
@@ -238,7 +234,7 @@ def _line(n: str) -> str:
 
 
 # options a skill can't do without
-NEEDS = {"wifi_connect": ("name",), "shortcut": ("target", "name"), "search_inside": ("text",), "restore_file": ("name",),
+NEEDS = {**NEEDS_NEW, "wifi_connect": ("name",), "shortcut": ("target", "name"), "search_inside": ("text",), "restore_file": ("name",),
          "read_picture": ("path",), "print_file": ("path",), "notify": ("text",), "new_desktop": ("action",)}
 SAME = {"true": ("on", "show"), "yes": ("on", "show"), "enable": ("on", "show"), "enabled": ("on", "show"), "dark": ("on",),
         "false": ("off", "hide"), "no": ("off", "hide"), "disable": ("off", "hide"), "disabled": ("off", "hide"), "light": ("off",),
@@ -294,11 +290,13 @@ def windows_skills(ctx, skill: str, options: dict | None = None):
     for k in ("path", "folder", "target"):
         if isinstance(options.get(k), str) and not re.match(r"\w+://", options[k]):
             options[k] = str(resolve(options[k]))
+    if options.get("files"):
+        options["files"] = "|".join(str(resolve(x)) for x in str(options["files"]).split("|") if x.strip())
     full = ("$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; "
             "$o = $env:JUNIOR_OPTIONS | ConvertFrom-Json\n" + SKILLS[name][2])
     # stops with everything it started when the user says stop or the time is up
     code, out, err = run_process(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand",
-                                  base64.b64encode(full.encode("utf-16-le")).decode()], timeout=600 if name == "virus_scan" else 100,
+                                  base64.b64encode(full.encode("utf-16-le")).decode()], timeout=600 if name == "virus_scan" else SLOW.get(name, 100),
                                  env={**os.environ, "JUNIOR_OPTIONS": json.dumps(options)})
     if code in (124, 130):
         return f"Error: {name} " + ("took too long." if code == 124 else "was stopped.")
