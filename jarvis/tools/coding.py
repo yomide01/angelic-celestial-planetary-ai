@@ -292,6 +292,19 @@ def _plan_before_building(args, ctx):
             "commands), wait for their go-ahead, then carry on.")
 
 
+@gate("code_project", "ide")
+def _editor_only_when_wanted(args, ctx):
+    """VS Code takes 1-2 GB of this laptop's memory: it opens when the user wants to see code, not as decoration."""
+    if args.get("action") != "open":
+        return None
+    from . import request_of
+    said = request_of(ctx)
+    if not said or re.search(r"\b(vs ?code|visual studio|editor|ide|(show|see|look at|open) (me )?(the |my |your |its )?(code|project|files?|source))\b",
+                             said, re.I):
+        return None
+    return "Not run: VS Code isn't needed for this and would slow the laptop down. Carry on with the job itself."
+
+
 @gate("install")
 def _deps_before_installing(args, ctx):
     if not plans_first(ctx) or args.get("manager") not in ("pip", "npm") or args.get("action", "install") != "install":
