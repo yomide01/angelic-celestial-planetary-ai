@@ -570,6 +570,9 @@ def marks(v: dict, f: dict) -> list[dict]:
                  {"kind": "line", "name": "Junior out", "text": f"Stop {p(v['stop'])}", "colour": "Crimson", "p1": v["stop"]}]
         lines += [{"kind": "line", "name": f"Junior target {i}", "text": f"TP{i} {p(t)} ({abs(t - v['entry']) / risk:.1f}R)",
                    "colour": "LimeGreen", "p1": t} for i, t in enumerate(v["targets"], 1)]
+    for i, q in enumerate(v["plans"][:2], 1):
+        lines.append({"kind": "line", "name": f"Junior plan {i}", "colour": "Orange", "p1": q["entry"],
+                      "text": f"Plan: {q['side'].upper()} {p(q['entry'])}, stop {p(q['stop'])}, target {p(q['target'])}"})
     taken = [x["p1"] for x in lines]
     for i, x in enumerate(v["levels"][:3], 1):
         if all(abs(x["price"] - y) > 0.25 * E["atr"] for y in taken):
