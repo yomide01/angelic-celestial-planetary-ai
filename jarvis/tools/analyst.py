@@ -333,6 +333,11 @@ def check(v: dict, f: dict, again: bool = False) -> list[str]:
         if not any((x - s) * up >= 0 and (e - x) * up >= -0.1 * a for x in edge):
             wrong.append(f"soft: no real {'low' if up > 0 else 'high'} sits between the entry {p(e)} and the stop {p(s)}, so the stop "
                          "isn't behind anything")
+        for z in v["zones"]:                     # a stop inside the very zone the trade leans on gets hit by an ordinary retest
+            lo, hi = _num(z.get("low")), _num(z.get("high"))
+            if lo is not None and hi is not None and lo < s < hi and ((lo + hi) / 2 - e) * up < 0:
+                wrong.append(f"soft: your stop {p(s)} is inside your own zone {p(lo)}-{p(hi)}: price may test that zone without "
+                             f"breaking it. Put the stop beyond {p(lo if up > 0 else hi)}, or say why not, and work out the reward again")
         for x in t:
             if np.abs(places - x).min() > 0.8 * a:
                 wrong.append(f"soft: target {p(x)} isn't near anything price has reacted to: why there?")
