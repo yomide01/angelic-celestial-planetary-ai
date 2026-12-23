@@ -6,6 +6,7 @@ import fnmatch
 import os
 import re
 import shutil
+import subprocess
 import time
 import zipfile
 from pathlib import Path
@@ -287,7 +288,30 @@ def copy_path(ctx, source: str, destination: str):
     return f"Copied {src} -> {dst}"
 
 
-@tool("zip_files", "zip: pack files/folders into a .zip. unzip: unpack an archive (.zip, .tar, .gz) into a new folder.",
+SEVEN = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "7-Zip"
+
+
+def _seven(src: Path, dst: Path) -> str:
+    """Unpack with 7-Zip what Python can't (.7z, .rar, .iso, locked ones). Returns what to tell the user, '' = done."""
+    from ..util import run_process
+    if not (SEVEN / "7z.exe").is_file():
+        return f"Error: {src.name} needs 7-Zip, which isn't on this laptop."
+    # -p- : never wait for a password; -aou: never write over a file
+    code, out, err = run_process([str(SEVEN / "7z.exe"), "x", str(src), f"-o{dst}", "-p-", "-y", "-aou", "-bd", "-bso0"], timeout=1800)
+    if code in (0, 1):
+        return ""
+    said = " ".join((err or out).split())
+    if dst.is_dir():
+        shutil.rmtree(dst, ignore_errors=True)
+    if re.search(r"wrong password|encrypted", said, re.I):       # typed into 7-Zip itself: a password never goes to a model
+        subprocess.Popen([str(SEVEN / "7zG.exe"), "x", str(src), f"-o{dst}"])
+        return (f"Not unpacked yet: {src.name} has a password. 7-Zip's window is open on the screen: the user types it there, "
+                f"and the files go into {dst}.")
+    return f"Error: can't unpack {src.name}: {said[:300] or f'7-Zip stopped with code {code}'}"
+
+
+@tool("zip_files", "zip: pack files/folders into a .zip. unzip: unpack an archive (.zip, .7z, .rar, .iso, .tar, .gz ...) into a "
+      "new folder; one with a password opens a window where the user types it.",
       {"action": {"type": "string", "enum": ["zip", "unzip"]},
        "source": {"type": "string", "description": "file or folder (for zip, several separated by |)"},
        "destination": {"type": "string", "description": "optional .zip path / folder"}},
@@ -317,13 +341,18 @@ def zip_files(ctx, action: str, source: str, destination: str = ""):
             if is_zip:
                 with zipfile.ZipFile(first) as z:
                     want = len({n.lower() for n in z.namelist() if not n.endswith("/")})
+                    locked = any(x.flag_bits & 1 for x in z.infolist())
+                if locked:
+                    return _seven(first, dst if new else dst / name) or f"Unpacked {first.name} into {dst}."
                 shutil.unpack_archive(str(first), str(dst), "zip")
             elif first.suffix.lower() == ".gz" and not tarfile.is_tarfile(first):      # one packed file, not an archive
                 dst.mkdir(parents=True, exist_ok=True)
                 with gzip.open(first, "rb") as f, open(dst / name, "wb") as g:
                     shutil.copyfileobj(f, g, 1 << 20)
-            else:
+            elif tarfile.is_tarfile(first):
                 shutil.unpack_archive(str(first), str(dst), filter="data")
+            elif said := _seven(first, dst if new else dst / name):
+                return said
         except Exception as e:
             if new and dst.is_dir():
                 shutil.rmtree(dst, ignore_errors=True)       # half an archive is no use

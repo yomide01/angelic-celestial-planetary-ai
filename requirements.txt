@@ -57,5 +57,5 @@ winrt-Windows.Media.Ocr
 winrt-Windows.Storage.Streams
 
 # video: watch links, cut and edit (free, open source; brings its own FFmpeg)
-yt-dlp
+yt-dlp[default]        # with yt-dlp-ejs: full YouTube support
 imageio-ffmpeg
