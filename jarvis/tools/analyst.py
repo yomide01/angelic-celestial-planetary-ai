@@ -132,7 +132,7 @@ def as_text(f: dict, candles: bool = True) -> str:
             turns.append(f"{s.get('id', '') + ' ' if s.get('id') else ''}{order}{s['kind']} {p(s['price'])} "
                          f"({when(s['t'], daily)}{', leg still running' if s.get('running') else ''})")
         out.append("Turning points, oldest first (each compared with the one before of its kind): " + "; ".join(turns))
-        k = 24 if n == ent else 8 if n == mid else 6
+        k = 20 if n == ent else 6
         if not candles:
             continue
         out.append("Last candles, open high low close (the last one is still forming):\n" + "\n".join(
@@ -197,10 +197,12 @@ def think(router, f: dict, charts: bytes | None = None, question: str = "", canc
     books = (f"\n\n== From your library, looked up for this condition ==\n{playbook.pages(names)}\nUse one, mix them, or reject "
              "them all: they are other people's ideas, and this market decides.") if names else ""
     f["consulted"] = names
-    ask = (f"The person asked: {question}\n\n" if question else "") + as_text(f) + books
+    first = f"The person asked: {question}\n\n" if question else ""
     history: list[dict] = []
 
     def messages(brain):
+        # corrections leave out the candles and the library: the free models that are left often take only small requests
+        ask = first + (as_text(f, candles=False) if history else as_text(f) + books)
         content: object = ask
         if charts and brain.vision:
             content = [{"type": "text", "text": ask + "\n\nThe charts I just looked at, from the biggest timeframe to the "
@@ -212,7 +214,14 @@ def think(router, f: dict, charts: bytes | None = None, question: str = "", canc
     best, best_wrong, name = None, None, ""
     avoid: set[str] = set()
     for _ in range(4):
-        brain, resp = router.complete(messages, role="planner", max_tokens=2600 if history else 3600, cancel=cancel, prefer_not=frozenset(avoid))
+        try:
+            brain, resp = router.complete(messages, role="planner", max_tokens=2200 if history else 3000, cancel=cancel,
+                                          prefer_not=frozenset(avoid))
+        except RuntimeError as e:
+            if best is None or (cancel is not None and cancel.is_set()):
+                raise RuntimeError(str(e).rstrip(". ")) from e
+            log.info("no model free for corrections (%s): keeping what holds up", e)
+            break
         said = resp.choices[0].message.content or ""
         log.info("%s used %s tokens", brain.name, getattr(getattr(resp, "usage", None), "total_tokens", "?"))
         view = _json_from(said)
@@ -271,7 +280,7 @@ def tidy(v: dict) -> dict:
 def known_prices(f: dict) -> np.ndarray:
     got = [f["price"], *f["marks"].values()]
     for n, d in f["tf"].items():
-        k = 24 if n == f["names"][2] else 8
+        k = 20 if n == f["names"][2] else 6
         got += [s["price"] for s in d["turns"]] + list(d["ema"].values())
         for c in ("open", "high", "low", "close"):
             got += [float(x) for x in d["rates"][c][-k:]]

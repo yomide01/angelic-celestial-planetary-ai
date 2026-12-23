@@ -59,7 +59,7 @@ def answer(question: str) -> str:
 
 
 CHOOSE = """You are a trader about to analyse a market. First read its condition from the facts below. Then say which entries of \
-your library are worth looking up for a market in THIS condition: 4 at most, including one that argues against the obvious \
+your library are worth looking up for a market in THIS condition: 3 at most, including one that argues against the obvious \
 idea. Reply with one JSON object only: {"reading": "the condition in one or two sentences", "consult": ["exact names"]}
 
 Library: """
@@ -81,4 +81,4 @@ def choose(router, facts: str, cancel=None) -> tuple[str, list[str]]:
         if hit and hit not in names:
             names.append(hit)
     log.info("%s reads: %s; looks up %s", brain.name, got.get("reading"), names)
-    return str(got.get("reading") or ""), names[:4]
+    return str(got.get("reading") or ""), names[:3]
