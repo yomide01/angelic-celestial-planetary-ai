@@ -66,6 +66,9 @@ def register(t: Tool):
 # answers, and small models with tight per-minute limits can take part). A pattern that misses is not a dead end:
 # the brain can still ask for the set with `use_tools`.
 GROUPS = {
+    "video": ("watch videos (files or links) with eyes and ears, work the player, cut clips, edit a finished video with captions and music",
+              r"\b(videos?|clips?|youtu\w*|tik ?tok|reels?|shorts|footage|movies?|film|trailer|vlog|mp4|captions?|subtitles?|"
+              r"edit(ing)? (the |my |a |this )?(video|clip|footage)|montage|watch (this|the|a|it|my)|fast.?forward|rewind)\b"),
     "windows": ("ready Windows skills: Wi-Fi, Bluetooth, hotspot, dark mode, startup apps, health check, crashes, why it slept, "
                 "search inside files, Recycle Bin, printers, read text in a picture",
                 r"\b(wi-?fi|bluetooth|hotspot|internet|network|connect(ion|ed)?|dark mode|light mode|start ?up|health|check.?up|crash\w*|"
@@ -188,7 +191,7 @@ def use_tools(ctx, set: str):
 # How long a tool may run before the agent gives up on it (seconds). Long-running tools get more.
 TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "browser": 150, "find_files": 150, "market": 480,
             "google": 330, "look_at_screen": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120,
-            "ask_user": 660, "code_agent": 4000, "subagents": 3000, "windows_skills": 620, "code_check": 600, "computer": 90}
+            "ask_user": 660, "code_agent": 4000, "subagents": 3000, "windows_skills": 620, "video": 2400, "code_check": 600, "computer": 90}
 
 
 def _timeout(name: str, args: dict) -> float:
@@ -354,7 +357,7 @@ def load_builtin_tools():
     from . import apps, browser, files, memory_tools, orchestration, power, screen, selftools, shell, system, web  # noqa: F401,E501
     import importlib
     for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "pc_settings", "desktop", "productivity",
-                "computer", "code_agent", "documents", "subagents", "windows_skills"):  # optional: a missing package mustn't stop Junior
+                "computer", "code_agent", "documents", "subagents", "windows_skills", "video"):  # optional: a missing package mustn't stop Junior
         try:
             importlib.import_module(f"{__name__}.{mod}")
         except Exception as e:

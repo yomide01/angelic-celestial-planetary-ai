@@ -31,7 +31,7 @@ BROWSER_ASK = re.compile(r"\b(in|on|with|use|using|open|inside) (your|ur|the|jun
 SMALL_PROMPT = 12000      # a model whose requests must stay below this gets the short prompt and tool list
 SMALL_TOOLS = 2700        # ...and at most this many tokens of tools
 # when a small model can't have every matching set, these go first (the more specific the set, the earlier)
-GROUP_ORDER = ["trading", "team", "windows", "google", "camera", "media", "pc", "productivity", "coding", "documents", "browser", "files",
+GROUP_ORDER = ["trading", "video", "team", "windows", "google", "camera", "media", "pc", "productivity", "coding", "documents", "browser", "files",
                "self", "desktop", "computer"]
 # How finished actions are kept in history. It is moved out of the assistant's own words before a model sees it
 # (models copied it into their answers).

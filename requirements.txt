@@ -55,3 +55,7 @@ winrt-Windows.Globalization
 winrt-Windows.Graphics.Imaging
 winrt-Windows.Media.Ocr
 winrt-Windows.Storage.Streams
+
+# video: watch links, cut and edit (free, open source; brings its own FFmpeg)
+yt-dlp
+imageio-ffmpeg
