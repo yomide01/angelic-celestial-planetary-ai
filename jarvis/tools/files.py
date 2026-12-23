@@ -45,14 +45,30 @@ def list_folder(ctx, path: str, pattern: str = ""):
     p = resolve(path)
     if not p.is_dir():
         return f"Not a folder: {p}"
-    rows = []
-    for e in sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
-        if pattern and not fnmatch.fnmatch(e.name.lower(), pattern.lower()):
-            continue
+    rows, pattern = [], (pattern or "").replace("\\", "/").strip().lower()
+    deep = "**" in pattern or "/" in pattern              # "**/*.webp": look inside the folders too
+    if deep:
+        found = []
+        for root, dirs, names in os.walk(p):
+            dirs[:] = [d for d in dirs if d.lower() not in ("node_modules", ".git", ".venv", "__pycache__")]
+            found += [Path(root) / n for n in names]
+            if len(found) > 20000:
+                break
+        tail = pattern.replace("**/", "")
+        items = [e for e in sorted(found, key=lambda x: str(x).lower())
+                 if fnmatch.fnmatch(e.relative_to(p).as_posix().lower(), pattern.replace("**/", "*")) or
+                 "/" not in tail and fnmatch.fnmatch(e.name.lower(), tail)]
+    else:
+        everything = sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+        items = [e for e in everything if not pattern or fnmatch.fnmatch(e.name.lower(), pattern)]
+    if pattern and not items:
+        return f"Nothing in {p} matches {pattern!r}, but the folder isn't necessarily empty: list it without a pattern."
+    for e in items:
         try:
             st = e.stat()
             when = datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
-            rows.append(f"[folder] {e.name}  ({when})" if e.is_dir() else f"{e.name}  {_size(st.st_size)}  ({when})")
+            name = e.relative_to(p).as_posix() if deep else e.name
+            rows.append(f"[folder] {name}  ({when})" if e.is_dir() else f"{name}  {_size(st.st_size)}  ({when})")
         except OSError:
             rows.append(e.name)
         if len(rows) >= 300:
