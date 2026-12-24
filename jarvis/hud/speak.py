@@ -322,6 +322,20 @@ class Speaker:
             old.unlink(missing_ok=True)
         return str(path)
 
+    def play_page(self, page: str, seconds: float) -> str:
+        """A recorded song on its own web page: "all", "stopped" or "silent" (see acemusic.play)."""
+        from . import acemusic
+        self._stop.clear()
+        self.speaking, self.now_saying = True, ""
+        try:
+            return acemusic.play(page, seconds, self._stop.is_set)
+        except Exception as e:
+            log.info("the song's page didn't play: %s", e)
+            return "silent"
+        finally:
+            self.speaking = False
+            self.on_level(0.0)
+
     def play_song(self, pcm: np.ndarray, sr: int, style: str) -> bool:
         """A song that is ready. False = you stopped it."""
         self._stop.clear()

@@ -93,7 +93,13 @@ def wanted(text: str) -> bool:
     return bool(_SING.match(t)) and not _REAL.search(t)
 
 
-def _prompt(text: str, history: str, owner: str, who: str) -> str:
+_SHORT = "The song: [Verse] 4 lines, [Hook] 2 lines, [Verse] 4 new lines, [Hook] the same 2 lines again; the tags stand on lines of their own. "
+_WHOLE = ("The song is a whole one, for a recording studio: [Intro], [Verse 1] 4 lines, [Pre-Chorus] 2 lines, [Chorus] 4 lines, [Verse 2] 4 new lines, [Chorus] the same 4 lines again, [Bridge] 2 or 4 lines, [Chorus] the same 4 lines, [Outro] 1 or 2 lines. "
+          "(Rap: 8 lines in each verse and no pre-chorus.) Each tag stands on a line of its own and says in a few words what the music does there, like [Verse 1 - Tight log drum groove, close vocal] or [Bridge - Drop to piano and voice]. An [Intro - ...] has no words. "
+          "Short answers of the backing singers go in brackets at the end of a line, like (e go better). ")
+
+
+def _prompt(text: str, history: str, owner: str, who: str, whole: bool = False) -> str:
     like = LIKE.get(who)
     return (
         "You write the words of a short original song that a computer voice will sing over a beat right now.\n"
@@ -101,23 +107,23 @@ def _prompt(text: str, history: str, owner: str, who: str) -> str:
         + (f"What was said before (only to understand who and what it is about):\n{history}\n" if history else "")
         + (f"They want it like {who.title()}: write in that manner: {like[3]}. Style: {like[0]}, delivery: {like[1]}. Completely new words: no line, title or catchphrase of a real song.\n" if like else
            "If they name an artist, write in that artist's manner with completely new words, and pick the style that fits the artist.\n")
-        + "The song: [Verse] 4 lines, [Hook] 2 lines, [Verse] 4 new lines, [Hook] the same 2 lines again; the tags stand on lines of their own. To sing: 6 to 9 syllables a line; to rap: 10 to 13.\n"
+        + (_WHOLE if whole else _SHORT) + "To sing: 6 to 9 syllables a line; to rap: 10 to 13.\n"
         "Lines 1 and 2 rhyme, lines 3 and 4 rhyme, and the two hook lines rhyme: real rhymes at the line ends (you / true, light / night). Every line is a natural sentence somebody would really say, with one clear picture; "
         "no lists of nouns, no stage directions. The hook is simple enough to remember after hearing it once. Never rhyme a word with itself, and never add stray sounds to a line.\n"
         "You are the singer, so \"I\" is you. If it is FOR somebody, sing TO that person as \"you\", put their name in the hook and once in a verse, and say what was asked (love, birthday, Christmas, praise). No snow or fireplaces for people in Nigeria: harmattan, jollof, new clothes, family. "
         "If it is for nobody in particular, name nobody. Never write the artist's name in the song. Only facts you were told: invent nothing about a real person. Nothing rude or sexual.\n"
-        "style is one of pop, hiphop, trap, drill, afrobeats, amapiano, afro-amapiano, rnb, gospel, reggae, ballad, lullaby, highlife; take the one that was asked for, else what suits the occasion. beatbox is true only if beatboxing was asked for.\n"
-        'Reply with only JSON: {"title": "...", "for": "the person it is sung to if they asked for one, else empty", "artist": "the artist they named, or empty", "style": "...", "delivery": "auto|sing|rap", "beatbox": false, "lyrics": "[Verse]\\nline\\nline..."}')
+        "style is one of pop, hiphop, trap, drill, phonk, afrobeats, amapiano, afro-amapiano, rnb, gospel, reggae, ballad, lullaby, highlife; take the one that was asked for, else what suits the occasion. beatbox is true only if beatboxing was asked for.\n"
+        'Reply with only JSON: {"title": "...", "for": "the person it is sung to if they asked for one, else empty", "artist": "the artist they named, or empty", "style": "...", ' + ('"sound": "one line for the producer: mood, special instruments, how the song grows and ends; no artist names", ' if whole else "") + '"delivery": "auto|sing|rap", "beatbox": false, "lyrics": "[Verse]\\nline\\nline..."}')
 
 
-def write(router, text: str, history: str = "", owner: str = "the owner", cancel=None) -> dict | None:
+def write(router, text: str, history: str = "", owner: str = "the owner", cancel=None, whole: bool = False) -> dict | None:
     """The song as {title, for, artist, style, delivery, beatbox, lyrics}, or None when no model wrote a usable one."""
     from .core.orchestrator import _json_from
     who, ask = artist(text) or (artist(history) if _DIDNT.match(text) or len(text.split()) <= 6 else ""), None
-    ask = _prompt(text, history, owner, who)
+    ask = _prompt(text, history, owner, who, whole)
     avoid: frozenset = frozenset()
     for _ in range(2):
-        brain, resp = router.complete(lambda b: [{"role": "user", "content": ask}], role="executor", max_tokens=1400, prefer_not=avoid, cancel=cancel)
+        brain, resp = router.complete(lambda b: [{"role": "user", "content": ask}], role="executor", max_tokens=2600 if whole else 1400, prefer_not=avoid, cancel=cancel)
         song = _json_from(resp.choices[0].message.content or "") or {}
         words = str(song.get("lyrics") or "").replace("\\n", "\n").strip()
         lines = [ln for ln in words.splitlines() if ln.strip() and not ln.strip().startswith("[")]
@@ -131,6 +137,21 @@ def write(router, text: str, history: str = "", owner: str = "the owner", cancel
         log.info("%s wrote no usable song", brain.model)
         avoid = avoid | {brain.model}
     return None
+
+
+def short(lyrics: str) -> str:
+    """A whole song cut down to what Junior sings by himself: verse, two lines of the chorus, verse, the chorus again."""
+    from .hud import singer
+    parts: list[list] = []
+    only = re.sub(r"^\s*\[(?:pre|intro|bridge|outro)[^\]]*\][^\[]*", "", re.sub(r"\([^)]*\)", "", lyrics), flags=re.I | re.M)
+    for p, line in singer._sections(only):
+        if not parts or parts[-1][0] != p or p == "verse" and len(parts[-1][1]) >= 4:
+            parts.append([p, []])
+        parts[-1][1].append(line)
+    verses, hook = [x for p, x in parts if p == "verse" and len(x) >= 2][:2], next((x[:2] for p, x in parts if p == "hook"), [])
+    if not verses or not hook:
+        return lyrics
+    return "\n".join("[Verse]\n" + "\n".join(v[:4]) + "\n[Hook]\n" + "\n".join(hook) for v in verses)
 
 
 def feel(name: str) -> tuple[str, str, dict] | None:
@@ -156,18 +177,21 @@ def record(hud, song: dict, text: str):
     sings it himself."""
     import threading
 
-    from .hud import naija, singer, studio
+    from .hud import acemusic, naija, singer, studio
     quit_ = hud.recording = threading.Event()
 
     def run():
         style = singer.style_name(str(song.get("style") or "pop"))
-        pcm = None
+        pcm = page = None
         try:
-            pcm = studio.make(singer._sections(naija.spoken(song["lyrics"])), style, str(song.get("delivery") or "auto"), quit_.is_set, studio.LONG, manner(song.get("artist") or ""))
+            page = acemusic.make(song, style, manner(song.get("artist") or ""), quit_.is_set)
+            if page is None and song.get("lyrics") and not quit_.is_set():
+                song["lyrics"] = short(song["lyrics"])
+                pcm = studio.make(singer._sections(naija.spoken(song["lyrics"])), style, str(song.get("delivery") or "auto"), quit_.is_set, studio.LONG, manner(song.get("artist") or ""))
         except Exception:
             log.exception("recording failed")
         if not quit_.is_set():
-            hud.jobs.put({"kind": "song", "song": song, "text": text, "pcm": pcm, "sr": studio.SR, "style": style, "quit": quit_})
+            hud.jobs.put({"kind": "song", "song": song, "text": text, "pcm": pcm, "page": page, "sr": studio.SR, "style": style, "quit": quit_})
         if hud.recording is quit_:
             hud.recording = None
     threading.Thread(target=run, name="recording", daemon=True).start()
@@ -177,16 +201,23 @@ def perform(hud, job: dict):
     """The recorded song (or his own singing, when the studio couldn't) is played now."""
     song, who = job["song"], str(job["song"].get("for") or "").strip()
     title = str(song.get("title") or "").strip(' "')
-    hud.emit(type="reply", text=f"{'It is ready' if job['pcm'] is not None else 'The studio was not free, so I sing it myself'}: \"{title}\"" + (f", for {who}." if who else "."))
+    page = job.get("page")
+    hud.emit(type="reply", text=f"{'It is ready' if job['pcm'] is not None or page else 'The studio was not free, so I sing it myself'}: \"{title}\"" + (f", for {who}." if who else "."))
     hud.speaker.say(f"{who}, this one is for you." if who else "Here is your song.")
     if hud.speaker._stop.is_set() or job["quit"].is_set():
         return
-    if job["pcm"] is not None:
+    how = hud.speaker.play_page(page["page"], page["seconds"]) if page else ""
+    if page and how != "silent":
+        said = f"[sang the recorded song \"{title}\"" + (f" for {who}" if who else "") + (", all of it" if how == "all" else ", stopped before the end") + f"; it can be heard again at {page['page']}]"
+    elif page:
+        said = f"[the song \"{title}\" is recorded, but its page didn't play]"
+        hud.emit(type="reply", text=f"Its page didn't start playing. You can hear it here: {page['page']}")
+    elif job["pcm"] is not None:
         done = hud.speaker.play_song(job["pcm"], job["sr"], job["style"])
         said = f"[sang the recorded song \"{title}\"" + (f" for {who}" if who else "") + (", all of it" if done else ", stopped before the end") + "]"
     else:
         got = feel(song.get("artist") or "")
-        said = "[" + hud.speaker.sing(song["lyrics"], got[0] if got else job["style"], str(song.get("delivery") or "auto"), like=got[2] if got else None) + "]"
+        said = "[" + hud.speaker.sing(song["lyrics"], got[0] if got else job["style"], str(song.get("delivery") or "auto"), beatbox=song.get("beatbox") is True, like=got[2] if got else None) + "]"
     hud.memory.add_message("assistant", said)
 
 

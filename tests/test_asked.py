@@ -163,6 +163,8 @@ def test_a_recorded_song(monkeypatch):
     from jarvis.hud import studio
     asked, said = [], []
     song = {"title": "Rise", "for": "Eunice", "artist": "burna boy", "style": "afrobeats", "delivery": "sing", "lyrics": "[Verse]\nEunice my dear\nI sing for you here\n[Hook]\nEunice my star\nshine where you are"}
+    from jarvis.hud import acemusic
+    monkeypatch.setattr(acemusic, "ready", lambda: False)
     monkeypatch.setattr(studio, "make", lambda sections, style, delivery, stopped, patience, manner: asked.append((sections, patience, manner)) or np.zeros((studio.SR, 2), np.int16))
     sp = N(say=said.append, _stop=N(is_set=lambda: False), play_song=lambda pcm, sr, style: said.append("song") or True)
     hud = N(jobs=queue.Queue(), recording=None, emit=lambda **e: None, speaker=sp, memory=N(add_message=lambda who, t: said.append(t)))
@@ -224,3 +226,113 @@ def test_hurry():
     assert songs.in_a_hurry("sing me a short song") and songs.in_a_hurry("sing for me now now")
     assert not songs.in_a_hurry("sing a short song for my friend, no rush, record it properly")
     assert not songs.in_a_hurry("sing for my sister")
+
+
+WHOLE = """[Intro - Guitar]
+[Verse 1 - Close vocal]
+one a
+one b
+one c
+one d
+[Pre-Chorus]
+pre a
+pre b
+[Chorus - Full band]
+hook a (yeah)
+hook b
+hook c
+hook d
+[Verse 2]
+two a
+two b
+two c
+two d
+[Chorus]
+hook a
+hook b
+hook c
+hook d
+[Outro]
+bye"""
+
+
+def test_a_whole_song_cut_down_for_his_own_voice():
+    assert songs.short(WHOLE) == "[Verse]\none a\none b\none c\none d\n[Hook]\nhook a\nhook b\n[Verse]\ntwo a\ntwo b\ntwo c\ntwo d\n[Hook]\nhook a\nhook b"
+    assert "phonk" in songs._prompt("phonk please", "", "x", "", True) and "[Bridge]" in songs._prompt("sing", "", "x", "", True) and "[Bridge]" not in songs._prompt("sing", "", "x", "")
+
+
+def _studio(monkeypatch, answers):
+    from jarvis.hud import acemusic, studio
+    sent, rested = [], []
+
+    class S:
+        def __init__(self, name): pass
+        def open(self): return self
+
+        def call(self, tool, args=None):
+            sent.append((tool, args))
+            a = answers[tool].pop(0) if isinstance(answers[tool], list) else answers[tool]
+            if isinstance(a, Exception):
+                raise a
+            return {"text": "", "data": a}
+    monkeypatch.setattr(acemusic.mcp_link, "Server", S)
+    monkeypatch.setattr(acemusic.mcp_link, "signed_in", lambda n: True)
+    monkeypatch.setattr(acemusic.net, "offline", lambda: False)
+    monkeypatch.setattr(studio, "resting", lambda p="": 0)
+    monkeypatch.setattr(studio, "_rest", lambda p, s, why: rested.append((p, s, why)))
+    monkeypatch.setattr(acemusic.time, "sleep", lambda s: None)
+    return acemusic, sent, rested
+
+
+def test_ace_music_makes_the_song(monkeypatch):
+    a, sent, rested = _studio(monkeypatch, {"create_song": {"songs": [{"id": "1"}, {"id": "2"}]}, "get_song": [
+        {"songs": [{"id": "1", "status": "ready", "duration_sec": 90, "song_page": "p1"}, {"id": "2", "status": "rendering"}]},
+        {"songs": [{"id": "1", "status": "ready", "duration_sec": 90, "song_page": "p1"}, {"id": "2", "status": "ready", "duration_sec": 140, "song_page": "p2"}]}]})
+    got = a.make({"title": "Rise", "style": "drill", "delivery": "rap", "lyrics": "[Hook - Loud]\nI go rise"}, "drill", "calm confident flow")
+    assert got == {"page": "p2", "seconds": 140.0} and not rested
+    ask = sent[0][1]
+    assert ask["lyrics"].startswith("[Chorus - Loud]") and "drill" in ask["style"] and "calm confident flow" in ask["style"] and len(ask["style"]) <= 1000
+
+
+def test_ace_music_out_of_credits_rests_until_they_are_back(monkeypatch):
+    import datetime
+    at = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=5)).isoformat().replace("+00:00", "Z")
+    a, _, rested = _studio(monkeypatch, {"create_song": RuntimeError("insufficient_credits"), "get_account": {"credits_refill_at": at}})
+    assert a.make({"lyrics": "[Verse]\nla", "style": "pop"}, "pop") is None
+    assert rested[0][0] == "ace-music" and abs(rested[0][1] - 5 * 3600) < 120
+
+
+def test_every_style_has_a_sound():
+    from jarvis.hud import acemusic
+    for s in ("pop", "hiphop", "trap", "drill", "phonk", "afrobeats", "amapiano", "afro-amapiano", "rnb", "gospel", "reggae", "ballad", "lullaby", "highlife"):
+        c = acemusic.caption({"style": s, "delivery": "auto"}, "pop")
+        assert len(c) < 1000 and "vocal" in c, s
+    assert "no instruments" in acemusic.caption({"beatbox": True}, "hiphop")
+
+
+def test_a_song_plays_on_its_page_until_it_ends_or_is_stopped(monkeypatch):
+    from jarvis.hud import acemusic
+    monkeypatch.setattr(acemusic.time, "sleep", lambda s: None)
+
+    class B:
+        def __init__(self, seen): self.seen, self.did = list(seen), []
+        def open(self, p): self.did.append(p)
+        def click(self, t): self.did.append(t)
+
+        def js(self, s, timeout=5):
+            if "a.pause()" in s:
+                return self.did.append("pause")
+            return self.seen.pop(0) if len(self.seen) > 1 else self.seen[0]
+    page = "https://acemusic.ai/song/abc"
+    b = B([{"t": 0.5, "on": True}, {"t": 1, "on": True}, {"t": 90, "on": False, "ended": True}])
+    assert acemusic.play(page, 90, lambda: False, b) == "all" and b.did == [page, "Play"]
+    b, n = B([{"t": 0.5, "on": True}]), []
+    assert acemusic.play(page, 90, lambda: n.append(1) or len(n) > 4, b) == "stopped" and b.did[-1] == "pause"
+    assert acemusic.play(page, 90, lambda: False, B([{"t": 0, "on": False}])) == "silent"
+    assert acemusic.play("https://elsewhere.example/song/abc", 90, lambda: False, B([None])) == "silent"
+
+
+def test_a_line_that_starts_like_a_title_is_still_sung():
+    from jarvis.hud import singer
+    got = singer._sections("Verse 1:\nBridge over the river\n(Chorus)\nHook me up tonight\n[Verse 2 - soft]\nVerse by verse we go")
+    assert got == [("verse", "Bridge over the river"), ("hook", "Hook me up tonight"), ("verse", "Verse by verse we go")]

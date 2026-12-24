@@ -69,7 +69,7 @@ STYLES: dict[str, dict] = {
 ALIASES = {"happy": "pop", "sad": "ballad", "slow": "ballad", "calm": "lullaby", "soft": "lullaby", "love": "rnb", "rap": "hiphop",
            "hip-hop": "hiphop", "hip hop": "hiphop", "boom bap": "hiphop", "afro": "afrobeats", "afrobeat": "afrobeats",
            "afropop": "afrobeats", "afro amapiano": "afro-amapiano", "afropiano": "afro-amapiano", "piano": "amapiano", "r&b": "rnb",
-           "worship": "gospel", "praise": "gospel", "juju": "highlife", "dancehall": "reggae", "birthday": "pop"}
+           "phonk": "trap", "uk drill": "drill", "worship": "gospel", "praise": "gospel", "juju": "highlife", "dancehall": "reggae", "birthday": "pop"}
 
 
 def style_name(s: str) -> str:
@@ -640,9 +640,10 @@ def _sections(lyrics: str) -> list[tuple[str, str]]:
     out, part = [], "verse"
     for ln in re.split(r"\n+|(?<=\S)\s+/\s+", lyrics):
         ln = re.sub(r"[*_#>`\"]", "", ln).strip()
-        tag = re.fullmatch(r"[\[(]?\s*(intro|verse|hook|chorus|bridge|outro|pre-?chorus|refrain)\b[^\])]*[\])]?:?", ln, re.I)
+        # a title is in brackets, or stands alone ("Verse 2:"); "Bridge over the river" is a line to sing
+        tag = re.fullmatch(r"[\[(]\s*(intro|verse|hook|chorus|bridge|outro|pre-?chorus|refrain)\b[^\])]*[\])]?:?|(intro|verse|hook|chorus|bridge|outro|pre-?chorus|refrain)\s*\d*\s*:?", ln, re.I)
         if tag:
-            part = "hook" if tag[1].lower() in ("hook", "chorus", "refrain") else "verse"
+            part = "hook" if (tag[1] or tag[2]).lower() in ("hook", "chorus", "refrain") else "verse"
         elif re.search(r"\w", ln):
             out.append((part, re.sub(r"\[[^\]]*\]", "", ln).strip()))
     return [(p, ln) for p, ln in out if re.search(r"\w", ln)][:24]

@@ -176,17 +176,19 @@ def _song(run, m):
         return None
     lately = [h for h in ctx.memory.recent_messages(8) if h["role"] == "user"][-4:]
     ctx.extra["hud"].set_state("thinking", "Writing the song")
-    song = songs.write(router, run.text, "\n".join(f"- {str(h['content'])[:240]}" for h in lately), str(ctx.cfg.get("assistant", {}).get("user_name") or "the owner"), cancel=ctx.cancel)
+    from .hud import acemusic, studio
+    rec = ctx.extra["hud"].speaker.sing_studio and not songs.in_a_hurry(run.text) and (acemusic.ready() or studio.ready(slow=True))
+    song = songs.write(router, run.text, "\n".join(f"- {str(h['content'])[:240]}" for h in lately), str(ctx.cfg.get("assistant", {}).get("user_name") or "the owner"), cancel=ctx.cancel,
+                       whole=rec and acemusic.ready())
     if not song:
         return None
     if ctx.cancel is not None and ctx.cancel.is_set():
         return "Okay, I stopped."
-    from .hud import studio
-    if ctx.extra["hud"].speaker.sing_studio and not song.get("beatbox") and not songs.in_a_hurry(run.text) and studio.ready(slow=True):
+    if rec and (acemusic.ready() or not song.get("beatbox")):
         songs.record(ctx.extra["hud"], song, run.text)
         who = str(song.get("for") or "").strip()
         return (("You're right, I hadn't sung. " if songs._DIDNT.match(run.text) else "") + f"The words are ready: \"{song.get('title') or 'your song'}\"" + (f", for {who}" if who else "")
-                + ". I'm recording it properly now. It takes about three minutes, and I'll play it as soon as it's done. You can ask me other things meanwhile.")
+                + ". I'm recording it properly now. It takes a minute or two, and I'll play it as soon as it's done. You can ask me other things meanwhile.")
     out = run("sing", {"lyrics": song["lyrics"], "style": str(song.get("style") or "pop"), "delivery": song.get("delivery") if song.get("delivery") in ("auto", "sing", "rap") else "auto",
                        "beatbox": song.get("beatbox") is True, "like": song.get("artist") or ""})
     if not out.startswith("Done out loud"):
