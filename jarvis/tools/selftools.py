@@ -38,6 +38,24 @@ def self_status(ctx):
     return "\n".join(lines)
 
 
+_BODY = {"orb": "turn into the orb", "figure": "turn into the angel", "stay still": "stay still", "move again": "you can move", "leave me alone": "leave me alone",
+         "wave": "wave", "sit": "sit down", "stand": "stand up", "dance": "dance", "stretch": "stretch", "come here": "come here", "go to the corner": "go away"}
+
+
+@tool("my_body", "Your own body on the user's screen: turn into the orb or back into the floating figure, move, hold still. Use it for anything they "
+      "ask about how YOU look or move there (\"be an orb\", \"stop walking about\").",
+      {"do": {"type": "string", "enum": list(_BODY)}}, ["do"])
+def my_body(ctx, do: str):
+    he = ctx.extra.get("character")
+    if he is None:
+        return "Error: my figure isn't running right now, so I'm the orb."
+    if do not in _BODY:
+        return "Error: do is one of " + ", ".join(_BODY)
+    if he.form != "man" and do not in ("orb", "figure", "leave me alone"):
+        he.heard(_BODY["figure"])
+    return he.heard(_BODY[do]) or "That's how I am already."
+
+
 def _skill_preview(a, ctx):
     from . import ask_if
     return ask_if(ctx, "ask_before_new_skills", f"Junior wants to add a new skill '{a.get('name')}': {a.get('description')}\n"

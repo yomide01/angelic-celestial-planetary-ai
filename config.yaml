@@ -2,7 +2,7 @@
 assistant:
   name: AAT Junior
   short_name: Junior       # what it mostly calls itself
-  user_name: ""            # what Junior should call you
+  user_name: Ayomide            # what Junior should call you
   instant_answers: true    # battery, time, volume, "open Notepad"...: done at once, without an AI model
   max_tool_steps: 30       # most actions Junior may take for one request
   history_messages: 16     # recent chat messages sent along with each request (fewer = fewer rate limits)
@@ -200,10 +200,10 @@ hud:
   trigger_model: tiny.en        # small offline model that listens for the name (on this laptop only)
   follow_up_seconds: 5          # before Junior knows your voice: listen this long for a follow-up (0 = off)
   voice_id: true                # recognise YOUR voice (offline voiceprint, learns as you use it)
-  voice_id_threshold: 0.5       # higher = stricter about it being you (0.4-0.7)
+  voice_id_threshold: 0.4       # measured: your voice scores 0.54-0.85, ten other voices at most 0.33
   only_my_voice: true           # once it knows your voice, ignore other people (even if they say "Junior")
   commands_without_name: true   # in your voice, "open Chrome" / "what's the time" work without "Junior"
-  conversation_seconds: 60      # after an answer, keep talking (in your voice) without saying "Junior"
+  conversation_seconds: 180     # after any answer (spoken or typed), keep talking without saying "Junior"
   end_of_speech_seconds: 1.4    # how long a pause means you've finished speaking (raise it if you get cut off)
   max_request_seconds: 40       # longest single spoken request
   vad: true                     # spot speech with Silero (offline, ships with faster-whisper) instead of loudness
@@ -257,6 +257,7 @@ voice:
   stt_api_key_env: GROQ_API_KEY     # speech-to-text runs on Groq's free Whisper
   stt_base_url: https://api.groq.com/openai/v1
   stt_model: whisper-large-v3        # the most accurate Whisper (better with accents than -turbo)
+  stt_fallback_model: whisper-large-v3-turbo   # its own 100 free recordings, when the first one's are used up
   language: en
   vocabulary: [MT5, MetaTrader, TradingView, XAUUSD, gold, EURUSD, VS Code, PowerShell, SaaS, Gmail, Google Drive]
   tts_rate: 185                     # speaking speed

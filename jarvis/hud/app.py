@@ -1023,6 +1023,18 @@ class Hud:
         self.listener.resume()
         self.set_state("idle")
 
+    def on_other_voice(self):
+        self.emit(type="reply", text="I heard my name, but the voice didn't sound like yours, so I left it. If that was you, say or type "
+                                     "\"learn my voice\" and I'll learn it again.")
+
+    def on_unclear(self, text: str):
+        """Without internet the laptop's own small model listens; what it isn't sure of is asked again, not done."""
+        self.emit(type="reply", text=f"I didn't catch that properly. It sounded like \"{text[:120]}\". Please say it again, or type it.")
+        self.listener.keep_open()
+        self.listener.resume()
+        if not self.busy:
+            self.set_state("idle")
+
     def on_heard_error(self, msg: str):
         if not self.busy:
             self.listener.resume()
@@ -1057,6 +1069,7 @@ class Hud:
 
     def _quick_reply(self, text: str, voice: bool):
         """Answer straight away (no AI needed), even in the middle of a task."""
+        self.listener.keep_open()
         self.emit(type="reply", text=text)
         self.memory.add_message("assistant", text)
         self.listener.resume()
@@ -1291,6 +1304,7 @@ class Hud:
                 runtime.resume()          # a "wait" never outlives the task it paused
                 self._current = None
                 self.replying = False
+                self.listener.keep_open()          # whatever I just said or did, you can answer without my name
                 self.leave_stealth()
                 self.busy = False
             if self.listener.barging:

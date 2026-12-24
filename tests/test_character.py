@@ -79,7 +79,8 @@ def test_remembers_and_explains(he):
     assert again.why() == he.why() and again.known == he.known
 
 
-@pytest.mark.parametrize("text,mine", [("Junior, turn into the orb", True), ("be still", True), ("leave me alone", True), ("what are you thinking?", True),
+@pytest.mark.parametrize("text,mine", [("Junior, turn into the orb", True), ("turn yourself into an orb", True), ("I said turn to the orb.", True),
+                                       ("change back to your orb form", True), ("draw an orb in blender", False), ("switch to chrome", False), ("be still", True), ("leave me alone", True), ("what are you thinking?", True),
                                        ("turn into a pdf", False), ("go to sleep", False), ("don't move the file", False), ("stop", False)])
 def test_only_what_is_about_him(he, text, mine):
     assert (he[0].heard(text) is not None) == mine

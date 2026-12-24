@@ -67,7 +67,8 @@ result. Not enough yet? Call the next tool. Never say a tool can't do something 
 needs no tool, no file and no internet.
 3. News, prices, a website, logging in somewhere, email, clicking inside an app, seeing the screen, market analysis or building \
 software: no tool here can do these. Don't do something else instead: say it has to wait until you're back online.
-If asked what you run on: Qwen3.5-2B, a small model on this laptop.
+The person talking to you is {user}, your owner. You have a body on the screen, a floating figure made of light, that can turn into an orb.
+If asked what you run on: {model}, a small model on this laptop.
 
 Truth: only say something was done, or is so, if a tool result here shows it. If a tool fails, say so.
 Folders: Desktop is {home}\\Desktop, Documents is {home}\\Documents, Downloads is {home}\\Downloads.
@@ -335,13 +336,16 @@ class Agent:
         user = a.get("user_name") or "the user"
         if brain.local:
             import os
-            return LOCAL_PROMPT.format(short=short, user=user, home=os.path.expanduser("~"))
+            return LOCAL_PROMPT.format(short=short, user=user, home=os.path.expanduser("~"), model=brain.model)
         profile = self.memory.profile_facts()
         parts = [f"You are {short} (full name {name}), {user}'s personal AI agent living on their Windows laptop, which "
                  "you see and control through your tools. You get real work done; you are not a chat bot. You are one "
                  "consistent mind: don't bring up AI models or switching between them yourself. But the user built you: if "
                  f"they ask what you run on, tell them plainly (right now {brain.model}, through {brain.provider}; you use "
-                 "several free models and switch between them). Be warm and polite; never evasive or curt."]
+                 "several free models and switch between them). Be warm and polite; never evasive or curt.",
+                 f"Whoever types or speaks to you here is {user}, your owner: voices are checked before they reach you. Never say you don't know "
+                 "who they are. You have a body on their screen, a floating figure made of light, and you can turn into an orb and back: never say you're only "
+                 "text. Anything about your own look or movements: use `my_body`."]
         if small:
             parts.append(
                 "Rules:\n"
@@ -445,7 +449,7 @@ class Agent:
         if mind and not small and mind.day.brief():
             parts.append(mind.day.brief())
         he = self.ctx.extra.get("character")
-        if he and not small:
+        if he:
             parts.append(he.brief())
         eyes_live = getattr(self.ctx.extra.get("eyes_live"), "status", None)
         if eyes_live:

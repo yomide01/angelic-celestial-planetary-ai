@@ -40,7 +40,17 @@ COMMAND = re.compile(
     r"update|install|uninstall|download|upload|create|make|build|write|read|send|email|reply|remind|schedule|"
     r"go|navigate|browse|take|analy[sz]e|trade|buy|sell|code|run|explain|summari[sz]e|translate|call|text|"
     r"mute|unmute|volume|increase|decrease|delete|move|copy|rename|save|print|record|scroll|click|type|"
-    r"cancel|minimi[sz]e|maximi[sz]e|switch|connect|disconnect|learn|remember|forget)\b", re.I)
+    r"cancel|minimi[sz]e|maximi[sz]e|switch|connect|disconnect|learn|remember|forget|sing|rap|dance|wave|sit|stand|come|"
+    r"help|add|edit|draw|design|fix|change|use|watch|listen|say|repeat|continue|carry|finish|test|compare|calculate|solve|"
+    r"count|clean|clear|empty|zip|unzip|extract|follow|wake|wait|let me|teach|clip|render|transform|become|be|which|whose|"
+    r"should|have you|i want|i need|i'?d like|good (?:morning|afternoon|evening|night)|hello|hi)\b", re.I)
+
+# In your voice but not after an answer and not starting like a request: is it said to Junior? (Judged on the full transcript.)
+TO_JUNIOR = re.compile(r"\b(jun(?:ior|iour|io|yer|ya)|you|your|you'?re|yourself|u|ur)\b|\?\s*$", re.I)
+
+
+def addressed(text: str) -> bool:
+    return bool(COMMAND.match(text) or TO_JUNIOR.search(text))
 
 
 # While Junior is working, these (in YOUR voice) are heard without "Junior" first: you're correcting or stopping it.
@@ -66,6 +76,21 @@ def find_trigger(text: str) -> str | None:
     return text[m.end():].lstrip(" ,.!?").strip()
 
 
+def voice_part(audio: np.ndarray) -> np.ndarray:
+    """The talking in it, without the silence around it (that blurs the voiceprint); never under 0.9 s."""
+    n = len(audio) // FRAME
+    if n < 13:
+        return audio
+    loud = np.sqrt((audio[:n * FRAME].astype(np.float32).reshape(n, FRAME) ** 2).mean(axis=1)) > 40
+    at = np.nonzero(loud)[0]
+    if not len(at):
+        return audio
+    a, z = max(0, at[0] - 1), min(n, at[-1] + 2)
+    if z - a < 12:
+        a, z = max(0, z - 12), max(z, min(n, 12))
+    return audio[a * FRAME:z * FRAME]
+
+
 class Listener:
     def __init__(self, hud, cfg: dict):
         h = cfg.get("hud", {})
@@ -84,6 +109,7 @@ class Listener:
         self._whisper = None
         self._trigger = None
         self._lock = threading.Lock()
+        self.unclear = False                  # the laptop's own model wasn't sure what it heard
         self._early: tuple | None = None      # (speech frames so far, box): a transcript started during your pause
         self.stats = {"frames": 0, "loud": 0, "peak": 0.0, "phrases": 0, "checked": 0, "names": 0,
                       "you": 0, "others": 0}
@@ -92,6 +118,9 @@ class Listener:
         self.only_my_voice = bool(h.get("only_my_voice", True))
         self.commands_without_name = bool(h.get("commands_without_name", True))
         self.convo_seconds = float(h.get("conversation_seconds", 60))
+        self.others_at = 0.0                  # when somebody else was last heard talking in the room
+        self.told_at = -1e9                   # when I last said that I heard my name in another voice
+        self.unsure = False                   # recording something that may not be meant for me: say nothing until I know
         self.convo_until = 0.0                # until then, you can keep talking without saying "Junior"
         self.cap: list[np.ndarray] | None = None
         self.ring: collections.deque = collections.deque(maxlen=400)   # last ~32 s of audio: (index, frame, loud)
@@ -200,7 +229,7 @@ class Listener:
             self.t0 = time.time()
             self.voiced = 0
             self.silent = 0.0
-            self._early = None
+            self._early, self.unsure = None, False
             self.follow_up = follow_up
             self.no_speech_timeout = float(self.hud.hcfg.get("follow_up_seconds", 5)) if follow_up else 7.0
             self.mode = "record"
@@ -213,10 +242,15 @@ class Listener:
         if self.mode == "record":
             self.mode = "wake"
 
+    def keep_open(self):
+        """We are talking (by voice or typing): for a while everything you say is for me, without my name."""
+        if self.convo_seconds > 0:
+            self.convo_until = time.time() + self.convo_seconds
+
     def after_reply(self) -> bool:
         """After a spoken answer: keep the conversation open. Returns True if it started a recording."""
         if self.vid is not None and self.vid.enrolled and self.convo_seconds > 0:
-            self.convo_until = time.time() + self.convo_seconds  # just keep talking (in your voice)
+            self.keep_open()                                     # just keep talking (in your voice)
             self.resume()
             return False
         self.begin(follow_up=True, sound=False)                # no voiceprint yet: short follow-up window
@@ -275,7 +309,7 @@ class Listener:
             log.exception("VAD failed; using loudness from now on")
             self.vad = None
             return rms > threshold
-        speech = rms > 0.002 and (p > 0.5 or (self.speech_prev and p > 0.3))
+        speech = rms > 0.001 and (p > 0.5 or (self.speech_prev and p > 0.3))
         self.speech_prev = speech
         return speech
 
@@ -423,9 +457,11 @@ class Listener:
             owner, score, emb = None, None, None
             if self.vid is not None:
                 try:
-                    owner, score, emb = self.vid.is_owner(audio)
+                    owner, score, emb = self.vid.is_owner(voice_part(audio))
                 except Exception:
                     log.exception("voice ID failed")
+            if owner is False and score < 0.3 and len(audio) > SR * 1.5:
+                self.others_at = time.time()
             if owner is not None:
                 self.stats["you" if owner else "others"] += 1
             log.debug("phrase check: %r (voice score %s)", text, None if score is None else round(score, 2))
@@ -434,23 +470,39 @@ class Listener:
             if owner is False and self.only_my_voice:
                 if rest is not None:
                     log.info("heard my name, but not in my owner's voice (score %.2f): ignored", score)
+                    if time.time() - self.told_at > 600:
+                        self.told_at = time.time()
+                        self.hud.on_other_voice()
+                elif time.time() < self.convo_until:
+                    log.info("another voice (score %.2f) while we talk: ignored", score)
                 continue
-            in_convo = owner is True and time.time() < self.convo_until
+            talking = time.time() < self.convo_until
+            in_convo = talking and (owner is True or score is None and self.vid is not None and self.vid.enrolled)     # (a word too short to judge: "yes")
             command = owner is True and self.commands_without_name and COMMAND.match(text) is not None
+            unsure = owner is True and self.commands_without_name and not command and rest is None and len(re.findall(r"\w+", text)) >= 2 \
+                and (not in_convo or time.time() - self.others_at < 20)          # you may be talking to somebody else
             if self.hud.busy:
                 # mid-task, only "Junior ..." or a clear correction ("no wait, I meant...", "stop") interrupts,
                 # so chatting with someone else in the room doesn't cancel the work
-                in_convo = False
-                command = owner is True and CORRECTION.match(text) is not None
-            if rest is None and not in_convo and not command:
+                from .. import instant
+                in_convo = unsure = False
+                command = owner is True and (CORRECTION.match(text) is not None or instant.is_side_request(text))
+            if unsure:
+                from ..voice import stt_left
+                if stt_left(self.cfg) <= 30:
+                    unsure = False                     # few recordings left: only what surely is for me
+                    if not in_convo:
+                        continue
+            if rest is None and not in_convo and not command and not unsure:
                 continue
             if rest is not None and self.vid is not None and (owner is True or not self.vid.enrolled):
                 self.vid.learn(emb)  # every request by name sharpens the voiceprint
             self.mode = "busy"
             if rest is None:
                 # your voice, mid-conversation or clearly a request: no name needed
-                log.info("heard my owner (%s, score %.2f)", "conversation" if in_convo else "request", score)
-                self._continue(start, strip_name=False)
+                log.info("heard my owner (%s, score %s)", "maybe for me" if unsure else "conversation" if in_convo else "request",
+                         "too short" if score is None else round(score, 2))
+                self._continue(start, strip_name=False, unsure=unsure)
                 continue
             log.info("heard my name (%r)", text[:60])
             if len(re.findall(r"\w+", rest)) >= 2 or len(audio) > SR * 2:
@@ -460,7 +512,7 @@ class Listener:
                 self.hud.on_trigger(with_request=False)
                 self.begin()
 
-    def _continue(self, start: int, strip_name: bool):
+    def _continue(self, start: int, strip_name: bool, unsure: bool = False):
         """A request has begun: carry on recording from where the phrase started (nothing said meanwhile is lost)
         until you pause for end_of_speech_seconds."""
         with self._lock:
@@ -476,10 +528,11 @@ class Listener:
             self.silent = trailing * FRAME / SR
             self._early = None
             self.follow_up = False
-            self.strip_name = strip_name
+            self.strip_name, self.unsure = strip_name, unsure
             self.no_speech_timeout = 7.0
             self.mode = "record"
-        self.hud.set_state("listening")
+        if not unsure:
+            self.hud.set_state("listening")
 
     def _record_frame(self, frame, rms, speech: bool):
         with self._lock:
@@ -508,10 +561,11 @@ class Listener:
             audio = np.concatenate(self.buf)
             follow, strip = self.follow_up, self.strip_name
             self.strip_name = False
+            unsure, self.unsure = self.unsure, False
             self.barging = False
             self._early = None
         self.hud.level(0.0)
-        threading.Thread(target=self._finish, args=(audio, heard, follow, strip, ready), daemon=True).start()
+        threading.Thread(target=self._finish, args=(audio, heard, follow, strip, ready, unsure), daemon=True).start()
 
     def _start_early(self, audio: np.ndarray) -> dict:
         box: dict = {"done": threading.Event()}
@@ -530,12 +584,14 @@ class Listener:
         return box
 
     def _finish(self, audio: np.ndarray, heard: bool, follow_up: bool, strip_name: bool = False,
-                early: dict | None = None):
+                early: dict | None = None, unsure: bool = False):
         if not heard:
             self.hud.on_heard_nothing(follow_up)
             return
-        chime(False)
-        self.hud.set_state("thinking", "Understanding")
+        if not unsure:
+            chime(False)
+            self.hud.set_state("thinking", "Understanding")
+        self.unclear = False
         try:
             if early is not None:
                 early["done"].wait(12)
@@ -547,9 +603,17 @@ class Listener:
         if strip_name:
             rest = find_trigger(text)
             text = rest if rest is not None else text
-        if text.strip().lower() in HALLUCINATIONS:
+        if text.strip().lower() in HALLUCINATIONS or not text.strip():
             self.hud.on_heard_nothing(follow_up)
             return
+        if unsure and (self.unclear or not addressed(text)):
+            log.info("you were talking, but not to me")            # (what was said isn't kept)
+            self.hud.on_heard_nothing(follow_up)
+            return
+        if self.unclear:                                 # better to ask again than to do something you never said
+            self.hud.on_unclear(text)
+            return
+        self.keep_open()
         self.hud.on_heard(text)
 
     # ── speech to text ──
@@ -579,6 +643,11 @@ class Listener:
             self._whisper = self._model(self.local_model_name)
         # hand Whisper the samples directly: its file decoder breaks with newer PyAV versions
         samples = audio.astype(np.float32) / 32768.0
-        segments, _ = self._whisper.transcribe(samples, beam_size=1, vad_filter=True,
+        from ..voice import tidy
+        segments, _ = self._whisper.transcribe(samples, beam_size=2, vad_filter=True, condition_on_previous_text=False,
+                                               initial_prompt="Junior, open Chrome. Set an alarm for 2:51 a.m. Write a note in Notepad.",
                                                language="en" if self.local_model_name.endswith(".en") else None)
-        return " ".join(s.text.strip() for s in segments).strip()
+        got = list(segments)
+        size = sum(s.end - s.start for s in got) or 1
+        self.unclear = bool(got) and sum(s.avg_logprob * (s.end - s.start) for s in got) / size < -0.85
+        return tidy(" ".join(s.text.strip() for s in got))

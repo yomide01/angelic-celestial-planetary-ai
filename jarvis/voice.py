@@ -12,34 +12,45 @@ from openai import OpenAI, RateLimitError
 
 from .config import DATA
 
-COUNT_FILE = DATA / "stt_day.json"        # how many recordings Groq has written out today (about 100 a day are free)
+COUNT_FILE = DATA / "stt_day.json"        # what each speech model has left: Groq says it with every answer
 _LOCK = threading.Lock()
 _quiet_until = 0.0                        # Groq said "too many this minute": the laptop's own model until then
 
 
-def _count(add: int = 0, at_least: int = 0) -> int:
-    """Today's number, after adding to it. Kept on disk: a restart doesn't give new ones."""
+def _models(v: dict) -> list[str]:
+    return [m for m in (v.get("stt_model", "whisper-large-v3"), v.get("stt_fallback_model")) if m]
+
+
+def _saved() -> dict:
+    try:
+        d = json.loads(COUNT_FILE.read_text(encoding="utf-8"))
+        return d if isinstance(d.get("left"), dict) else {"left": {}}
+    except (OSError, ValueError, AttributeError):
+        return {"left": {}}
+
+
+def _left(model: str, daily: int) -> float:
+    """The allowance fills up again bit by bit (100 a day = one every 14.4 minutes)."""
+    left, at = _saved()["left"].get(model, (daily, time.time()))
+    return min(daily, left + max(0.0, time.time() - at) * daily / 86400)
+
+
+def _note_left(model: str, left: float):
     with _LOCK:
-        day = time.strftime("%Y-%m-%d")
+        d = _saved()
+        d["left"][model] = (max(0.0, left), time.time())
         try:
-            d = json.loads(COUNT_FILE.read_text(encoding="utf-8"))
-            used = int(d["used"]) if d.get("day") == day else 0
-        except (OSError, ValueError, KeyError, TypeError):
-            used = 0
-        now = max(used + add, at_least)
-        if now != used:
-            try:
-                COUNT_FILE.write_text(json.dumps({"day": day, "used": now}), encoding="utf-8")
-            except OSError:
-                pass
-        return now
+            COUNT_FILE.write_text(json.dumps(d), encoding="utf-8")
+        except OSError:
+            pass
 
 
 def stt_left(cfg: dict) -> int:
-    """How many recordings may still go to Groq today (a few are kept back, 0 = use the laptop's own model)."""
+    """How many recordings may still go to Groq now, all speech models together (0 = use the laptop's own model)."""
     if time.time() < _quiet_until:
         return 0
-    return max(0, int(cfg.get("voice", {}).get("stt_daily", 100)) - 5 - _count())
+    v = cfg.get("voice", {})
+    return sum(int(_left(m, int(v.get("stt_daily", 100)))) for m in _models(v))
 
 
 _client: tuple[str, OpenAI] | None = None      # kept open: a new connection costs ~0.5 s on every request
@@ -57,18 +68,32 @@ def transcribe(wav: bytes, cfg: dict) -> str:
     if _client is None or _client[0] != key:
         _client = (key, OpenAI(api_key=key, base_url=v.get("stt_base_url", "https://api.groq.com/openai/v1"),
                                max_retries=0, timeout=12))
-    _count(add=1)
-    try:
-        r = _client[1].audio.transcriptions.create(
-            model=v.get("stt_model", "whisper-large-v3"), file=("speech.wav", wav), language=v.get("language", "en"),
-            prompt=speech_hint(cfg), temperature=0)
-    except RateLimitError as e:
-        if re.search(r"per day|\(RPD\)|\(ASD\)", str(e), re.I):
-            _count(at_least=int(v.get("stt_daily", 100)))
-        else:
+    daily, last = int(v.get("stt_daily", 100)), None
+    for model in [m for m in _models(v) if _left(m, daily) >= 1]:
+        try:
+            r = _client[1].audio.transcriptions.with_raw_response.create(
+                model=model, file=("speech.wav", wav), language=v.get("language", "en"), prompt=speech_hint(cfg), temperature=0)
+        except RateLimitError as e:
+            last = e
+            if re.search(r"per day|\(RPD\)|\(ASD\)", str(e), re.I):
+                _note_left(model, 0)
+                continue                      # the other model has recordings of its own
             _quiet_until = time.time() + 60
-        raise
-    return (r.text or "").strip()
+            raise
+        told = str(r.headers.get("x-ratelimit-remaining-requests", ""))
+        _note_left(model, float(told) if told.isdigit() else _left(model, daily) - 1)
+        return tidy(r.parse().text or "")
+    raise last or RuntimeError("today's free recordings are used up")
+
+
+_CLOCK = re.compile(r"\b(1[0-2]|0?[1-9])[ .:]?([0-5]\d)[\s.,]*([aeip])[\s.\-]*m\b\.?", re.I)
+_ALARM = re.compile(r"(\b(?:alarm|remind|wake|timer|schedule)\w*\b[^.?!\n]{0,60}?\b(?:for|at|by|to)\s+)(1[0-2]|0?[1-9])[ .]?([0-5]\d)\b(?![\d:%])", re.I)
+
+
+def tidy(text: str) -> str:
+    """Times the way they were meant: "251 E.M." is 2:51 a.m., "an alarm for 2.51" is 2:51."""
+    text = _CLOCK.sub(lambda m: f"{int(m[1])}:{m[2]} {'p' if m[3].lower() == 'p' else 'a'}.m.", text.strip())
+    return _ALARM.sub(lambda m: f"{m[1]}{int(m[2])}:{m[3]}", text)
 
 
 _hint_cache: tuple[float, str] = (0.0, "")

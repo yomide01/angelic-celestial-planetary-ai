@@ -51,12 +51,17 @@ SCOLD = re.compile(r"\b(you('re| are) (?:\w+ ){0,2}(dumb|stupid|useless|slow|wro
                    r"(that'?s|it'?s|this is) (?:\w+ )?(wrong|rubbish|nonsense|terrible|not what i (asked|said|wanted))|you (failed|messed up|got it wrong|"
                    r"didn'?t (do|listen))|bad (job|work)|i'?m disappointed)\b", re.I)
 
-_ME = r"^\W*(?:(?:hey|hi|ok(?:ay)?|please|junior|now|can you|could you|abeg|oya|just|you can)\W+)*"
+_ME = (r"^\W*(?:(?:hey|hi|ok(?:ay)?|please|junior|now|can you|could you|abeg|oya|just|you can|i said|i meant?|i want you to|i need you to|i'?d like you to|you should|no|so|and|then|"
+       r"go ahead and|let'?s)\W+)*")
+_TURN = (r"(?:turn|change|transform|morph|switch|go|come|shift|convert|return|revert)(?: (?:your ?self|ur ?self|you|him|it|(?:your|the|this|that) "
+         r"(?:\w+ ){0,2}?(?:character|form|body|look|figure|man|self)))?(?: back)?(?: (?:in)?to| as)? (?:being |become )?(?:the |an? |your |that |my )?(?:\w+ )??")
 _END = r"(?:\W+(?:please|now|junior|for me|abeg|again|for a while|for now))*\W*$"
 COMMANDS = [(k, re.compile(_ME + "(?:" + p + ")" + _END, re.I)) for k, p in (
-    ("man", r"(?:turn|change|transform|morph|switch|go)(?: back)?(?: in)?to (?:the |a |your |an )?(?:pixel(?:ated)? )?(?:human(?: male| form| man)?|man|person|guy|pixel(?: man| form)?)|"
+    ("man", _TURN + r"(?:human(?: male| form| man| angel)?|man|person|guy|pixel(?: man| form| character)?|(?:angel|spirit|celestial|assistant|character|figure)(?: form| being| angel)?)(?: again)?|"
             r"show your ?self|(?:become|be) (?:the |a )?(?:pixel )?(?:man|human)"),
-    ("orb", r"(?:turn|change|transform|morph|switch|go)(?: back)?(?: in)?to (?:the |an |a |your )?(?:orb|dot|ball)(?: form)?|(?:become|be) (?:the |an )?(?:orb|dot)"),
+    ("orb", _TURN + r"(?:orbs?|dot|ball|circle|sphere)(?: form| shape| mode)?(?: again)?|(?:become|be) (?:the |an |your )?(?:\w+ )??(?:orb|dot|ball)(?: again)?|"
+            r"(?:show|bring back|give me|use|i want|i prefer) (?:me )?(?:the|your|an)? ?(?:\w+ )??orb(?: back| again)?|(?:remove|hide|close|stop) (?:the|your|this) "
+            r"(?:\w+ ){0,2}?(?:character|pixel man|figure|angel)"),
     ("still", r"(?:be|stay|keep|sit|stand) still|(?:stop|quit) (?:moving|walking|fidgeting|dancing)(?: around)?|don'?t move(?: around)?|freeze"),
     ("alone", r"leave me(?: alone)?(?: (?:to work|in peace))?|(?:don'?t|do not|stop) (?:disturb|distract|bother)(?:ing)? me|give me (?:some )?space"),
     ("free", r"(?:you (?:can|may) )?(?:move|walk)(?: around)?(?: again)?|(?:be yourself|feel free|loosen up)(?: again)?|you'?re free"),
