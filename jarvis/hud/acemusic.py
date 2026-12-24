@@ -181,15 +181,19 @@ def play(browser, seconds: float, stopped, level=lambda v: None) -> str:
         began = bool(now.get("on"))
         if began or stopped():
             break
-    end, last, still = time.time() + seconds + 60, -1.0, 0
+    end, last, still, far = time.time() + seconds + 60, -1.0, 0, 0.0
     while began and time.time() < end and not stopped():
         now = browser.js(_NOW, 5) or {}
-        if now.get("ended") or not now or not now.get("on") and now.get("t", 0) >= seconds - 3:
+        t = now.get("t", 0)
+        if now.get("ended") or not now or far >= seconds - 4 and (not now.get("on") or t < far - 5):     # (at the end the page goes back to 0:00)
+            if now.get("on"):
+                browser.js(_PAUSE, 5)
             return "all"
-        still = still + 1 if now.get("t") == last else 0
+        far = max(far, t)
+        still = still + 1 if t == last else 0
         if still > 40:                                   # the internet went away for 20 seconds
             break
-        last = now.get("t", 0)
+        last = t
         pause(6)
     try:
         browser.js(_PAUSE, 5)

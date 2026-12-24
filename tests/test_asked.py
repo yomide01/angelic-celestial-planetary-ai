@@ -325,6 +325,8 @@ def test_a_song_plays_on_its_page_until_it_ends_or_is_stopped(monkeypatch):
             return self.seen.pop(0) if len(self.seen) > 1 else self.seen[0]
     b, mouth = B([{"t": 0.5, "on": True}, {"t": 1, "on": True}, {"t": 90, "on": False, "ended": True}]), []
     assert acemusic.play(b, 90, lambda: False, mouth.append) == "all" and b.did == ["press"] and mouth and set(mouth) == {0.5}
+    for back in ({"t": 0, "on": False}, {"t": 0.4, "on": True}):                   # at the end the page goes back to the start
+        assert acemusic.play(B([{"t": 0.5, "on": True}, {"t": 50, "on": True}, {"t": 88.9, "on": True}, back]), 90, lambda: False) == "all"
     b, n = B([{"t": 0.5, "on": True}]), []
     assert acemusic.play(b, 90, lambda: n.append(1) or len(n) > 4) == "stopped" and b.did[-1] == "pause"
     assert acemusic.play(B([{"t": 0, "on": False}]), 90, lambda: False) == "silent"
