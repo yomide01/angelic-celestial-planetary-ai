@@ -72,7 +72,8 @@ def test_private_windows_leave_no_trace(he):
 
 def test_remembers_and_explains(he):
     he, clock = he
-    live(he, clock, 2, app="Word", title="cv.docx - Word")
+    while not any(d[0] == "inspect" for d in live(he, clock, 0.1, app="Word", title="cv.docx - Word")):
+        pass
     assert "cv.docx" in he.why()
     he.save()
     again = C.Character(clock=clock, file=he.file)

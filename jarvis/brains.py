@@ -597,6 +597,7 @@ class BrainRouter:
         self.local = None       # the offline brain (local_brain.LocalBrain), if installed
         self.mode = "online"    # or why the offline brain is answering: "no internet" / "all used up"
         self._switched = ""
+        self.local_first = False        # this job is for the laptop's own model (long quiet work, or you asked for it)
         self.pretend_spent = False      # testing
         self._load_rests()
         net.on_back.append(self._back_online)
@@ -664,6 +665,29 @@ class BrainRouter:
         self._set_mode(why)
         return b, resp
 
+    def _own_model(self, build_messages, tools, max_tokens, cancel):
+        """The laptop's own model although the internet is there. None if it can't, or says itself that this needs the internet: then an online one does it."""
+        if self.local is None or not self.local.installed:
+            self.local_first = False
+            return None
+        from .local_brain import LocalUnavailable
+        b = self.local.brain
+        try:
+            resp = self.local.complete(build_messages(b), tools(b) if callable(tools) else tools, min(max_tokens or b.max_output_tokens, b.max_output_tokens), cancel)
+        except LocalUnavailable as e:
+            if cancel is not None and cancel.is_set():
+                raise AllBrainsBusy("Okay, I stopped.") from e
+            log.info("my own model can't take this (%s): online", e)
+            self.local_first = False
+            return None
+        m = resp.choices[0].message
+        if not m.tool_calls and re.search(r"offline mode|back online|(have|has) to wait", m.content or "", re.I):
+            log.info("my own model says this needs the internet: online")
+            self.local_first = False
+            return None
+        self.active_name = b.name
+        return b, resp
+
     def _hedge_delay(self, brain: Brain) -> float:
         """How long to wait before asking a second model too: about 2.5x this model's usual time."""
         if not brain.avg_seconds:
@@ -714,7 +738,7 @@ class BrainRouter:
 
     def _next(self, need_vision: bool, skip: set[str], avoid_groups: set[str] = frozenset(),
               stick: bool = False, role: str | None = None, prefer_not: frozenset = frozenset(),
-              spent_last: bool = False, background: bool = False) -> Brain | None:
+              spent_last: bool = False, background: bool = False, only: frozenset = frozenset()) -> Brain | None:
         """The best ready brain: by capability for the role (core.models), else in config order.
         `prefer_not` (model ids) are only used when nothing else is free, e.g. so the verifier isn't the
         model that did the work."""
@@ -732,6 +756,8 @@ class BrainRouter:
                     return b
         fallback = None
         ranked = models.rank(self.brains, role)
+        if only:                   # words from the screen: these services and no others
+            ranked = [b for b in ranked if b.provider in only]
         if background:             # no known daily limit first; never the part kept for the user, never a tiny allowance
             room = {b.name: b.allowance(now) for b in ranked}
             ranked = sorted((b for b in ranked if not b.scarce and (room[b.name] is None or round(room[b.name][0], 2) > self.keep_for_you)),
@@ -885,7 +911,7 @@ class BrainRouter:
     def complete(self, build_messages: Callable[[Brain], list], tools: list | Callable | None = None,
                  need_vision: bool = False, max_tokens: int | None = None, cancel: threading.Event | None = None,
                  stick: bool = False, role: str | None = None, prefer_not: frozenset = frozenset(),
-                 background: bool | None = None):
+                 background: bool | None = None, only: frozenset = frozenset()):
         """Send a chat request to the best available brain. Returns (brain, response).
 
         `tools` is a list, or a function of the brain (small models get a shorter list that fits them).
@@ -932,6 +958,10 @@ class BrainRouter:
                     return
                 if cancel is None:
                     time.sleep(max(0.0, end - time.time()))
+        if self.local_first and not (need_vision or background or only) and role in (None, "executor", "coder"):
+            got = self._own_model(build_messages, tools, max_tokens, cancel)
+            if got is not None:
+                return got
         for _ in range(len(self.brains) * 4 + 8):
             if cancel is not None and cancel.is_set():
                 raise AllBrainsBusy("Okay, I stopped.")
@@ -943,8 +973,8 @@ class BrainRouter:
                     return got
                 brain = None if self.pretend_spent else self._next(
                     need_vision, skip, avoid_groups=congested(), stick=stick, role=role, prefer_not=prefer_not,
-                    spent_last=spent_seen, background=background)
-                if brain is None and background:
+                    spent_last=spent_seen, background=background, only=only)
+                if brain is None and (background or only):
                     raise AllBrainsBusy("Nothing to spare for a thought of my own right now.")
                 if brain is None and self.local is not None and self.spent_today():
                     return self._offline_answer("all used up", build_messages, tools, need_vision, max_tokens, cancel, role)

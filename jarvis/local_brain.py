@@ -1,12 +1,13 @@
-"""Junior's offline brain: a small open model (Qwen3.5-2B) run on this laptop by llama.cpp.
+"""Junior's offline brain: a small open model (Qwen3.5-4B) run on this laptop by llama.cpp.
 
 It answers ONLY when there is no internet, or when every online model has used up its free allowance for the day
 (brains.BrainRouter decides). It must never slow the laptop down:
   - nothing is loaded until it is needed, and it is unloaded again after a few idle minutes;
-  - two of the four processor threads, at below-normal priority: whatever the user does comes first;
+  - two of the four processor threads (all four for the few seconds it reads a question), at below-normal priority:
+    whatever the user does comes first;
   - the model file is mapped, not copied, so Windows can take most of that memory back when other apps want it;
   - it doesn't start when memory is already short.
-Reading its instructions takes this processor about a minute, so that is done once and kept on disk; after that a
+Reading its instructions takes this processor three or four minutes, so that is done once and kept on disk; after that a
 cold start takes a few seconds."""
 from __future__ import annotations
 
@@ -66,11 +67,12 @@ class LocalBrain:
         c = cfg.get("local_brain") or {}
         self.enabled = bool(c.get("enabled", True))
         self.exe = self._path(c.get("program", "data/local/llama/llama-server.exe"))
-        self.model = self._path(c.get("model", "data/local/models/Qwen3.5-2B-Q4_K_M.gguf"))
+        self.model = self._path(c.get("model", "data/local/models/Qwen3.5-4B-Q4_K_M.gguf"))
         self.threads = int(c.get("threads", 2))
+        self.reading = int(c.get("reading_threads", self.threads))
         self.context = int(c.get("context", 6144))
         self.idle = float(c.get("idle_minutes", 5)) * 60
-        self.min_free = float(c.get("min_free_ram_gb", 0.9))
+        self.min_free = float(c.get("min_free_ram_gb", 1.8))
         self.cache = DATA / "local" / "warm"
         self.token = secrets.token_hex(16)     # only Junior can talk to it
         self.brain = Brain(name="offline", provider="llama.cpp", base_url="http://127.0.0.1", api_key=None,
@@ -104,7 +106,7 @@ class LocalBrain:
     def _url(self, path: str) -> str:
         return self.brain.base_url.removesuffix("/v1") + path
 
-    def _post(self, path: str, body: dict, timeout: float = 300.0) -> dict:
+    def _post(self, path: str, body: dict, timeout: float = 900.0) -> dict:
         r = httpx.post(self._url(path), json=body, timeout=timeout, trust_env=False,
                        headers={"Authorization": f"Bearer {self.token}"})
         r.raise_for_status()
@@ -127,7 +129,7 @@ class LocalBrain:
             env = {**os.environ, "LLAMA_API_KEY": self.token}
             self.proc = subprocess.Popen(
                 [str(self.exe), "-m", str(self.model), "--host", "127.0.0.1", "--port", str(port), "-t", str(self.threads),
-                 "-tb", str(self.threads), "-c", str(self.context), "-np", "1", "-ub", "256", "-cram", "0", "--no-repack",
+                 "-tb", str(self.reading), "-c", str(self.context), "-np", "1", "-ub", "256", "-cram", "0", "--no-repack",
                  "--no-webui", "--reasoning", "off", "--slot-save-path", str(self.cache)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
                 cwd=str(self.exe.parent), creationflags=0x08000000 | 0x00004000)      # no window, below-normal priority
@@ -186,7 +188,7 @@ class LocalBrain:
         return (self.cache / self._file(system, tools)).is_file()
 
     def prepare(self, system: str, tools: list):
-        """Put the model right after its instructions: from disk (0.2 s), or by reading them once (about a minute)."""
+        """Put the model right after its instructions: from disk (0.2 s), or by reading them once (minutes)."""
         name = self._file(system, tools)
         saved = self.cache / name
         if saved.is_file():

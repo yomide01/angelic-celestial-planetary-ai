@@ -98,19 +98,11 @@ class Actor:
             speed = 22
         return g, speed
 
-    def _walk(self, g, t):
-        a, d = self.phase * math.pi, self.dir
-        for s, ph in (("l", 0.0), ("r", math.pi)):
-            w = a + ph
-            g[s + "fx"] = d * 7.4 * math.cos(w)
-            g[s + "fy"] = max(0.0, -math.sin(w)) * 4.6
-            g[s + "k"] = d * 0.9
-            g[s + "x"] = -d * 6.0 * math.cos(w) * 0.9
-            g[s + "y"] = 15.6
-            g[s + "b"] = -d * 0.7
-        g["hip"] = 24.7 + 0.9 * abs(math.sin(a))
-        g.update(yaw=0.85 * d, lean=0.07 * d, head=0.0, ex=0.7 * d, nod=0.0)
-        return 26
+    def _walk(self, g, t):                                  # he flies: tipped into the way he goes, arms swept back
+        d, s = self.dir, math.sin(self.t * 3.1)
+        g.update(lean=0.17 * d, yaw=0.78 * d, head=0.05 * d, ex=0.7 * d, nod=-0.1, hip=24.6,
+                 lx=-7.5 * d - 1.2, ly=13.0 + s, lb=-0.6 * d, rx=-7.5 * d + 1.2, ry=14.2 - s, rb=-0.6 * d)
+        return 9
 
     def _sit(self, g, t):
         turn = abs(self.gaze[0]) > 0.45 or self.gesture == "type"
@@ -240,6 +232,86 @@ class Actor:
                 g[s + "y"] += (7.5 - 4 * v - g[s + "y"]) * out
                 g[s + "b"] = -d * 0.95
         return 14
+
+    def _g_guard(self, g, t):                               # arms wide in front of what is his
+        g.update(lx=-16.5, ly=1.5 + math.sin(t * 5) * 0.7, lb=0.3, rx=16.5, ry=1.5 - math.sin(t * 5) * 0.7, rb=-0.3, brow=-1.0, smile=-0.55, lean=0.0, yaw=g["yaw"] * 0.4, hip=26.2)
+        return 20
+
+    def _g_fight(self, g, t):                               # a blow from one hand, then the other
+        x, y = self.aim
+        n, d = math.hypot(x, y) or 1, 1 if x >= 0 else -1
+        k = t * 7.5
+        a, b = max(0.0, math.sin(k)) ** 0.6, max(0.0, -math.sin(k)) ** 0.6
+        for s, q in (("l", a), ("r", b)):
+            g.update({s + "x": 4.5 * d + (13 * x / n) * q, s + "y": -1.5 + (15 * y / n) * q, s + "b": -0.9 * d * (1 - q)})
+        g.update(brow=-1.2, smile=-0.5, mouth=0.35 if a > 0.8 or b > 0.8 else 0.0, yaw=0.55 * d, lean=0.10 * d + 0.05 * d * (a + b), x=1.5 * d * (a + b))
+        return 30
+
+    def _g_scared(self, g, t):                              # hands to the face, shaking all over
+        j = math.sin(self.t * 43)
+        g.update(x=0.7 * j, lx=-1.0, ly=-7.4 + 0.3 * j, lb=-1.0, rx=1.0, ry=-7.4 - 0.3 * j, rb=1.0, brow=1.4, smile=-0.6, mouth=0.75 if t < 1.4 else 0.35, hip=22.5, lift=1.0, head=0.02 * j)
+        return 30
+
+    def _g_hide(self, g, t):                                # hands before the eyes, and a peep between the fingers
+        peep = 0.62 < (t * 0.45) % 1 < 0.86
+        g.update(lx=4.6 - 4.2 * peep, ly=-8.8, lb=-1.0, rx=-4.6, ry=-8.8, rb=1.0, lid=0.0 if peep else 1.0, brow=1.0, smile=-0.2, nod=0.5, hip=21.5, lift=0.8, x=0.35 * math.sin(self.t * 31))
+        return 16
+
+    def _g_spin(self, g, t):
+        g.update(yaw=math.cos(t * 8.5), ex=0.0, lx=-13.0, ly=-2.0, lb=0.4, rx=13.0, ry=-2.0, rb=-0.4, smile=0.9, brow=0.4)
+        return 24
+
+    def _g_loop(self, g, t):
+        g.update(lx=-15.0, ly=-5.0, lb=0.2, rx=15.0, ry=-5.0, rb=-0.2, smile=1.0, brow=0.7, mouth=0.4 if t < 0.9 else 0.0, lean=0.30 * math.sin(t * 2.7) * self.dir)
+        return 16
+
+    def _g_bow(self, g, t):
+        k = math.sin(min(1.0, t / 2.0) * math.pi)
+        g.update(nod=2.2 * k, hip=25.5 - 5.5 * k, lean=0.16 * k, rx=2.5 - 7.0 * k, ry=16.8 - 8.0 * k, rb=0.9, lx=-2.5 - 12.0 * k, ly=16.8 - 8.0 * k, lb=-0.3, lid=0.9 * (k > 0.5), smile=0.6)
+        return 12
+
+    def _g_laugh(self, g, t):
+        h = abs(math.sin(t * 9))
+        g.update(mouth=0.5 + 0.4 * h, smile=1.0, brow=0.6, lid=0.75, nod=-0.4 + 0.7 * h, lift=0.6 * h, hip=25.5 - 0.9 * h, lx=2.0, ly=11.0, lb=-1.0, rx=-2.0, ry=11.0 - h, rb=1.0, lean=0.05 * math.sin(t * 3))
+        return 22
+
+    def _g_clap(self, g, t):
+        k = abs(math.sin(t * 9))
+        g.update(lx=6.6 - 6.5 * k, ly=5.0, lb=-1.0, rx=-6.6 + 6.5 * k, ry=5.0, rb=1.0, smile=1.0, brow=0.6, nod=0.2 * k)
+        return 30
+
+    def _g_salute(self, g, t):
+        g.update(rx=-0.5, ry=-9.6, rb=-1.0, brow=0.2, smile=0.35, hip=26.3, lean=0.0) if t < 1.4 else None
+        return 18
+
+    def _g_flex(self, g, t):
+        k = 0.8 + 0.2 * math.sin(t * 7)
+        g.update(lx=-7.5, ly=-6.5 * k, lb=1.0, rx=7.5, ry=-6.5 * k, rb=-1.0, smile=0.9, brow=-0.4, hip=26.2, lift=0.5)
+        return 18
+
+    def _g_read(self, g, t):                                # his eyes go along the lines
+        g.update(lx=5.0, ly=8.4, lb=-1.0, rx=-5.0, ry=8.4, rb=1.0, nod=0.6, ey=0.75, ex=0.85 * (2 * ((t * 0.55) % 1) - 1), smile=0.15)
+        return 14
+
+    def _g_meditate(self, g, t):
+        g.update(hip=5.4, air=9.0 + 1.6 * math.sin(t * 1.4), cross=1.0, lx=-8.5, ly=11.5, lb=-0.7, rx=8.5, ry=11.5, rb=0.7, lid=1.0, smile=0.45, brow=0.3, yaw=0.0, nod=0.1)
+        return 6
+
+    def _g_magic(self, g, t):                               # one hand draws a circle of light
+        a = t * 5
+        g.update(rx=9.0 + 4.0 * math.cos(a), ry=-8.0 + 4.0 * math.sin(a), rb=-0.5, lx=-5.0, ly=9.0, lb=-1.0, smile=0.7, brow=0.7, ex=0.7, ey=-0.5, head=0.06)
+        return 22
+
+    def _g_sweep(self, g, t):                               # tidying up: both hands sweep from side to side
+        s = math.sin(t * 3.6)
+        g.update(lx=9.0 * s - 1.5, ly=12.0, lb=-0.8, rx=9.0 * s + 1.5, ry=11.0, rb=0.8, lean=0.10 * s, yaw=0.5 * s, nod=0.5, ey=0.7, ex=0.5 * s, smile=0.4)
+        return 16
+
+    def _g_inspect(self, g, t):                             # through a glass of light
+        d = 1 if self.aim[0] >= 0 else -1
+        s = "r" if d > 0 else "l"
+        g.update({s + "x": 6.5 * d + 1.6 * math.sin(t * 1.3), s + "y": -5.5 + 1.2 * math.cos(t * 1.7), s + "b": -0.8 * d, "yaw": 0.55 * d, "brow": 0.8, "lean": 0.10 * d, "ex": 0.8 * d, "smile": 0.1})
+        return 12
 
     def _g_ask(self, g, t):
         g.update(brow=1.0, head=0.12, rx=10.5, ry=4.0, rb=-0.95, smile=0.25)

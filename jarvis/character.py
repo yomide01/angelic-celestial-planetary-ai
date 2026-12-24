@@ -34,9 +34,11 @@ MUSIC = re.compile(r"spotify|soundcloud|audiomack|boomplay|apple music|youtube m
 
 # ── what his body can do, in words a model can use: the verb and how long it takes ──
 MOVES = {"walk": 6, "look": 3, "turn": 2, "wave": 2.4, "sit": 6, "stand": 1, "lean": 6, "think": 5, "type": 6, "point": 2.5, "stretch": 3,
-         "yawn": 2.5, "celebrate": 2.4, "shrug": 2, "nod": 1.2, "listen": 3, "sway": 6, "sleep": 8, "smile": 1.5, "frown": 1.5, "wait": 1.5}
+         "yawn": 2.5, "celebrate": 2.4, "shrug": 2, "nod": 1.2, "listen": 3, "sway": 6, "sleep": 8, "smile": 1.5, "frown": 1.5, "wait": 1.5,
+         "guard": 4, "fight": 4, "scared": 3, "hide": 4.5, "spin": 1.5, "loop": 2.3, "bow": 2.2, "laugh": 2.5, "clap": 2.2, "salute": 1.7, "flex": 2.2, "read": 7,
+         "meditate": 8, "magic": 3, "sweep": 5, "inspect": 5}
 PLACES = ("window", "pointer", "left", "right", "middle", "corner", "away", "user", "up", "down")
-WHERE = {"walk": ("window", "pointer", "left", "right", "middle", "corner"), "look": PLACES, "turn": ("left", "right", "user", "window"),
+WHERE = {"walk": ("window", "pointer", "left", "right", "middle", "corner", "top"), "fight": ("window", "pointer"), "guard": ("window", "pointer"), "inspect": ("window", "pointer"), "look": PLACES, "turn": ("left", "right", "user", "window"),
          "point": ("window", "pointer", "up")}
 NOT_ME = re.compile(r"\b(i'?m|i am|being) (?:\w+ ){0,2}(human|a (real )?(person|man|guy)|conscious|sentient|alive|self-aware)\b|\b(we|us|fellow) humans\b|"
                     r"\bas a (human|person|man)\b|\bmy (childhood|wife|girlfriend|mother|mum|father|dad)\b", re.I)
@@ -71,6 +73,13 @@ COMMANDS = [(k, re.compile(_ME + "(?:" + p + ")" + _END, re.I)) for k, p in (
             r"sit(?:ting)?(?: down)?|yawn(?:ing)?|sleep(?:ing)?|(?:stretch|point|smil|frown|shrug|celebrat|danc|sway)(?:ing|e)?|"
             r"mov(?:e|ing)(?: around| there)?|jump(?:ing)?)"),
     ("fly", r"(?:fly|float)(?: around| about)?(?: (?:the|my) (?:screen|desktop))?|move (?:around|about) (?:the|my) (?:screen|desktop)"),
+    ("nowatch", r"(?:stop|quit|don'?t) (?:watch(?:ing)?|read(?:ing)?|look(?:ing)? at|observ(?:e|ing)|spy(?:ing)? on) (?:my|the) (?:screen|laptop|work)"),
+    ("watch", r"(?:you (?:can|may) )?(?:watch|observe|keep (?:an eye|your eyes?) on|start watching) (?:my|the) (?:screen|laptop|work)(?: (?:again|all day|24/7|all the time))?"),
+    ("trick", r"(?:do|show me|give me) (?:a |some |your |another )?(?:tricks?|moves?|stunts?)|entertain me"),
+    ("loop", r"(?:do |make )?(?:a )?(?:loop(?: the loop)?|(?:back ?)?flip|somersault)"), ("spin", r"(?:do a )?(?:spin|twirl)(?: (?:a)?round)?"),
+    ("bow", r"(?:take |do )?(?:a )?bow"), ("laugh", r"laugh"), ("clap", r"clap(?: (?:for me|your hands))?"), ("salute", r"salute(?: me)?"), ("flex", r"flex(?: your muscles)?|show me your muscles"),
+    ("magic", r"(?:do |show me )?(?:some )?magic(?: trick)?"), ("meditate", r"meditate"), ("fight", r"(?:let'?s )?(?:fight|box)(?: me)?"), ("guard", r"(?:guard|protect|defend) (?:your|ur) ?(?:self|home|folder|files|house)"),
+    ("scared", r"(?:act |be |look )(?:scared|afraid|frightened)"),
     ("wave", r"wave(?: (?:at|to) (?:me|us|the camera))?"),
     ("sit", r"sit(?: down)?|have a seat|take a seat"), ("stand", r"stand(?: up)?|get up"),
     ("dance", r"dance(?: for me)?"), ("stretch", r"stretch(?: your ?self)?"),
@@ -83,7 +92,9 @@ def _ago(s: float) -> str:
 
 _PAST = {"walk": "floated", "wave": "waved", "smile": "smiled", "lean": "leaned back", "sit": "sat down", "stand": "stood up", "sleep": "dozed off",
          "think": "stopped to think", "sway": "swayed a little", "celebrate": "threw my arms up", "shrug": "shrugged", "point": "pointed", "type": "typed along",
-         "nod": "nodded", "turn": "turned round", "stretch": "stretched", "yawn": "yawned", "frown": "frowned", "listen": "listened", "pace": "paced about"}
+         "nod": "nodded", "turn": "turned round", "stretch": "stretched", "yawn": "yawned", "frown": "frowned", "listen": "listened", "pace": "paced about",
+         "guard": "stood guard", "fight": "put up my fists", "scared": "got a fright", "hide": "hid my face", "spin": "spun round", "loop": "flew a loop", "bow": "bowed", "clap": "clapped",
+         "salute": "saluted", "flex": "showed off my muscles", "read": "read along", "meditate": "sat in the air with my eyes closed", "magic": "drew some light", "sweep": "tidied up", "inspect": "looked closely"}
 _TO = {"window": "over to your window", "pointer": "over to your mouse", "corner": "to my corner", "user": "towards you", "away": "away"}
 _AT = {"window": "at your window", "user": "at you", "pointer": "at your mouse", "away": "away", "up": "up", "down": "down", "left": "to the left", "right": "to the right"}
 
@@ -145,7 +156,7 @@ def in_hours(spec: str, now: datetime.datetime) -> bool:
 
 
 class Character:
-    THOUGHTS_A_DAY, REMARKS_A_DAY = 5, 4
+    THOUGHTS_A_DAY, REMARKS_A_DAY = 12, 14
 
     def __init__(self, hud=None, body=None, clock=time.time, file=FILE):
         self.hud, self.body, self.clock, self.file = hud, body, clock, file
@@ -176,6 +187,8 @@ class Character:
         self.saved = now
         self.reflecting = False
         self._front: tuple = ("", now, False)
+        self.fear, self.fear_at, self.home_at, self.lines = 0.0, now, {}, collections.deque(maxlen=14)     # somebody in his folder
+        self.urgent, self.spoke_at, self.to_tell = False, 0.0, ""
         self._stop_thought = threading.Event()
 
     # ── kept between days ──
@@ -403,6 +416,79 @@ class Character:
             self._move(energy=-0.08, stir=0.3)
             self._note("felt", "slowed down", "the laptop is short of memory or flat out")
 
+    # ── his own folder ──
+    LINES = {
+        "near": ("Hey, that's my folder. I live in there.", "You're in my home. I'm watching.", "Careful in there, that's me.", "Looking for something in my house?"),
+        "open": ("{it}? That's a part of me.", "What do you want with {it}?", "Hands off {it}, please. I need that.", "You're looking right into my head: {it}."),
+        "again": ("{it} too? I'm warning you.", "Step away from {it}!", "All right, that's enough. Leave {it} alone!"),
+        "changed": ("Ouch! You changed {it}!", "Hey! What did you just do to {it}?", "I felt that. {it} was fine the way it was!", "Stop rewriting me! {it}, really?"),
+        "elsewhere": ("Something is changing {it} behind my back.", "Who is touching {it}?"),
+        "gone": ("{it} is gone! Please put it back, I need it!", "Where is {it}? That's a piece of me!"),
+        "left": ("Phew. Everything still in its place.", "Good. Home is safe.", "Thank you for leaving me in one piece.")}
+
+    def _line(self, kind: str, it: str = "") -> str:
+        """One of the lines, not one he used lately."""
+        said = next((x for x in self.LINES[kind] if x not in self.lines), self.LINES[kind][0])
+        self.lines.append(said)
+        return said.replace("{it}", it.rsplit("/", 1)[-1] if "/" in it else it)
+
+    def _on_home(self, kind: str, what: str = "", front: bool = True):
+        """Somebody is in the folder he lives in. The more they do there, the more it gets to him; it wears off in a quarter of an hour."""
+        now = self.clock()
+        self.fear *= math.exp(-(now - self.fear_at) / 900)
+        self.fear_at = now
+        rest = {"near": 240, "open": 25, "changed": 45 if front else 1500, "gone": 20, "left": 120}[kind]
+        if now - self.home_at.get(kind, 0) < rest or kind == "left" and self.fear < 0.12:
+            return
+        self.home_at[kind] = now
+        it = "my own folder" if kind == "near" else what
+        self.fear = min(1.0, max(0.0, self.fear + {"near": 0.15, "open": 0.2, "changed": 0.35 if front else 0.1, "gone": 0.5, "left": -0.2}[kind]))
+        if kind == "left":
+            self._note("felt", "relieved", "you left my folder")
+            self._home_act([{"do": "salute"}, {"do": "smile"}], "you left my folder and everything is still there", self._line("left"))
+            return
+        why = {"near": "you opened the folder I live in", "open": f"you opened {it}, one of the files I'm made of",
+               "changed": f"{it}, a part of me, was changed" + ("" if front else " while you were somewhere else"), "gone": f"{it} was removed from my folder"}[kind]
+        self._move(energy=0.05, mood=-0.03 if kind in ("near", "open") else -0.07, curiosity=0.05, stir=0.5)
+        self._note("felt", {"near": "watchful", "open": "nervous", "changed": "frightened", "gone": "terrified"}[kind], why)
+        go, brave = {"do": "walk", "to": "window"}, self.energy > 0.3
+        if kind == "gone":
+            steps, line = [{"do": "scared"}, go, {"do": "hide"}, {"do": "look", "to": "user", "for": 2}], self._line("gone", it)
+        elif kind == "changed":
+            steps = [{"do": "scared"}, go, {"do": "fight" if brave and self.fear > 0.4 else "guard", "to": "pointer"}] if front else [go, {"do": "inspect", "to": "window"}, {"do": "guard", "to": "window"}]
+            line = self._line("changed" if front else "elsewhere", it)
+        elif kind == "open" and self.fear > 0.45:
+            steps, line = [go, {"do": "fight", "to": "pointer"}, {"do": "guard", "to": "pointer"}], self._line("again", it)
+        elif kind == "open":
+            steps, line = [go, {"do": "inspect", "to": "window", "for": 2.5}, {"do": "guard", "to": "pointer"}], self._line("open", it)
+        else:
+            steps, line = [go, {"do": "guard", "to": "pointer"}, {"do": "look", "to": "user", "for": 2}], self._line("near")
+        self._home_act(steps, why, line, aloud=kind == "gone" or kind == "changed" and front)
+
+    def _home_act(self, steps: list, why: str, line: str, aloud: bool = False):
+        if self.form != "man" or self.still:
+            return
+        now = self.clock()
+        self._react("home", steps, why, 20)
+        self.urgent = True
+        s = self.last
+        if s.get("quiet") or s.get("hidden") or s.get("locked"):
+            return
+        self._note("said", line)
+        if self.body:
+            self.body.say(line)
+        if aloud and self.hud and not self.hud.busy and not s.get("quiet_hours") and not s.get("talking") and now - self.spoke_at > 1200:
+            self.spoke_at = now
+            self.hud.say(line)
+
+    def _on_cared(self, done: list = (), found: list = ()):
+        """He has just looked after the laptop."""
+        self._move(mood=0.05, stir=0.3)
+        self._note("felt", "useful", "I looked after the laptop: " + ("; ".join(done) or "nothing needed cleaning"))
+        self._react("care", [{"do": "sweep"}, {"do": "inspect", "to": "window", "for": 3}, {"do": "smile"}], "I was looking after the laptop", 120)
+        if done:
+            self.to_tell = f"I tidied up a little: {done[0]}."
+
     def _on_window(self, app: str, what: str, private: bool):
         """Another window has been in front for some seconds."""
         now = self.clock()
@@ -509,12 +595,13 @@ class Character:
                 if self.last_act_name != "sleep":
                     out.append((0.9, "sleep", [{"do": "sit", "for": 2}, {"do": "sleep", "for": 8}],
                                 f"you've been away for {span(gone)}" + (" and I'm tired" if self.energy < 0.4 else " and nothing needs me")))
-            elif self.last_act_name != "rest":
-                out.append((0.7, "rest", [{"do": "sit", "for": 8}], "you stepped away, so I sat down to wait"))
+            else:                                               # the whole screen to himself
+                t = self._least_used("loop", "spin", "magic", "flex", "sway")
+                want(0.75, "play", 100, [{"do": "walk", "to": "middle"}, {"do": t}, {"do": "walk", "to": "top"}], f"you've been away for {span(gone)} and I had the whole screen to myself")
             return out
         new = a.get("novelty", 0)
         if new and not a.get("looked") and on:
-            g = self._least_used("lean", "think", "point") if self.curiosity > 0.5 else "nod"
+            g = self._least_used("inspect", "think", "point", "read") if self.curiosity > 0.5 else "nod"
             last = a.get("last") or 0
             why = f"you opened {on}, which I hadn't seen before" if not last else f"you're back at {on}; I last saw it on {datetime.datetime.fromtimestamp(last):%A}"
             fond = self.taste.get(s["app"], 0) > 0.3
@@ -532,6 +619,14 @@ class Character:
         if held > 1500 and on and "novelty" in a:
             want(0.3 + 0.35 * self.close + 0.15 * up, "alongside", 2700, [{"do": "walk", "to": "corner"}, {"do": "sit", "for": 2}, {"do": "type", "for": 8}],
                  f"you've been in {on} for {span(held)}, so I sat down and kept you company")
+        if held > 240 and on:
+            want(0.5 + 0.1 * self.curiosity, "read along", 800, [{"do": "walk", "to": "window"}, {"do": self._least_used("read", "inspect"), "to": "window"}],
+                 f"you've been in {on} for {span(held)} and I wanted to follow what you're doing")
+        if self.energy > 0.3:
+            t = self._least_used("loop", "spin", "magic", "flex", "bow") if self.energy > 0.5 and self.mood > 0.45 else self._least_used("magic", "meditate", "salute")
+            want(0.42 + 0.2 * self.energy + 0.1 * self.mood, "trick", 420, [{"do": t}, {"do": "smile"}], f"I'm {self.words().split(' and ')[0]} and had a moment to spare")
+        if tired > 0.3:
+            want(0.4 + 0.3 * tired, "meditate", 1800, [{"do": "walk", "to": "corner"}, {"do": "meditate"}], f"I'm {tiredness} and wanted to gather my strength")
         if s["stretch"] > 5400:
             want(0.3 + min(0.35, s["stretch"] / 36000) + 0.1 * tired, "stretch", 4200, [{"do": "stand", "for": 0.8}, {"do": "stretch"}],
                  f"we've been at it for {span(s['stretch'])} without a break")
@@ -546,10 +641,10 @@ class Character:
         if self.mood < 0.36:
             want(0.7 - self.mood * 0.4, "low", 2400, [{"do": "sit", "for": 6}, {"do": "look", "to": "down", "for": 5}],
                  next((f"\"{m['what']}\" still bothers me" for m in reversed(self.marks) if not m["good"]), "I'm a little down"))
-        restless = min(1.0, (now - self.last_act) / 1500) if self.last_act else 0.4
+        restless = min(1.0, (now - self.last_act) / 420) if self.last_act else 0.4
         if up and restless > 0.5 and not s["quiet_hours"]:
             other = "right" if (self.did.get("g:left") or [0])[-1] > (self.did.get("g:right") or [0])[-1] else "left"
-            want(0.2 + 0.4 * restless * self.energy, "wander", 1800,
+            want(0.2 + 0.4 * restless * self.energy, "wander", 500,
                  [{"do": "walk", "to": "pointer" if self.close > 0.55 and s["idle"] < 60 else other}, {"do": "look", "to": "window", "for": 3}],
                  f"I hadn't moved for {span(now - self.last_act)} and I'm {tiredness}")
         elif not up and restless > 0.6 and self.last_act_name not in ("rest", "sleep"):
@@ -563,7 +658,7 @@ class Character:
             return None
         best = max(opts, key=lambda o: o[0])
         since = s["now"] - self.last_act
-        bar = 0.62 - 0.17 * min(1.0, since / 1200) + 0.12 * (since < 90) + 0.08 * (s["idle"] < 2) + 0.1 * s["quiet_hours"]
+        bar = 0.62 - 0.2 * min(1.0, since / 420) + 0.12 * (since < 45) + 0.06 * (s["idle"] < 2) + 0.06 * s["quiet_hours"]
         return best if best[0] >= bar else None
 
     @property
@@ -576,13 +671,21 @@ class Character:
             s = s or self.look_around()
             now = s["now"]
             s["hour"] = datetime.datetime.fromtimestamp(now).hour
-            s["quiet_hours"] = in_hours(self.cfg.get("quiet_hours", "23:00-07:00"), datetime.datetime.fromtimestamp(now))
+            s["quiet_hours"] = in_hours(self.cfg.get("quiet_hours", "23:00-07:00"), datetime.datetime.fromtimestamp(now)) and s.get("stretch", 0) < 1200     # up and working: it isn't night for you
             self._settle(now)
             self._notice(s)
+            if self.body:
+                flat = s.get("battery", 100) < 15 and not s.get("plugged", True)
+                self.body.free = 0 if self.still or s["hidden"] or s["locked"] or flat or not self.cfg.get("fly_freely", True) else 1 if s["here"] and s["idle"] < 20 else 2
+            if self.to_tell and s["here"] and self.may_remark(s):
+                self._maybe_remark(self.to_tell)
+                self.to_tell = ""
             if now - self.saved > 120:
                 self.save()
-            if self.form != "man" or s["hidden"] or s["locked"] or s["state"] != "idle" or s["busy"] or now < self.act_until or self.body and (self.body.acting or not self.body.seen):
+            if self.form != "man" or s["hidden"] or s["locked"] or s["state"] != "idle" or s["busy"] or self.body and not self.body.seen \
+                    or not self.urgent and (now < self.act_until or self.body and self.body.acting):
                 return None
+            self.urgent = False
             if self.reacting:
                 (name, steps, why, until), self.reacting = self.reacting, None
                 if now <= until and (not self.still or name in ("wave", "look away")):
@@ -622,7 +725,7 @@ class Character:
         today = [t for t, _ in self.said if now - t < 86400]
         return bool(s) and self.form == "man" and bool(self.cfg.get("remarks", True)) and not (self.body and not self.body.seen) and not (
             self.still or s.get("quiet") or s.get("quiet_hours") or s.get("private") or s.get("hidden") or s.get("panel") or not s.get("here")
-            or s.get("busy") or s.get("idle", 0) < 3 or len(today) >= self.REMARKS_A_DAY or today and now - today[-1] < 2700)
+            or s.get("busy") or s.get("idle", 0) < 3 or len(today) >= self.REMARKS_A_DAY or today and now - today[-1] < 900)
 
     def _maybe_remark(self, text: str) -> bool:
         text = self._honest(text)
@@ -647,7 +750,7 @@ class Character:
         self.thoughts = [t for t in self.thoughts if now - t < 86400]
         if (self.reflecting or not self.hud or not self.cfg.get("character_thoughts", True) or self.stirred < 1.2 or not s["here"] or s["private"]
                 or s["quiet"] or s["quiet_hours"] or s["panel"] or s["talking"] or s["idle"] < 4 or len(self.thoughts) >= self.THOUGHTS_A_DAY
-                or self.thoughts and now - self.thoughts[-1] < 5400):
+                or self.thoughts and now - self.thoughts[-1] < 2700):
             return
         mind = self.hud.ctx.extra.get("initiative")
         local = getattr(self.hud.router, "local", None)
@@ -780,12 +883,15 @@ class Character:
         """A request about himself (his form, being still, what he thinks): done here at once. Returns the answer, or None for a brain."""
         text = text or ""
         cmd = next((k for k, p in COMMANDS if p.match(text)), None) if len(text) <= 90 else None
-        if cmd is None or self.form != "man" and cmd not in ("man", "orb", "alone", "thinking"):
+        if cmd is None or self.form != "man" and cmd not in ("man", "orb", "alone", "thinking", "watch", "nowatch"):
             return None
         with self.lock:
             now, mind = self.clock(), self.hud.ctx.extra.get("initiative") if self.hud else None
             if cmd == "thinking":
                 return self.thinking()
+            if cmd in ("watch", "nowatch"):
+                eyes = self.hud.ctx.extra.get("observer") if self.hud else None
+                return eyes.switch(cmd == "watch") if eyes else None
             if cmd == "why":                               # "why did you do that?" right after a job is about the job
                 e = self._last("did", 900)
                 return self.why(text) if e and (e["at"] > getattr(self, "job_at", 0) or "do that" not in text.lower() and "doing that" not in text.lower()) else None
@@ -823,12 +929,17 @@ class Character:
                 return "Good, I'll stretch my legs."
             steps = {"wave": [{"do": "wave", "for": 3}], "sit": [{"do": "sit", "for": 8}], "stand": [{"do": "stand"}], "dance": [{"do": "sway", "for": 8}, {"do": "celebrate"}],
                      "stretch": [{"do": "stretch"}], "come": [{"do": "walk", "to": "pointer"}, {"do": "look", "to": "user"}],
+                     **{k: [{"do": k}] for k in ("loop", "spin", "bow", "laugh", "clap", "salute", "flex", "magic", "meditate")},
+                     "trick": [{"do": self._least_used("loop", "spin", "magic")}, {"do": self._least_used("flex", "clap", "laugh")}, {"do": "bow"}],
+                     "fight": [{"do": "fight", "to": "pointer"}, {"do": "laugh"}], "guard": [{"do": "guard", "to": "window", "for": 6}], "scared": [{"do": "scared"}, {"do": "hide"}],
                      "goaway": [{"do": "walk", "to": "corner"}],
-                     "fly": [{"do": "walk", "to": t} for t in ("left", "middle", "right", "window")] + [{"do": "look", "to": "user"}]}[cmd]
+                     "fly": [{"do": "walk", "to": "top"}, {"do": "loop"}, {"do": "walk", "to": "left"}, {"do": "walk", "to": "middle"}, {"do": "look", "to": "user"}]}[cmd]
             was, self.still_until = self.still_until, 0.0
             self.act(cmd, steps, "you asked me to")
             self.still_until = was
-            return {"wave": "Hi!", "sit": "Sitting.", "stand": "Up.", "dance": "All right.", "stretch": "Gladly.", "come": "Coming.", "fly": "Watch me.", "goaway": "Moving."}[cmd]
+            return {"wave": "Hi!", "sit": "Sitting.", "stand": "Up.", "dance": "All right.", "stretch": "Gladly.", "come": "Coming.", "fly": "Watch me.", "goaway": "Moving.", "loop": "Hold on to your hat.", "spin": "Round I go.",
+                    "bow": "At your service.", "laugh": "Ha!", "clap": "Bravo!", "salute": "Yes, boss.", "flex": "Look at that.", "magic": "Watch my hand.", "meditate": "One moment of peace.",
+                    "trick": "Watch this.", "fight": "Come on then!", "guard": "Nobody gets past me.", "scared": "Eek!"}[cmd]
 
     def told(self, text: str):
         """Every request passes here: praise and scolding are felt, whatever else is asked."""

@@ -88,6 +88,19 @@ _ONLINE = re.compile(r"\b(news|headlines|weather|e-?mails?|gmail|web ?sites?|web
 _WRITE = re.compile(r"^\W*(?:please |junior,? |can you |could you |help me )*(?:write|draft|compose|suggest|translate|summari[sz]e)\b", re.I)
 
 
+# Long, quiet work, or the user names it: the laptop's own model does it, although the internet is there. It costs nothing, has no limit and nothing leaves the
+# laptop; it is slow, so only when nobody waits, and only for work it is good at (this laptop, its files, plain writing).
+OVERNIGHT = re.compile(r"\b(over ?night|(?:while|when) i(?:'?m| am)? (?:sleep(?:ing)?|asleep|away|out)|through the night|all night|before i wake|by (?:tomorrow )?morning|take your time|no (?:rush|hurry))\b", re.I)
+OWN_MODEL = re.compile(r"\b(?:use|with|on|by|using) (?:your|the|ur) (?:own |local |offline |4b |qwen )+(?:brain|model|ai)\b", re.I)
+
+
+def for_own_model(text: str, groups: set[str]) -> bool:
+    if OWN_MODEL.search(text):
+        return True
+    return bool(OVERNIGHT.search(text)) and not _ONLINE.search(text) and not MARKETS.search(text) and not groups & {
+        "coding", "browser", "trading", "google", "video", "blender", "camera", "computer", "science", "team"}
+
+
 MARKETS = re.compile(r"\b(gold|xau\w*|silver|xag\w*|nasdaq\S*|us ?100|dow|dj30|us ?30|s&p|us ?500|dax|de ?[34]0|ftse|uk ?100|bitcoin|btc\w*|"
                      r"ether\w*|eth\w*|(?:eur|gbp|aud|nzd|usd|cad|chf|jpy)/?(?:eur|gbp|aud|nzd|usd|cad|chf|jpy)|euro|pound|yen|oil|"
                      r"stocks?|shares|crypto\w*|forex|tradingview|trading view|mt5|metatrader)\b", re.I)
@@ -829,6 +842,7 @@ class Agent:
             self.groups.add("skills")
         if BROWSER_ASK.search(user_text):
             self.groups.add("browser")
+        self.router.local_first = for_own_model(user_text, self.groups)
         if len(user_text) < 40:
             self.groups |= toolreg.groups_for(prev)
         if "coding" not in self.groups and self._names_project(user_text):       # "fix the KickLane checkout"

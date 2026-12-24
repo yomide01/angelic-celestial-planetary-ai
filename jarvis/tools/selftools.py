@@ -39,7 +39,9 @@ def self_status(ctx):
 
 
 _BODY = {"orb": "turn into the orb", "figure": "turn into the angel", "stay still": "stay still", "move again": "you can move", "leave me alone": "leave me alone",
-         "wave": "wave", "fly around": "fly around", "sit": "sit down", "stand": "stand up", "dance": "dance", "stretch": "stretch", "come here": "come here", "go to the corner": "go away"}
+         "wave": "wave", "fly around": "fly around", "sit": "sit down", "stand": "stand up", "dance": "dance", "stretch": "stretch", "come here": "come here", "go to the corner": "go away",
+         "do a trick": "do a trick", "loop": "do a loop", "spin": "spin", "bow": "bow", "laugh": "laugh", "clap": "clap", "salute": "salute", "flex": "flex", "magic": "do some magic", "meditate": "meditate",
+         "fight": "fight", "guard your home": "guard your home", "act scared": "act scared", "stop watching the screen": "stop watching my screen", "watch the screen": "watch my screen"}
 
 
 @tool("my_body", "Your own body on the user's screen: turn into the orb or back into the floating figure, move, hold still. Use it for anything they "
@@ -51,7 +53,7 @@ def my_body(ctx, do: str):
         return "Error: my figure isn't running right now, so I'm the orb."
     if do not in _BODY:
         return "Error: do is one of " + ", ".join(_BODY)
-    if he.form != "man" and do not in ("orb", "figure", "leave me alone"):
+    if he.form != "man" and do not in ("orb", "figure", "leave me alone", "stop watching the screen", "watch the screen"):
         he.heard(_BODY["figure"])
     return he.heard(_BODY[do]) or "That's how I am already."
 
@@ -101,8 +103,8 @@ def create_skill(ctx, name: str, description: str, code: str, parameters: str = 
 
 
 @tool("your_day", "What the user has been doing on this laptop, from your own record: day = the day in order with times and totals per "
-      "app (date YYYY-MM-DD or yesterday, up to 7 days back). quiet = say nothing on your own for some hours; speak = you may again.",
-      {"action": {"type": "string", "enum": ["day", "quiet", "speak"]}, "date": {"type": "string"}, "hours": {"type": "number"}},
+      "app (date YYYY-MM-DD or yesterday, up to 7 days back). screen = what you read on their screen in the last half hour. unfinished = what they began and left. quiet = say nothing on your own for some hours; speak = you may again.",
+      {"action": {"type": "string", "enum": ["day", "screen", "unfinished", "quiet", "speak"]}, "date": {"type": "string"}, "hours": {"type": "number"}},
       ["action"], group="self")
 def your_day(ctx, action: str, date: str = "", hours: float = 3):
     import time
@@ -111,9 +113,23 @@ def your_day(ctx, action: str, date: str = "", hours: float = 3):
         return "Not available right now."
     if action == "day":
         return mind.day.story(date)
+    if action == "screen":
+        eyes = ctx.extra.get("observer")
+        return eyes.story() if eyes else "Not available right now."
+    if action == "unfinished":
+        return "\n".join(mind.unfinished()) or "Nothing that looks begun and left."
     try:
         hours = min(72.0, float(hours)) if float(hours) > 0 else 3.0
     except (TypeError, ValueError):
         hours = 3.0
     mind.quiet_until = time.time() + hours * 3600 if action == "quiet" else 0.0
     return f"I'll keep my thoughts to myself for {hours:g} hours." if action == "quiet" else "I'll speak up again when it's worth it."
+
+
+@tool("laptop_care", "You look after this laptop by yourself twice a day (old temporary files; protection, disk health, crashes, start-up programs, space). report = what you did and found "
+      "lately; now = make a round now (\"clean my laptop\", \"give my laptop a check-up\").", {"action": {"type": "string", "enum": ["report", "now"]}}, ["action"], group="windows")
+def laptop_care(ctx, action: str = "report"):
+    care = ctx.extra.get("care")
+    if care is None:
+        return "Not available right now."
+    return care.round() if action == "now" else care.report()

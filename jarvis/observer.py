@@ -1,0 +1,215 @@
+"""Junior's eyes on the screen, all day: he reads what you are working on, so he can notice, wonder and lend a hand.
+
+- Every few seconds a tiny grey thumbnail of the window in front says whether anything changed. Only when something new has settled does he
+  read the words, with Windows' own offline text recognition, at most every `EVERY` seconds and never while the processor is busy.
+- What he read stays in memory (the last half hour), never on the disk, without passwords, keys and card numbers. Private windows (sign-in
+  pages, banks, private browsing, password managers, chats) are never looked at, and neither is anything while the laptop is locked.
+- Two things come of it: an error that stays on the screen, and now and then the question whether he could do part of this better or faster
+  than you. For that question the words go to one online service only (`ASKS`): the one that already turns your voice into text.
+"""
+from __future__ import annotations
+
+import collections
+import ctypes
+import difflib
+import logging
+import re
+import threading
+import time
+
+import numpy as np
+
+from .core.redact import redact
+
+log = logging.getLogger("junior.observer")
+EVERY = 14.0
+ASKS = frozenset({"groq"})
+CHATS = re.compile(r"whats ?app|telegram|messenger|signal\b|\bdiscord|instagram|\bmessages\b|gmail|outlook|\binbox\b|\bmail\b|snapchat|tinder", re.I)
+TROUBLE = re.compile(r"\b(traceback \(most|(?:syntax|type|value|name|key|index|attribute|import|modulenotfound|reference|runtime|permission|filenotfound)error\b|unhandled exception|fatal error|"
+                     r"error:|failed to |cannot find|could not |couldn't |is not recognized as|access is denied|not responding|no such file|connection refused|"
+                     r"something went wrong|this site can.t be reached|exit code [1-9]|build failed|compilation error)", re.I)
+
+
+def same(a: str, b: str) -> bool:
+    return difflib.SequenceMatcher(None, a[:120].lower(), b[:120].lower()).ratio() > 0.8
+
+
+class Observer:
+    def __init__(self, hud, clock=time.time):
+        self.hud, self.clock = hud, clock
+        self.cfg = getattr(hud, "hcfg", None) or {}
+        self.on = bool(self.cfg.get("watch_screen", True)) and bool(getattr(hud, "_state_get", lambda k, d: d)("watch_screen", True))
+        self.seen: collections.deque = collections.deque(maxlen=60)       # {"at", "app", "title", "text"}
+        self.lock = threading.Lock()
+        self.thumb = self.read_thumb = None
+        self.read_at, self.reads, self.cost = 0.0, 0, 0.0
+        self.trouble: dict = {}                                            # an error that is on the screen: {"line", "since", "last", "app"}
+        self.offered_at, self.working = clock(), {"on": "", "since": clock(), "reads": 0}
+
+    def switch(self, on: bool) -> str:
+        self.on = on
+        self.hud._state_set("watch_screen", on)
+        with self.lock:
+            self.seen.clear()
+        self.trouble, self.thumb = {}, None
+        return ("I'm watching your screen again. I never read private windows, chats or mail, and nothing I read is saved." if on else
+                "I've stopped reading your screen and forgot what I had read. Say \"watch my screen\" when you want me to look along again.")
+
+    # ── may he look? ──
+    @staticmethod
+    def private(app: str, title: str) -> bool:
+        from .character import MONEY
+        from .initiative import PRIVATE
+        return bool(PRIVATE.search(title) or MONEY.search(title) or CHATS.search(f"{app} {title}"))
+
+    def _window(self) -> dict | None:
+        screen = self.hud.ctx.extra.get("screen")
+        w = screen.current if screen else None
+        if not self.on or not w or self.hud.locked or self.hud.busy or self.private(w["app"], w["title"]):
+            return None
+        return w
+
+    # ── looking ──
+    @staticmethod
+    def _rect() -> tuple | None:
+        import os
+        from ctypes import wintypes as wt
+        u, rc, pid = ctypes.windll.user32, wt.RECT(), wt.DWORD()
+        h = ctypes.c_void_p(u.GetForegroundWindow())
+        u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        if pid.value == os.getpid() or not u.GetWindowRect(h, ctypes.byref(rc)) or rc.right - rc.left < 200 or rc.bottom - rc.top < 120:
+            return None
+        return rc.left, rc.top, rc.right, rc.bottom
+
+    def look(self) -> bool:
+        """One glance. True if he read something new."""
+        import psutil
+
+        from .env import ocr
+        from .hud import winutil
+        w, now = self._window(), self.clock()
+        if w is None or winutil.idle_seconds() > 150:
+            self.thumb = None
+            return False
+        rect = self._rect()
+        if rect is None:
+            return False
+        img, _, _ = ocr.grab(rect)
+        thumb = np.asarray(img.resize((64, 36)).convert("L"), np.int16)
+        was, self.thumb = self.thumb, thumb
+        settled = was is not None and np.abs(thumb - was).mean() < 2.5
+        new = self.read_thumb is None or np.abs(thumb - self.read_thumb).mean() > 1.2
+        if not settled or now - self.read_at < EVERY or not new and now - self.read_at < 90 or psutil.cpu_percent(None) > 70:
+            return False
+        t0 = time.perf_counter()
+        lines = [x.text for x in ocr.read_image(img, scale=1.4 if img.width * img.height < 1_100_000 else 1.0)]
+        self.cost += time.perf_counter() - t0
+        self.read_thumb, self.read_at, self.reads = thumb, now, self.reads + 1
+        if self._window() is not w:                          # another window meanwhile, perhaps a private one
+            return False
+        self.take(w["app"], w["title"], lines)
+        return True
+
+    def take(self, app: str, title: str, lines: list[str]):
+        """What was read, kept for a while."""
+        from .initiative import clean
+        text = redact("\n".join(x for x in lines if len(x) > 1))[:5000]
+        now, what = self.clock(), clean(title)
+        with self.lock:
+            self.seen.append({"at": now, "app": app, "title": what, "text": text})
+            while self.seen and now - self.seen[0]["at"] > 1800:
+                self.seen.popleft()
+        if self.working["on"] != f"{app}|{what}":
+            self.working = {"on": f"{app}|{what}", "since": now, "reads": 0}
+        self.working["reads"] += 1
+        self._trouble(app, [x for x in text.split("\n") if TROUBLE.search(x)])
+
+    def _trouble(self, app: str, bad: list[str]):
+        now, t = self.clock(), self.trouble
+        if t and not any(same(t["line"], x) for x in bad):
+            if now - t["last"] > 40:
+                self.trouble = {}
+        elif t:
+            t["last"] = now
+            if now - t["since"] > 75 and not t.get("told"):
+                t["told"] = True
+                mind = self.hud.ctx.extra.get("initiative")
+                if mind:
+                    around = self.context(1200)
+                    mind.notice("stuck: " + re.sub(r"\d+", "#", t["line"])[:80], f"This error has been on their screen in {app} for over a minute, so they may be stuck: \"{t['line'][:300]}\". "
+                                f"What is around it:\n{around}\nSay what it means and the exact fix if you know it.", 2, 5400, still=lambda: bool(self.trouble) and self.trouble is t)
+        if not self.trouble and bad:
+            self.trouble = {"line": bad[-1], "since": now, "last": now, "app": app}
+
+    # ── what comes of it ──
+    def context(self, room: int = 2600) -> str:
+        """The words on the screen now."""
+        with self.lock:
+            return self.seen[-1]["text"][:room] if self.seen else ""
+
+    def maybe_offer(self):
+        """Now and then, well into something: could I do part of this better or faster?"""
+        now, w = self.clock(), self.working
+        if now - self.offered_at < float(self.cfg.get("help_every_minutes", 12)) * 60 or now - w["since"] < 200 or w["reads"] < 3 or not self.seen or now - self.seen[-1]["at"] > 120:
+            return
+        mind = self.hud.ctx.extra.get("initiative")
+        if mind is None:
+            return
+        self.offered_at = now
+        with self.lock:
+            last, before = self.seen[-1], [x for x in self.seen if f"{x['app']}|{x['title']}" == w["on"]][:-1]
+        old = before[0]["text"].split("\n") if before else []
+        fresh = [x for x in last["text"].split("\n") if x not in old][:25]
+        on = w["on"]
+        mind.notice("contribute", f"They have been working on \"{last['title']}\" in {last['app']} for {int((now - w['since']) / 60)} minutes. On their screen now:\n{last['text'][:2400]}\n"
+                    + (f"New since they began: {' / '.join(fresh)[:600]}\n" if old else "")
+                    + "Is there one concrete thing here you could do for them better or faster than they can by hand (fix, finish, compute, look up, sort, write, check), or a mistake they haven't seen? "
+                    "Then say exactly what, naming it, and that a yes is enough. If nothing really stands out: null.", 1, 300, still=lambda: self.working["on"] == on)
+
+    def story(self, minutes: float = 30) -> str:
+        with self.lock:
+            rows = [x for x in self.seen if self.clock() - x["at"] < minutes * 60]
+        if not self.on:
+            return "I'm not watching the screen: you asked me not to."
+        if not rows:
+            return "I haven't read anything on the screen lately (private windows, chats and mail I never read)."
+        out, last = [], ""
+        for x in rows:
+            if x["title"] != last:
+                out.append(f"--- {time.strftime('%H:%M', time.localtime(x['at']))} {x['app']}: {x['title']}\n{x['text'][:900]}")
+                last = x["title"]
+        return "\n".join(out[-8:])
+
+    def summary(self) -> str:
+        """For the user: which windows he read, and a line of each."""
+        if not self.on or not self.seen:
+            return self.story()
+        with self.lock:
+            rows = list(self.seen)
+        by: dict = {}
+        for x in rows:
+            by.setdefault((x["app"], x["title"]), []).append(x)
+        ago = max(1, round((self.clock() - rows[0]["at"]) / 60))
+        out = [f"In the last {'minute' if ago == 1 else f'{ago} minutes'} I read along in {'one window' if len(by) == 1 else f'{len(by)} windows'}:"]
+        for (app, title), xs in list(by.items())[-6:]:
+            words = [w for w in xs[-1]["text"].split("\n") if len(w.split()) >= 5]
+            out.append(f"- {app}: {title}" + (f" (for example: \"{words[len(words) // 2][:110]}\")" if words else ""))
+        if self.trouble:
+            out.append(f"There's an error on the screen: \"{self.trouble['line'][:160]}\".")
+        return "\n".join(out)
+
+    def start(self):
+        threading.Thread(target=self._run, name="observer", daemon=True).start()
+
+    def _run(self):
+        broken = ""
+        while not getattr(self.hud, "quitting", False):
+            time.sleep(4)
+            try:
+                self.look()
+                self.maybe_offer()
+                broken = ""
+            except Exception as e:
+                if broken != type(e).__name__:
+                    broken = type(e).__name__
+                    log.exception("watching the screen")

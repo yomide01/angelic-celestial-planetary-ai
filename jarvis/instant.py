@@ -146,6 +146,24 @@ def _stop_watch(run, m):
     return "Okay, I've stopped watching. Here comes what I saw." if eyes is not None and eyes.stop_watch() else None
 
 
+def _care(run, m):
+    return _told(run("laptop_care", {"action": "now"}))
+
+
+def _cared(run, m):
+    return _told(run("laptop_care", {"action": "report"}))
+
+
+def _told(out: str) -> str | None:
+    return None if out.startswith(("Error", "Not run", "Refused", "Not available")) else out
+
+
+def _saw(run, m):
+    """What he read on the screen, as a short list: his own notes, not a model's memory of them."""
+    eyes = run.ctx.extra.get("observer")
+    return eyes.summary() if eyes else None
+
+
 def _ram(run, m):
     import psutil
     v = psutil.virtual_memory()
@@ -338,6 +356,11 @@ RULES: list[tuple[str, object]] = [
      r"(?:(?:,? (?:and|or) |, )(?:reminders|alarms|timers))*(?: (?:do i have|have i got|i have|are set|set))?", _reminders),
     (r"(?:open|show)(?: me)? (?:the |my )?(?P<dir>downloads?|documents?|pictures?|desktop) folder|"
      r"(?:open|show)(?: me)? my (?P<dir2>downloads|documents|pictures)", _folder),
+    (rf"(?:clean|tidy|maintain|service)(?: up)? {PC}(?: up)?(?:,? (?:and|then) (?:tell|show) me what (?:you did|you found|you cleaned))?|(?:give {PC} a|do a|run a) (?:full |quick )?(?:check-?up|clean-?up|health check)"
+     rf"(?: (?:on|of) {PC})?|check {PC}(?:'s)? health", _care),
+    (rf"what (?:have you done|did you do|did you clean|have you cleaned) (?:for|to|on|in|about) {PC}(?: (?:today|lately|recently))?|how(?:'s| is) {PC}(?:'s)? health|"
+     r"(?:show me |what(?:'s| is) )?(?:the |your )?(?:laptop )?(?:care|cleaning|maintenance) report", _cared),
+    (r"what (?:have you|did you) (?:seen?|read|notice[d]?|observed?)(?: me doing)? (?:on|in) (?:my|the) (?:screen|laptop)(?: (?:today|so far|lately|recently|just|in the last (?:few |couple of |\w+ )?(?:minutes|hour|half hour)))?", _saw),
     (r"(?:what|which) (?:wi-?fi|network) (?:am i|is it|are we|is my laptop) (?:on|connected to|using)", _wifi),
     (r"am i (?:online|connected(?: to (?:the )?(?:wi-?fi|internet))?)", _wifi),
     (r"(?:un-?mute|turn (?:the )?sound (?:back )?on)(?: (?:it|the sound|the volume|the laptop|my laptop))?", _volume("unmute")),

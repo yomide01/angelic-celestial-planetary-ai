@@ -112,17 +112,18 @@ brains:
     max_output_tokens: 3000
 
 # --- Offline brain ----------------------------------------------------------
-# A small open model (Qwen3.5-2B, Apache 2.0) on this laptop. It answers only when there is no internet, or when EVERY
+# A small open model (Qwen3.5-4B, Apache 2.0) on this laptop. It answers only when there is no internet, or when EVERY
 # online model has used up its free allowance for the day; Junior goes back online by itself. It is loaded only when
 # needed, runs behind everything else (low priority) and is unloaded after `idle_minutes`.
 local_brain:
   enabled: true
   program: data/local/llama/llama-server.exe           # llama.cpp b13648
-  model: data/local/models/Qwen3.5-2B-Q4_K_M.gguf
+  model: data/local/models/Qwen3.5-4B-Q4_K_M.gguf
   threads: 2                  # of 4: the rest stays free for you
+  reading_threads: 4          # while it reads your question (a few seconds); anything you do still goes first
   context: 6144
   idle_minutes: 5
-  min_free_ram_gb: 0.9        # it won't start with less free memory than this
+  min_free_ram_gb: 1.8        # it won't start with less free memory than this (it uses about 2.7 GB)
 
 # --- Helpers ----------------------------------------------------------------
 # Smaller, fast (still very capable) models for side jobs that happen by themselves: condensing very long tool
@@ -238,11 +239,20 @@ hud:
   fish_voice: {model: 'fish-audio/s3-pro:free', voice: default, fish_daily: 0}   # off: its default voice is a woman's, so Junior changed voice
   speak_typed_replies: false    # typed questions get typed answers only
   initiative: true              # Junior notices things by itself and says something when it's worth it
-  initiative_gap_minutes: 15    # ...with at least this long between remarks (an error on the screen: 90 seconds)
-  own_thought_minutes: 50       # ...and how often it stops to think about what you're doing
+  initiative_a_day: 36          # at most this many remarks and thoughts of his own a day
+  chat_every_minutes: 45        # after this long without a word he may start a conversation
+  help_every_minutes: 12        # how often he asks himself whether he could do part of your work better or faster
+  watch_screen: true            # reads along on the screen (offline, kept in memory for half an hour, never private windows, chats or mail).
+                                # Online they go only to Groq for "can I help here?", and to the model that answers when you take up an offer or ask what he saw. Say "stop watching my screen" to switch it off
+  guard_home: true              # minds his own folder: comes when you open it, takes fright when something in it changes (he never blocks anything)
+  look_after_laptop: true       # twice a day, while you're away: old temporary files, protection, disk, crashes, start-up programs
+  care_every_hours: 12
+  fly_freely: true              # drifts about on his own, clear of your mouse, your typing and the middle of your window while you work
+  initiative_gap_minutes: 7     # ...with at least this long between remarks (an error on the screen: 90 seconds)
+  own_thought_minutes: 30       # ...and how often it stops to think about what you're doing
   character: true               # the floating figure; false = the orb
-  character_thoughts: true      # a few small background thoughts a day (window titles go to the online model, never private ones)
-  remarks: true                 # rare silent bubbles, at most 4 a day
+  character_thoughts: true      # up to twelve small background thoughts a day (window titles go to the online model, never private ones)
+  remarks: true                 # small silent bubbles, at most 14 a day
   quiet_hours: "23:00-07:00"    # no remarks or model thoughts then
   greet_on_start: true          # say hello when Windows starts
   greet_on_unlock: true         # say "Welcome back" after you unlock

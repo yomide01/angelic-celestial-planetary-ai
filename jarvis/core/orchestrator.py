@@ -402,14 +402,18 @@ _CLAIM = re.compile(r"\b(?:i(?:'ve|\u2019ve| have)?|has been|have been|is now|ar
                     r"also )*(?:done|opened|closed|created|made|saved|sent|set|added|removed|deleted|moved|renamed|typed|"
                     r"clicked|written|wrote|installed|changed|turned|switched|started|played|drawn|drew|completed|finished|"
                     r"replaced|formatted|copied|downloaded|updated|searched|checked|verified|placed|put|ran|run|built)\b|"
-                    r"^\W*(?:all )?(?:done|completed|finished)\b|\bsuccessfully\b", re.I)
+                    r"^\W*(?:all )?(?:done|completed|finished)\b|\bsuccessfully\b|\bconsider (?:it|that) (?:done|handled|sorted)|\b(?:taken care of|all set|good to go)\b|"
+                    r"^\W*(?:it|that|this)(?:'|\u2019)?s? (?:is )?(?:all )?(?:done|sorted|handled|finished)\b|"
+                    r"^\W*(?:sure|okay|ok|alright|right|yes)?\W*(?:i(?:'|\u2019)?m on it|on it|right away|i(?:'|\u2019)ll (?:do (?:it|that)|get (?:on|right|to)|take care|start|clean|check|fix)\b)", re.I)
 _ASKED_BACK = re.compile(r"\b(did|have|had|were|was) (you|it|that|we)\b|\bwhat (did|have) you\b|\b(earlier|yesterday|last time|"
                          r"before)\b", re.I)
 
 
 _HANDS = re.compile(r"^\W*(?:(?:please|ok(?:ay)?|now|hey|junior|then|and|can you|could you|go and|go ahead and|i want you to|"
                     r"help me)\W+)*(?:open|launch|close|click|draw|download|install|rename|delete|minimi[sz]e|maximi[sz]e|"
-                    r"take a screenshot)\b", re.I)
+                    r"take a screenshot|(?:clean|clear|tidy|empty|scan|update|restart|speed up|organi[sz]e|sort)(?: (?:up|out))? (?:my|the|this) (?:laptop|computer|pc|system|desktop|downloads?|documents|"
+                    r"pictures|folder|files?|recycle bin|bin|drive|disk)|(?:move|copy|save|zip|play|pause|uninstall|turn (?:on|off|up|down)|switch (?:on|off)) (?:my|the|this|that|all|some|a)|"
+                    r"(?:create|make) (?:me )?(?:a|an|the|two|three|some) (?:new )?(?:folder|file|document|spreadsheet|presentation))\b", re.I)
 _NOT_DOING = re.compile(r"\b(can(?:'|\u2019)?t|cannot|couldn(?:'|\u2019)?t|unable|haven(?:'|\u2019)?t|won(?:'|\u2019)?t|not able|"
                         r"which one|do you (?:want|mean))\b|\?\s*$", re.I)
 

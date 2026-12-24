@@ -26,6 +26,7 @@ from . import pixel, spirit
 log = logging.getLogger("junior.body")
 LRESULT = ctypes.c_ssize_t
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+LOOKS = {"guard": "guard", "fight": "guard", "scared": "scared", "hide": "scared", "sweep": "care", "meditate": "calm", "magic": "think"}      # moves with a colour of their own
 HOLDS = {"listening": "listen", "thinking": "think", "speaking": "talk", "asking": "ask"}
 MARGIN = 22                       # cells between his middle and the edge of the screen
 
@@ -56,6 +57,7 @@ def _dlls():
     for lib, name, res, args in (
             (u, "DefWindowProcW", LRESULT, (H, wt.UINT, wt.WPARAM, wt.LPARAM)), (u, "RegisterClassW", wt.ATOM, (P(WNDCLASS),)),
             (u, "CreateWindowExW", H, (wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, *[ctypes.c_int] * 4, H, wt.HMENU, wt.HINSTANCE, wt.LPVOID)),
+            (u, "GetWindowLongW", wt.LONG, (H, ctypes.c_int)), (u, "SetWindowLongW", wt.LONG, (H, ctypes.c_int, wt.LONG)),
             (u, "DestroyWindow", wt.BOOL, (H,)), (u, "ShowWindow", wt.BOOL, (H, ctypes.c_int)), (u, "LoadCursorW", wt.HANDLE, (wt.HINSTANCE, wt.LPVOID)),
             (u, "UpdateLayeredWindow", wt.BOOL, (H, wt.HDC, P(wt.POINT), P(wt.SIZE), wt.HDC, P(wt.POINT), wt.DWORD, P(BLEND), wt.DWORD)),
             (u, "SetWindowPos", wt.BOOL, (H, H, *[ctypes.c_int] * 4, wt.UINT)), (u, "GetDC", wt.HDC, (H,)), (u, "ReleaseDC", ctypes.c_int, (H, wt.HDC)),
@@ -107,6 +109,11 @@ class Sheet:
             self.g.DeleteObject(self.bmp)
         self.bmp, self.size = bmp, (w, h)
         self.view = np.frombuffer((ctypes.c_ubyte * (w * h * 4)).from_address(bits.value), np.uint8).reshape(h, w, 4)
+
+    def solid(self, on: bool):
+        """For the mouse: is he there, or does it reach what is behind him?"""
+        ex = self.u.GetWindowLongW(self.hwnd, -20)
+        self.u.SetWindowLongW(self.hwnd, -20, ex & ~0x20 if on else ex | 0x20)
 
     def put(self, x: int, y: int, picture: np.ndarray | None = None, alpha: int = 255):
         """Show the picture at x, y (or move the last one there)."""
@@ -209,6 +216,8 @@ class Body:
         self.high = 0.0                                   # how far above the taskbar he floats (px)
         self.tint, self.spread, self.wind, self.was_x = list(spirit.TINTS[""]), 0.6, 0.0, 0.0
         self.colour = ""                                  # what he is doing, as one of spirit.TINTS
+        self.vx = self.vy = self.curl = 0.0               # how he is flying: px a second, and which way the arc bends
+        self.free, self.roam_at, self.path = 0, 0.0, None  # 0 he keeps his place, 1 he drifts where he isn't in the way, 2 the whole screen is his
         self.plan: collections.deque = collections.deque()
         self.frames = self.drawn = 0
         self.busy_ms = 0.0
@@ -292,7 +301,7 @@ class Body:
         self.names, self.me, self.talk, self.press, self.fold = name, None, None, None, None
         self.wake = self.wake or self.k.CreateEventW(None, False, False, None)
         try:
-            self.me = Sheet(dlls, name)
+            self.me = Sheet(dlls, name, through=True)          # your clicks go through him, until your mouse rests on him (_watch)
             self._measure()
             self._home()
             self._loop()
@@ -330,7 +339,7 @@ class Body:
 
     def _loop(self):
         a, self.last = self.actor, time.perf_counter()
-        self.drag, self.fold, self.fade, self.step_end, self.hold_as, self.until = 0.0, None, None, 1.0, 0.0, "", 0.0
+        self.drag, self.fold, self.fade, self.step_end, self.hold_as, self.until = 0.0, None, None, 0.0, "", 0.0
         self.target: float | None = None
         msg, handles, failures = wt.MSG(), (wt.HANDLE * 1)(self.wake), 0
         while True:
@@ -381,6 +390,8 @@ class Body:
             act.beat, act.level = 0, act.level if a[0] == "talk" else 0.0
             if a[0]:
                 act.gaze = (0.0, 0.0)
+        elif kind == "touch":
+            self.me.solid(a[0])
         elif kind == "become":
             self._become(a[0])
         elif kind == "say" and self.on and self.wanted and not self.tucked:
@@ -391,6 +402,7 @@ class Body:
             self.words = bubble(a[0], scale, dark_mode() if look is None else look)
             self.until = time.perf_counter() + min(9.0, 3.0 + 0.3 * len(a[0].split()))
             h, w = self.words.shape[:2]
+            self.said_at = round(self.x), round(self.y)
             self._place_words(w, h, self.words)
             self.talk.show(True)
         elif kind == "aside":
@@ -460,14 +472,15 @@ class Body:
         a.step(dt)
         ease = 1 - math.exp(-dt * 4)
         asleep = a.posture == "sleep"
-        want = spirit.TINTS.get("sleep" if asleep and not self.colour else self.colour, spirit.TINTS[""])
+        want = spirit.TINTS.get(self.colour or ("sleep" if asleep else LOOKS.get(a.gesture, "")), spirit.TINTS[""])
         turning = max(abs(c - w) for c, w in zip(self.tint, want, strict=True)) > 4
         self.tint = [c + (w - c) * ease for c, w in zip(self.tint, want, strict=True)]
-        wings = 1.0 if a.gesture in ("celebrate", "stretch") else 0.85 if moving or a.gesture in ("wave", "point") else 0.3 if asleep else 0.62
+        wings = 1.0 if a.gesture in ("celebrate", "stretch", "guard", "fight", "loop", "spin", "flex") else 0.12 if a.gesture in ("scared", "hide") else 0.85 if moving or a.gesture in ("wave", "point") else 0.3 if asleep else 0.62
         self.spread += (wings - self.spread) * ease
         speed = (self.x - self.was_x) / max(dt, 1e-3) / (26 * self.px)
         self.wind, self.was_x = self.wind + (max(-1.0, min(1.0, speed)) - self.wind) * ease, self.x
-        self._put(self.look.draw(a.p, a.t, self.px, self.tint, self.spread, self.wind, a.voice, screen=a.gesture == "type"))
+        self._put(self.look.draw(a.p, a.t, self.px, self.tint, self.spread, self.wind, a.voice, screen=a.gesture in ("type", "read"),
+                                light_as=spirit.FX.get(a.gesture, ""), since=a.t - a.t_gesture, aim=a.aim))
         self.me.shown or self.me.show(True)
         spent = time.perf_counter() - now
         self.busy_ms += spent * 1000
@@ -478,16 +491,25 @@ class Body:
         self.drawn += picture is not None
         px = self.px
         self.me.put(round(self.x) - pixel.CX * px, round(self.y) - pixel.H * px, picture)
+        if self.until and self.talk and (round(self.x), round(self.y)) != self.said_at:      # his words fly along with him
+            self.said_at = round(self.x), round(self.y)
+            self._place_words(self.words.shape[1], self.words.shape[0])
 
     def _travel(self, a: pixel.Actor, dt: float) -> bool:
-        """Floating to where he wants to be: across and up or down at once, slowing down as he arrives."""
+        """Flying to where he wants to be: he gathers speed, comes round on an arc and slows down as he arrives."""
         dt = min(dt, 0.1)
         if self.drag:
+            self.vx = self.vy = 0.0
+            self.path = None
             return True
+        if self.path:
+            return self._looping(a, dt)
         self.high = min(self.high, self._top())
+        px = self.px
         dx, dy = (0.0 if self.target is None else self.target - self.x), float(self.area[3]) - self.high - self.y
-        far = math.hypot(dx, dy)
-        if far < 1.5:
+        far, speed = math.hypot(dx, dy), math.hypot(self.vx, self.vy)
+        if far < 3 and speed < 26 * px or far < 0.5:
+            self.vx = self.vy = 0.0
             self.y += dy
             if self.target is not None:
                 self.x, self.target = self.target, None
@@ -495,12 +517,63 @@ class Body:
                 self.step_end = 0.0
                 self.keep(self.x)
             return False
-        go = min(far, max(14.0, min(a.pace or 40.0, far / self.px * 1.6)) * self.px * dt)
-        if abs(dx) > 2:
-            a.dir = 1 if dx > 0 else -1
-        self.x += dx / far * go
-        self.y += dy / far * go
+        want = min(a.pace or 40.0, 9 + far / px * 1.7) * px
+        bend = self.curl * min(1.0, far / (150 * px))
+        ux, uy = dx / far, dy / far
+        k = 1 - math.exp(-dt * (3.4 if far > 40 * px else 9.0))
+        self.vx += ((ux - uy * bend) * want - self.vx) * k
+        self.vy += ((uy + ux * bend) * want - self.vy) * k
+        if abs(self.vx) > 8 * px and a.posture == "walk":
+            a.dir = 1 if self.vx > 0 else -1
+        go = min(1.0, far / max(1e-6, math.hypot(self.vx, self.vy) * dt))
+        self.x = self._inside(self.x + self.vx * dt * go)
+        self.y = min(float(self.area[3]), max(float(self.area[3]) - self._top(), self.y + self.vy * dt * go))
         return True
+
+    def _looping(self, a: pixel.Actor, dt: float) -> bool:
+        """Once round in the air, back to where he began."""
+        s = self.path
+        s["k"] = min(1.0, s["k"] + dt / 2.1)
+        w = 2 * math.pi * s["k"] * s["k"] * (3 - 2 * s["k"])
+        self.x = self._inside(s["x"] + a.dir * s["r"] * math.sin(w))
+        self.y = s["y"] - s["up"] * s["r"] * (1 - math.cos(w))
+        if s["k"] >= 1:
+            self.path, self.x, self.y = None, s["x"], s["y"]
+            self.vx = self.vy = 0.0
+        return True
+
+    def _roam(self, now: float):
+        """Nothing to do: he drifts about, wherever he is welcome."""
+        a = self.actor
+        if not self.free or self.hold_as or self.until or a.gesture or a.posture != "stand" or now < self.roam_at:
+            return
+        first, self.roam_at = not self.roam_at, now + (random.uniform(5, 13) if self.free > 1 else random.uniform(14, 34))
+        spot = None if first else self._somewhere()
+        if spot and self._walk_to(*spot):
+            a.pace = random.uniform(20, 34) + 8 * a.energy
+
+    def _somewhere(self) -> tuple | None:
+        """A place in the air to drift to. While you work: the edges of what you work in, well away from your mouse."""
+        l, _, r, bottom = self.area
+        away, best, most = MARGIN * self.px, None, -1e9
+        front, (mx, my) = self._front(), self._cursor()
+        zones = [z for z in self.blocked() if z]
+        for _ in range(14):
+            x, high = random.uniform(l + away, max(l + away, r - away)), random.uniform(0.0, self._top())
+            box = self.rect(x, high)
+            if any(hits(box, z) for z in zones):
+                continue
+            like = random.uniform(0, 160) + min(500.0, math.hypot(x - self.x, high - self.high)) * 0.4
+            if self.free == 1:
+                like += min(420.0, math.hypot(mx - x, my - (bottom - high - 40 * self.px))) * 1.6
+                if front:
+                    w, h = front[2] - front[0], front[3] - front[1]
+                    middle = front[0] + 0.2 * w, front[1] + 0.12 * h, front[2] - 0.2 * w, front[3] - 0.12 * h
+                    over = max(0.0, min(box[2], middle[2]) - max(box[0], middle[0])) * max(0.0, min(box[3], middle[3]) - max(box[1], middle[1]))
+                    like -= 1500 * over / max(1.0, (box[2] - box[0]) * (box[3] - box[1]))
+            if like > most:
+                best, most = (x, high), like
+        return best
 
     def _top(self) -> float:
         """The highest he can float and still be seen whole."""
@@ -514,7 +587,8 @@ class Body:
             return False
         self.high = high
         self.target, a.dir = x, 1 if x > self.x else -1
-        a.pace = min(62.0, max(24 + 18 * a.energy, far / 4))          # tired he is slow; a long way goes faster
+        a.pace = min(95.0, max(30 + 26 * a.energy, far / 2.6))        # tired he is slow; a long way goes faster
+        self.curl = random.choice((-1, 1)) * random.uniform(0.15, 0.6)
         a.set("walk", "", "")
         return True
 
@@ -529,6 +603,9 @@ class Body:
                 if a.posture not in ("sit", "sleep", "lean"):
                     a.set("stand")
                 a.gaze = (0.0, 0.0) if self.private() else tuple(v * 0.45 for v in self._towards("window"))
+                self.roam_at = max(self.roam_at, now + 4)
+            else:
+                self._roam(now)
             return
         s = self.plan.popleft()
         do, to = s["do"], s.get("to", "")
@@ -552,12 +629,25 @@ class Body:
             a.gaze = (0.0, 0.0)
         elif do in ("smile", "frown"):
             a.set(face=do)
+        elif do == "loop":
+            up = self.y - (float(self.area[3]) - self._top())
+            down = float(self.area[3]) - self.y
+            r = min(34.0 * self.px, max(up, down) / 2)
+            a.set("stand", "loop", "")
+            if r > 8 * self.px:
+                self.path = {"x": self.x, "y": self.y, "r": r, "up": 1 if up >= down else -1, "k": 0.0}
+        elif do == "meditate":
+            a.gaze = (0.0, 0.0)
+            a.set("stand", "meditate", "")
         elif do == "point":
             a.aim = self._ray(to)
             a.gaze = self._towards(to)
             a.set("stand", "point")
         elif do != "wait":
-            if do in ("wave", "celebrate", "stretch", "sway") and a.posture != "stand" and not (do == "wave" and a.posture == "sit"):
+            if do in ("fight", "guard", "inspect"):
+                a.aim = self._ray(to or "window")
+                a.gaze = self._towards(to or "window")
+            if do in ("wave", "celebrate", "stretch", "sway", "guard", "fight", "scared", "hide", "spin", "bow", "laugh", "clap", "salute", "flex", "read", "magic", "sweep", "inspect") and a.posture != "stand" and not (do == "wave" and a.posture == "sit"):
                 a.set("stand")
             if do == "wave":
                 a.gaze = (0.0, 0.0)
@@ -593,6 +683,8 @@ class Body:
         if to == "pointer":
             x = self._cursor()[0]
             return x + math.copysign(2 * away, self.x - x)
+        if to == "top":
+            return min(max(l, self.x + random.uniform(-0.3, 0.3) * (r - l)), r)
         if to == "corner":
             return l if self.x - l < r - self.x else r
         if to == "middle":
@@ -603,7 +695,7 @@ class Body:
         """How high he floats there: level with your mouse, low in his corner, else wherever he feels like, higher when he has the energy."""
         if to == "pointer":
             return self.area[3] - self._cursor()[1] - 40 * self.px
-        return 0.0 if to == "corner" else random.uniform(0.0, 0.25 + 0.5 * self.actor.energy) * self._top()
+        return 0.0 if to == "corner" else self._top() if to == "top" else random.uniform(0.0, 0.25 + 0.5 * self.actor.energy) * self._top()
 
     def _point(self, to: str) -> tuple:
         if to == "pointer":
@@ -679,7 +771,8 @@ class Body:
                 if msg == 0x202:
                     self.u.ReleaseCapture()
                 if self.drag:
-                    self.drag, self.high = None, float(self.area[3]) - self.y      # he floats: he stays where he is put
+                    self.drag, self.high = None, float(self.area[3]) - self.y      # he floats: he stays where he is put, for a good while
+                    self.roam_at = time.perf_counter() + 180
                     self.actor.set("stand", self.hold_as)
                     self.keep(self.x)
                     threading.Thread(target=self.event, args=("carried",), daemon=True).start()
@@ -730,7 +823,7 @@ class Body:
     def _watch(self):
         """Twice a second, only while he is on the screen: is he in the way?"""
         from . import winutil
-        was, at, typed, near = 0.0, (0, 0), 0.0, False
+        was, at, typed, near, solid = 0.0, (0, 0), 0.0, False, False
         while self.able:
             time.sleep(0.5 if self.on and self.wanted else 2)
             if not (self.on and self.wanted and hasattr(self, "area")):
@@ -742,9 +835,15 @@ class Body:
                 touched = now - idle
                 if touched - was > 0.05 and pos == at:                # input, but the mouse stands still: typing
                     typed = now
+                rests = math.hypot(pos[0] - at[0], pos[1] - at[1]) < 14       # half a second in the same place
                 was, at = touched, pos
                 if self.drag or self.fold:
                     continue
+                l, t, r, b = self.rect()
+                over = l - 6 < pos[0] < r + 6 and t < pos[1] < b
+                if over and rests and not solid or solid and not over and not self.press:
+                    solid = over
+                    self._tell("touch", solid)
                 zones = [z for z in self.blocked() if z]
                 if now - typed < (8 if self.tucked else 4):
                     c, k = self.caret(), self.dpi / 96

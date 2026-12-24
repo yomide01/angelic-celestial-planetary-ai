@@ -20,7 +20,7 @@ You need at least one. Get all three so Jarvis has backups.
 | **backup-1**: Groq, **openai/gpt-oss-120b** (then qwen3.8-27b; gpt-oss-20b does side jobs) | <https://console.groq.com/keys> | Very fast. Groq's free tier has only these 3 tool-using models, each 100 requests/day and 8,000 tokens/minute. Also turns your voice into text (Whisper). |
 | **backup-2**: OpenRouter, **nvidia/nemotron-3-ultra-550b-a55b:free** (then nemotron-3.5-super-vl, which can see) | <https://openrouter.ai/keys> | 50 requests/day for the whole account, whichever model is used. |
 | **backup-3**: NVIDIA, **nvidia/nemotron-3-ultra-550b-a55b** (then nemotron-3.5-super-vl) | <https://build.nvidia.com> | About 4 s an answer; 24 quick requests in a row hit no limit (tested 23 Dec 2026). |
-| **offline**: Qwen3.5-2B on this laptop | no key | Used only without internet, or when every online model is used up for the day. Simple jobs only. |
+| **offline**: Qwen3.5-4B on this laptop | no key | Used only without internet, or when every online model is used up for the day. Simple jobs only. |
 
 ### Install
 Already done on this laptop. On a new one: double-click **`setup.bat`**, then run `install_shortcuts.ps1`.
@@ -60,6 +60,21 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   have I been doing today?") and notices things: an error message, a finished download, the laptop choking, hours without a
   break. Its own model decides whether that's worth a word; there are no ready-made lines and silence is normal. "Don't disturb
   me" keeps it quiet. Settings: `initiative` in `config.yaml` > `hud`.
+- **A body of its own:** say "turn into your figure" / "turn into the orb". The winged figure of light flies about by itself, clear of your mouse,
+  your typing and the middle of your window; clicks go through it unless your mouse rests on it. Its colour shows what it is doing, its mood and
+  memories decide what it does. Try "do a trick", "do a backflip", "fly around", "guard your folder", "why did you do that?", "be still".
+- **Minds its own folder:** open it and Junior comes to stand guard; open, change or remove its files and it gets nervous, puts up its fists or takes
+  fright. It's all show: nothing is ever blocked or undone. Setting: `guard_home`.
+- **Reads along and lends a hand:** Junior reads the words on your screen with Windows' own text recognition, offline, and keeps them in memory for half
+  an hour, never on the disk. Private windows, banks, chats and mail are never read. Two things can go online: to decide whether it can help with what
+  you're doing or with an error you're stuck on, the words go to Groq; and when you answer its offer or ask what it saw, they go to the model that
+  answers. "Stop watching my screen" switches it off, also after a restart. Setting: `watch_screen`.
+- **Company:** after a while without a word it may start a chat, and it reminds you of work you began and left. Settings: `chat_every_minutes`,
+  `initiative_a_day`. At night it shows a bubble instead of speaking.
+- **Looks after the laptop:** twice a day, when you're away, it removes temporary files older than a week and checks protection, disk health, crashes,
+  space and new start-up programs ("clean my laptop", "what have you done for my laptop?"). It never touches documents or empties the Recycle Bin.
+- **Its own small model first, when it fits:** long quiet jobs on this laptop ("overnight, sort my Pictures by date") and "use your local brain to ..."
+  run on Qwen3.5-4B even with internet: no limits and nothing leaves the laptop, but slow (about 20 s a step). What it can't do goes online.
 - **Knows Windows:** 41 ready skills (`jarvis/tools/windows_skills.py`) for Wi-Fi, Bluetooth, hotspot, power, startup apps, health
   checks, crashes, searching inside files, the Recycle Bin, printers, reading text in pictures and more.
 - **Plans, asks, checks:** bigger requests get a short plan first (shown in the panel, ticked off as it goes);

@@ -566,7 +566,7 @@ class Hud:
         """Is Junior the floating figure right now (and not the orb)?"""
         return self.character is not None and self.character.body.on
 
-    def him(self, what: str, *a, **k):
+    def him(self, what: str, /, *a, **k):
         """Let the character know. Whatever goes wrong in there never reaches the work."""
         if self.character is not None:
             try:
@@ -590,6 +590,11 @@ class Hud:
         mind.body.start(mind.form)
         mind.start()
         self.update_dot()
+        if self.hcfg.get("guard_home", True):
+            from ..home import Home
+            work = self.ctx.extra.get("initiative")
+            Home(lambda kind, what, front: self.him("feel", "home", kind=kind, what=what, front=front),
+                 busy=lambda: self.busy or bool(work and time.time() - work.last_work < 8)).start(lambda: getattr(self, "quitting", False))
 
     # ── window plumbing ──
     def _edges(self, hwnd):
@@ -1208,7 +1213,8 @@ class Hud:
             self.listener.resume()
             self.jobs.put({"kind": "ask", "text": text, "voice": voice, "context": context, "chain": chain})
             return
-        self.jobs.put({"kind": "ask", "text": text, "voice": voice})
+        mind = self.ctx.extra.get("initiative")
+        self.jobs.put({"kind": "ask", "text": text, "voice": voice, "context": mind.about(text) if mind else ""})
 
     def _how_far(self, voice: bool):
         """"How far?", "are you done?" in the middle of a task: said from the plan, the work carries on."""
@@ -1984,6 +1990,15 @@ class Hud:
             self.initiative.start()
         except Exception:
             log.exception("initiative unavailable")
+        try:
+            from ..caretaker import Caretaker
+            from ..observer import Observer
+            self.ctx.extra["observer"] = Observer(self)      # reads along on the screen
+            self.ctx.extra["observer"].start()
+            self.ctx.extra["care"] = Caretaker(self)         # looks after the laptop
+            self.ctx.extra["care"].start()
+        except Exception:
+            log.exception("reading along / looking after the laptop unavailable")
         try:
             self._start_character()
         except Exception:

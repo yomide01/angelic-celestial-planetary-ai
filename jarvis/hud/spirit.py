@@ -14,7 +14,11 @@ from .pixel import CX, FLOOR, FORE, ORB_Y, UPPER, H, W, joint
 
 # What he is doing, as a colour (red, green, blue). The orb uses the same ones (web/dot.js).
 TINTS = {"": (150, 205, 255), "listen": (64, 150, 255), "think": (170, 120, 255), "type": (70, 225, 150), "talk": (40, 220, 235),
-         "sing": (255, 120, 200), "ask": (255, 178, 60), "error": (255, 90, 90), "sleep": (105, 120, 200)}
+         "sing": (255, 120, 200), "ask": (255, 178, 60), "error": (255, 90, 90), "sleep": (105, 120, 200),
+         "guard": (255, 96, 40), "scared": (235, 232, 150), "care": (120, 235, 190), "calm": (190, 170, 255)}
+# What a move looks like in light, beside him
+FX = {"guard": "shield", "fight": "bolts", "spin": "swirl", "loop": "trail", "magic": "burst", "celebrate": "burst", "meditate": "aura", "sweep": "sweep", "inspect": "lens",
+      "sway": "notes", "clap": "burst", "flex": "aura"}
 HOVER = 5.0                   # cells between him and the floor
 
 _r = np.random.default_rng(11)
@@ -233,18 +237,90 @@ class Spirit:
         pane[..., 3:] = pane[..., 3:] * (1 - al) + 255 * al
 
     @staticmethod
+    def _dots(out, px, x, y, light, colour, size: int = 0):
+        """Grains of coloured light laid over the picture: x, y in cells, light 0 to 1 each."""
+        size = size or max(1, px // 2)
+        h, w = out.shape[:2]
+        colour = np.array(colour[::-1], np.float32)
+        x, y, light = (np.asarray(v, np.float32).ravel() for v in np.broadcast_arrays(x, y, light))
+        for i in range(size):
+            for j in range(size):
+                xi, yi = (x * px).astype(np.int32) + i, (y * px).astype(np.int32) + j
+                ok = (xi >= 0) & (xi < w) & (yi >= 0) & (yi < h) & (light > 0.03)
+                a = np.clip(light[ok], 0, 1)[:, None]
+                at = yi[ok], xi[ok]
+                out[at] = np.concatenate([out[at][:, :3] * (1 - a) + colour * a, out[at][:, 3:] * (1 - a) + 255 * a], 1)
+
+    def _light(self, out, name: str, at: dict, px: int, tint, t: float, aim: tuple = (1.0, 0.0)):
+        """The light a move gives off: a shield, sparks, a glass to look through..."""
+        (cx, cy), hands, r = at["chest"], at["hands"], self.phase
+        white = tuple(255 - (255 - c) * 0.35 for c in tint)
+        if name == "shield":
+            n, ax = 300, 1 if aim[0] >= 0 else -1
+            a = (r[:n] / 6.283 - 0.5) * 2.5
+            ring = 27 + (self.size[:n] * 5).astype(int) * 1.5
+            x, y = cx + ax * np.cos(a) * ring * 0.86, cy + np.sin(a) * ring * 1.05
+            self._dots(out, px, x, y, (0.45 + 0.5 * np.sin(t * 9 + a * 6 + ring)) * (1 - np.abs(a) / 1.5), white, px)
+        elif name == "bolts":
+            n = math.hypot(*aim) or 1
+            ux, uy = aim[0] / n, aim[1] / n
+            for i, (hx, hy) in enumerate(hands):
+                k = (t * 2.4 + i * 0.5) % 1
+                s = np.linspace(0, 1, 26)
+                d = 3 + (k * 34) - s * 9
+                x, y = hx + ux * d - uy * np.sin(s * 9 + t * 30) * 0.9, hy + uy * d + ux * np.sin(s * 9 + t * 30) * 0.9
+                self._dots(out, px, x, y, (1 - s) * (1 - k) * 1.3 * (d > 0), white, px)
+        elif name in ("burst", "trail"):
+            n = 70
+            k = (t * (0.9 + 0.5 * self.size[:n]) + r[:n] / 6.283) % 1
+            hx, hy = hands[1] if name == "burst" else (cx, cy + 14)
+            self._dots(out, px, hx + np.cos(r[:n] * 3) * k * 15, hy + np.sin(r[:n] * 3) * k * 13 + 7 * k * k, (1 - k) ** 1.2, white, px)
+            if name == "burst":
+                self._dots(out, px, hands[0][0] + np.cos(r[n:2 * n] * 3) * k * 15, hands[0][1] + np.sin(r[n:2 * n] * 3) * k * 13 + 7 * k * k, (1 - k) ** 1.2 * 0.8, white, px)
+        elif name == "swirl":
+            s = np.linspace(0, 1, 90)
+            for i in range(2):
+                a = s * 9 + t * 8.5 + i * math.pi
+                self._dots(out, px, cx + np.cos(a) * (9 + 13 * s), cy + 22 - 50 * s, (0.4 + 0.6 * np.sin(a)) * 0.9, white, px)
+        elif name == "aura":
+            a = np.linspace(0, 2 * np.pi, 110)
+            for i in range(3):
+                k = (t * 0.33 + i / 3) % 1
+                self._dots(out, px, cx + np.cos(a) * (8 + 25 * k), cy + 2 + np.sin(a) * (8 + 25 * k), math.sin(math.pi * k) * 0.65, white)
+        elif name == "sweep":
+            n = 90
+            s = math.sin(t * 3.6)
+            k = (t * 1.3 + r[:n] / 6.283) % 1
+            hx, hy = (hands[0][0] + hands[1][0]) / 2, max(hands[0][1], hands[1][1])
+            self._dots(out, px, hx + (self.size[:n] - 0.5) * 16 - s * k * 9, hy + 5 + np.sin(r[:n]) * 5 - k * 5, (1 - k) * 0.9, white, px)
+        elif name == "lens":
+            hx, hy = max(hands, key=lambda p: -p[1])
+            a = np.linspace(0, 2 * np.pi, 80)
+            self._blob(out, px, hx, hy - 4.5, 4.2, 4.2, white, 0.22, 0.2)
+            self._dots(out, px, hx + np.cos(a) * 4.6, hy - 4.5 + np.sin(a) * 4.6, 0.95, white, px)
+        elif name == "notes":
+            for i in range(3):
+                k = (t * 0.33 + i / 3) % 1
+                x, y = cx + (18 + 4 * math.sin(k * 7 + i)) * (1 if i % 2 else -1), cy + 4 - 34 * k
+                self._blob(out, px, x, y, 1.3, 1.0, white, math.sin(math.pi * k) * 0.95, 0.4)
+                self._dots(out, px, np.full(12, x + 1.1), y - np.linspace(0, 5, 12), math.sin(math.pi * k), white)
+
+    @staticmethod
     def _done(out) -> np.ndarray:
         out[out[..., 3] < 7] = 0                                              # (the faintest light must not catch the mouse)
         return np.clip(out, 0, 255).astype(np.uint8)
 
     # ── pictures ──
-    def draw(self, p: dict, t: float, px: int, tint, spread: float = 0.62, wind: float = 0.0, level: float = 0.0, screen: bool = False) -> np.ndarray:
+    def draw(self, p: dict, t: float, px: int, tint, spread: float = 0.62, wind: float = 0.0, level: float = 0.0, screen: bool = False,
+             light_as: str = "", since: float = 0.0, aim: tuple = (1.0, 0.0)) -> np.ndarray:
         """Him, now: blue, green, red, alpha, multiplied by the alpha as Windows wants it."""
         x, y, light, k, at = self.place(p, t, spread, wind)
         out = self._lay(x, y, light, k, px, tint)
         self._face(out, p, at, px, tint, t, level)
         if screen:
             self._screen(out, p, at, px, tint, t)
+        if light_as:
+            self._light(out, light_as, at, px, tint, since, aim)
         return self._done(out)
 
     def folding(self, p: dict, t: float, k: float, px: int, tint, radius: float = 9.5) -> np.ndarray:
