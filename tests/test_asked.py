@@ -353,3 +353,43 @@ def test_a_line_that_starts_like_a_title_is_still_sung():
     from jarvis.hud import singer
     got = singer._sections("Verse 1:\nBridge over the river\n(Chorus)\nHook me up tonight\n[Verse 2 - soft]\nVerse by verse we go")
     assert got == [("verse", "Bridge over the river"), ("hook", "Hook me up tonight"), ("verse", "Verse by verse we go")]
+
+
+def test_everybody_is_named_in_the_order_asked():
+    ask = "a song for the Obi Family, from Dad to Mom, to Chidi the first child, then Ada"
+    names = ["Obi Family", "Dad", "Mom", "Chidi", "Ada"]
+    assert songs.missing(names, ask, "Daddy sings\nDad you lead us\nMom you hold us\nChidi our first\nAda our joy\nObi rejoice") == []
+    assert songs.missing(names, ask, "Obi rejoice\nDad you lead us\nChidi our first\nAda our joy") == ["Mom"]
+    assert songs.missing(names, ask, "Obi\nDad\nMom\nAda\nChidi") == ["Ada"]
+    assert songs.missing(["Someone Else"], "a song for Ada", "la la") == [] and songs.missing(None, "a song for Ada", "la") == []
+
+
+def test_the_style_they_asked_for():
+    assert songs.asked_style("a christmas afrobeat mixed with gospel song") == "afrobeats" and songs.asked_style("gospel with afrobeats drums") == "gospel"
+    assert songs.asked_style("a UK drill song") == "drill" and songs.asked_style("afro amapiano banger") == "afro-amapiano" and songs.asked_style("sing for my sister") == ""
+
+
+def test_dad_and_mom_are_sung_even_when_the_writer_forgets_them():
+    ask = "for the Obi Family, from Dad to Mom, to Chidi, then Ada"
+    assert songs.missing(["Obi Family", "Chidi", "Ada"], ask, "Obi rejoice Chidi and Ada") == ["Dad", "Mom"]
+    assert songs.missing(["Chidi", "Ada"], ask, "Dad Mom Chidi and Ada") == ["Obi Family"]
+    assert songs.missing(["Obi Family", "Chidi", "Ada"], ask, "Obi rejoice Daddy and Mummy Chidi and Ada") == []
+
+
+def test_the_words_are_polished_but_nobody_is_lost():
+    from types import SimpleNamespace as N
+    old = "[Verse 1]\n" + "\n".join(f"line {i} for Ada (e go better)" for i in range(8)) + "\n[Chorus]\n" + "\n".join(f"hook {i} (e go better)" for i in range(4))
+    assert songs.calm(old).count("(e go better)") == 2 and songs.calm("[Verse]\nla (oh)") == "[Verse]\nla (oh)"
+    assert songs.calm("[Chorus \u2013 Full beat]  \nWe\u2019re blessed tonight! (12)  \n[Backing: \u201cWe\u2019re blessed!\u201d]  \nGod is good (8)") == "[Chorus - Full beat]\nWe're blessed tonight! (We're blessed!)\nGod is good"
+    good = "Here it is:\n[Verse 1]\n" + "\n".join(["Ada, come and eat the rice"] * 12)
+    song = {"lyrics": old, "names": ["Ada", "x"], "title": "T"}
+
+    def by(reply):
+        def complete(ask, **k):
+            if isinstance(reply, Exception):
+                raise reply
+            return N(model="m"), N(choices=[N(message=N(content=reply))])
+        return songs.polish(N(complete=complete), song, "a song for Ada")
+    assert by(good)["lyrics"].startswith("[Verse 1]\nAda, come") and by(good)["title"] == "T"
+    for bad in (good.replace("Ada", "You"), "I can't", RuntimeError("busy")):
+        assert by(bad)["lyrics"] == songs.calm(old)

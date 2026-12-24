@@ -97,7 +97,7 @@ def wanted(text: str) -> bool:
 _SHORT = "The song: [Verse] 4 lines, [Hook] 2 lines, [Verse] 4 new lines, [Hook] the same 2 lines again; the tags stand on lines of their own. "
 _WHOLE = ("The song is a whole one, for a recording studio: [Intro], [Verse 1] 4 lines, [Pre-Chorus] 2 lines, [Chorus] 4 lines, [Verse 2] 4 new lines, [Chorus] the same 4 lines again, [Bridge] 2 or 4 lines, [Chorus] the same 4 lines, [Outro] 1 or 2 lines. "
           "(Rap: 8 lines in each verse and no pre-chorus.) Each tag stands on a line of its own and says in a few words what the music does there, like [Verse 1 - Tight log drum groove, close vocal] or [Bridge - Drop to piano and voice]. An [Intro - ...] has no words. "
-          "Short answers of the backing singers go in brackets at the end of a line, like (e go better). ")
+          "The backing singers may answer in brackets at the end of a line: only in the chorus, on two lines at most, with words that fit this song. ")
 
 
 def _prompt(text: str, history: str, owner: str, who: str, whole: bool = False) -> str:
@@ -112,9 +112,11 @@ def _prompt(text: str, history: str, owner: str, who: str, whole: bool = False) 
         "Lines 1 and 2 rhyme, lines 3 and 4 rhyme, and the two hook lines rhyme: real rhymes at the line ends (you / true, light / night). Every line is a natural sentence somebody would really say, with one clear picture; "
         "no lists of nouns, no stage directions. The hook is simple enough to remember after hearing it once. Never rhyme a word with itself, and never add stray sounds to a line.\n"
         "You are the singer, so \"I\" is you. If it is FOR somebody, sing TO that person as \"you\", put their name in the hook and once in a verse, and say what was asked (love, birthday, Christmas, praise). No snow or fireplaces for people in Nigeria: harmattan, jollof, new clothes, family. "
+        "If they name several people, every one of them is sung, spelled as they wrote it, in the order they gave, Dad and Mom too, each with a warm line of their own that says who they are if you were told (the first child, the last born); share them out over the verses. "
+        "Never guess whether somebody is a man or a woman, a boy or a girl: if you weren't told, sing to them as \"you\". "
         "If it is for nobody in particular, name nobody. Never write the artist's name in the song. Only facts you were told: invent nothing about a real person. Nothing rude or sexual.\n"
-        "style is one of pop, hiphop, trap, drill, phonk, afrobeats, amapiano, afro-amapiano, rnb, gospel, reggae, ballad, lullaby, highlife; take the one that was asked for, else what suits the occasion. beatbox is true only if beatboxing was asked for.\n"
-        'Reply with only JSON: {"title": "...", "for": "the person it is sung to if they asked for one, else empty", "artist": "the artist they named, or empty", "style": "...", ' + ('"sound": "one line for the producer: mood, special instruments, how the song grows and ends; no artist names", ' if whole else "") + '"delivery": "auto|sing|rap", "beatbox": false, "lyrics": "[Verse]\\nline\\nline..."}')
+        "style is one of pop, hiphop, trap, drill, phonk, afrobeats, amapiano, afro-amapiano, rnb, gospel, reggae, ballad, lullaby, highlife; take the one that was asked for, else what suits the occasion" + (" (two styles mixed: the main one here, and say in \"sound\" what the other brings, like a gospel choir and organ)" if whole else "") + ". beatbox is true only if beatboxing was asked for.\n"
+        'Reply with only JSON: {"title": "...", "for": "the person it is sung to if they asked for one, else empty", "names": ["every person or family to be named, in their order, with Dad and Mom if they are in it"], "artist": "the artist they named, or empty", "style": "...", ' + ('"sound": "one line for the producer: mood, special instruments, how the song grows and ends; no artist names", ' if whole else "") + '"delivery": "auto|sing|rap", "beatbox": false, "lyrics": "[Verse]\\nline\\nline..."}')
 
 
 def write(router, text: str, history: str = "", owner: str = "the owner", cancel=None, whole: bool = False) -> dict | None:
@@ -123,6 +125,7 @@ def write(router, text: str, history: str = "", owner: str = "the owner", cancel
     who, ask = artist(text) or (artist(history) if _DIDNT.match(text) or len(text.split()) <= 6 else ""), None
     ask = _prompt(text, history, owner, who, whole)
     avoid: frozenset = frozenset()
+    best = None
     for _ in range(2):
         brain, resp = router.complete(lambda b: [{"role": "user", "content": ask}], role="executor", max_tokens=2600 if whole else 1400, prefer_not=avoid, cancel=cancel)
         song = _json_from(resp.choices[0].message.content or "") or {}
@@ -134,10 +137,104 @@ def write(router, text: str, history: str = "", owner: str = "the owner", cancel
         if song.get("beatbox") is True and not words or len(lines) >= 4:
             song["lyrics"] = words
             song["artist"] = name
-            return song
+            song["style"] = (not name and asked_style(text)) or song.get("style")
+            gone = missing(song.get("names"), text, words) if words else []
+            if not gone:
+                return song
+            log.info("%s left out %s", brain.model, ", ".join(gone))
+            if best is None or len(gone) < best[0]:
+                best = (len(gone), song)
+            ask = _prompt(text, history, owner, who, whole) + "\nBe sure these are sung, in the order that was asked: " + ", ".join(gone) + "."
+            continue
         log.info("%s wrote no usable song", brain.model)
         avoid = avoid | {brain.model}
-    return None
+    return best and best[1]
+
+
+_STYLES = [(s, re.compile(rf"\b(?:{p})\b", re.I)) for s, p in (
+    ("afro-amapiano", r"afro[- ]?(?:amapiano|piano)"), ("afrobeats", r"afro[- ]?beats?"), ("amapiano", "amapiano"), ("drill", "drill"), ("phonk", "phonk"), ("trap", "trap"), ("hiphop", r"hip[- ]?hop|boom bap"), ("gospel", "gospel|worship song|praise song"),
+    ("highlife", r"high ?life|juju"), ("reggae", "reggae|dancehall"), ("rnb", r"r ?(?:&|n|and) ?b|rnb"), ("lullaby", "lullaby"), ("ballad", "ballad"), ("pop", "pop song"))]
+_KIN = {"dad": "dad|daddy|papa|father", "mom": "mom|mum|mommy|mummy|mama|mother"}
+
+
+def asked_style(text: str) -> str:
+    """The style they named themselves; the first one, when two are mixed."""
+    hits = [(m.start(), -len(m[0]), s) for s, p in _STYLES for m in [p.search(text or "")] if m]
+    return min(hits)[2] if hits else ""
+
+
+def missing(names, text: str, words: str) -> list[str]:
+    """The people who were to be named and aren't, or not in the order asked. (Only names that really stand in the request count.)"""
+    sung = " ".join(re.findall(r"[\w']+", words.lower()))
+    at, out = -1, []
+    names = [x for x in names if isinstance(x, str)] if isinstance(names, list) else []
+    of = re.search(r"\b([A-Z][\w'-]+)(?:'s)? [Ff]amily\b", text)                # the family's own name, if the writer didn't list it
+    if of and of[1].lower() not in ("the", "my", "our", "a", "for", "whole", "sing") and not any(of[1].lower() in n.lower() for n in names):
+        names.append(of[0])
+    if len(names) > 2:                                                     # "from Dad to Mom, to ...": they are to be sung too
+        out += [k.title() for k, p in _KIN.items() if re.search(rf"\b(?:{p})\b", text, re.I) and not re.search(rf"\b(?:{p})\b", sung)]
+        names = [n for n in names if not re.fullmatch("|".join(_KIN.values()), n.strip(), re.I)]
+    for n in names:
+        key = re.sub(r"^(?:the|my|our)\s+|\s+family$|'s$", "", n.strip(), flags=re.I).lower()
+        if not key or not re.search(rf"\b{re.escape(key)}\b", text, re.I):
+            continue
+        spot = re.search(rf"\b{re.escape(key)}\b", sung)
+        if spot is None:
+            out.append(n.strip())
+        elif len(names) > 2 and not re.search(r"\bfamily\b", n, re.I):       # (the family's own name belongs in the chorus: anywhere)
+            later = [m.start() for m in re.finditer(rf"\b{re.escape(key)}\b", sung) if m.start() > at]
+            if later:
+                at = later[0]
+            else:
+                out.append(n.strip())
+    return out
+
+
+def polish(router, song: dict, text: str, cancel=None) -> dict:
+    """A second look at the words of a whole song before it is recorded (there are only a few recordings a day): the same song, better written."""
+    old = calm(str(song.get("lyrics") or ""))
+    song = {**song, "lyrics": old}
+    ask = ("You are a hit songwriter improving a young writer's song before it is recorded. The song was asked for like this: \"" + text[:500] + "\"\n\nTheir words:\n" + old + "\n\n"
+           "Write the same song again, better, with the same feeling and message. What makes it good: "
+           "(1) Every line, or pair of lines, is a whole, natural sentence that means something to the people it is for; nothing is there only to rhyme, no odd objects, no broken grammar. "
+           "(2) Lines 1 and 2 rhyme and lines 3 and 4 rhyme, with real rhymes on the last words (tonight / light, sing / bring). Lines of one section are about equally long, 8 to 12 syllables. "
+           "(3) The chorus says in one simple, catchy, heartfelt phrase what the song is about, so that everybody can shout it; it isn't a list of names. If it is for a family, their family name is sung in every chorus. "
+           "(4) Everybody who is named stays, spelled the same, in the same order, with who they are if it was said (first child, second child, last born), and gets a full line or two of thanks, blessing or love. Say nothing else about them as a fact, "
+           "and don't guess whether anyone is a man or a woman. "
+           "(5) The world is Nigeria: harmattan, jollof, church, drums, neighbours; no snow, no fireplaces. A little pidgin is welcome if it comes naturally. "
+           "Keep the section tags in square brackets with their short directions. Backing singers answer in brackets on two chorus lines at most.\nReply with only the words of the song.")
+    try:
+        brain, resp = router.complete(lambda b: [{"role": "user", "content": ask}], role="planner", max_tokens=2600, cancel=cancel)
+        new = calm(re.sub(r"^```\w*|```$", "", (resp.choices[0].message.content or "").strip(), flags=re.M).strip())
+    except Exception as e:
+        log.info("the words stay as they are: %s", e)
+        return song
+    lines = [x for x in new.splitlines() if x.strip() and not x.strip().startswith("[")]
+    if "[" not in new or not 10 <= len(lines) <= 60 or len(missing(song.get("names"), text, new)) > len(missing(song.get("names"), text, old)):
+        log.info("%s's version isn't better: the words stay as they are", brain.model)
+        return song
+    return {**song, "lyrics": new[new.index("["):]}
+
+
+def calm(lyrics: str) -> str:
+    """An answer of the backing singers that stands behind nearly every line is kept on two lines of each chorus only.
+    And nothing is left that isn't meant to be sung: counted syllables "(8)", notes in odd brackets, typesetter's marks."""
+    lyrics = lyrics.translate({0x2010: "-", 0x2011: "-", 0x2012: "-", 0x2013: "-", 0x2014: "-", 0x2018: "'", 0x2019: "'", 0x201c: '"', 0x201d: '"', 0xa0: " ", 0x202f: " "})
+    lyrics = re.sub(r"\s*\n\s*[\[(](?:backing|choir|response|all|backup)[\w ]*:\s*\"?([^\"\])\n]+)\"?[\])]", r" (\1)", lyrics, flags=re.I)
+    lyrics = re.sub(r"[ \t]*\(\s*\d+(?:\s*syllables?)?\s*\)|\*\*|[ \t]+$", "", lyrics, flags=re.I | re.M)
+    said = re.findall(r"\(([^)]*)\)\s*$", lyrics, re.M)
+    worn = {a for a in said if said.count(a) > 6}
+    out, chorus, n = [], False, 0
+    for ln in lyrics.splitlines():
+        if ln.strip().startswith("["):
+            chorus, n = bool(re.match(r"\s*\[\s*(?:final |last )?(?:chorus|hook)", ln, re.I)), 0
+        m = re.search(r"\s*\(([^)]*)\)\s*$", ln)
+        if m and m[1] in worn:
+            n += 1
+            if not chorus or n > 2:
+                ln = ln[:m.start()]
+        out.append(ln)
+    return "\n".join(out)
 
 
 def short(lyrics: str) -> str:
@@ -185,6 +282,8 @@ def record(hud, song: dict, text: str):
         style = singer.style_name(str(song.get("style") or "pop"))
         pcm = page = None
         try:
+            if song.get("lyrics") and acemusic.ready():
+                song.update(polish(hud.router, song, text, quit_))
             page = acemusic.make(song, style, manner(song.get("artist") or ""), quit_.is_set)
             if page is None and song.get("lyrics") and not quit_.is_set():
                 song["lyrics"] = short(song["lyrics"])
