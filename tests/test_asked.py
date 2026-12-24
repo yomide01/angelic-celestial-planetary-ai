@@ -274,7 +274,7 @@ def _studio(monkeypatch, answers):
             a = answers[tool].pop(0) if isinstance(answers[tool], list) else answers[tool]
             if isinstance(a, Exception):
                 raise a
-            return {"text": "", "data": a}
+            return {"text": a["text"], "data": None} if "text" in a else {"text": "", "data": a}
     monkeypatch.setattr(acemusic.mcp_link, "Server", S)
     monkeypatch.setattr(acemusic.mcp_link, "signed_in", lambda n: True)
     monkeypatch.setattr(acemusic.net, "offline", lambda: False)
@@ -297,9 +297,10 @@ def test_ace_music_makes_the_song(monkeypatch):
 def test_ace_music_out_of_credits_rests_until_they_are_back(monkeypatch):
     import datetime
     at = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=5)).isoformat().replace("+00:00", "Z")
-    a, _, rested = _studio(monkeypatch, {"create_song": RuntimeError("insufficient_credits"), "get_account": {"credits_refill_at": at}})
-    assert a.make({"lyrics": "[Verse]\nla", "style": "pop"}, "pop") is None
-    assert rested[0][0] == "ace-music" and abs(rested[0][1] - 5 * 3600) < 120
+    for refused in (RuntimeError("insufficient_credits"), {"text": "Not enough credits, so nothing was made and nothing was charged"}):
+        a, _, rested = _studio(monkeypatch, {"create_song": refused, "get_account": {"credits_refill_at": at}})
+        assert a.make({"lyrics": "[Verse]\nla", "style": "pop"}, "pop") is None
+        assert rested[0][0] == "ace-music" and abs(rested[0][1] - 5 * 3600) < 120
 
 
 def test_every_style_has_a_sound():

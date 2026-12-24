@@ -72,12 +72,12 @@ def make(song: dict, style: str, manner: str = "", stopped=lambda: False) -> dic
     """{"page", "seconds"} of the finished song, or None when the studio can't make one now."""
     if not ready():
         return None
-    t0, tried = time.time(), False
+    t0 = time.time()
     try:
         s = mcp_link.Server(NAME).open()
         lyrics = words(str(song.get("lyrics") or "")) or (BEATBOX[1] if song.get("beatbox") else "")
         got = s.call("create_song", {"style": caption(song, style, manner), "lyrics": lyrics, "title": str(song.get("title") or "A song")[:80], "model": MODEL})
-        tried, ids = True, [x["id"] for x in ((got["data"] or {}).get("songs") or [])]
+        ids = [x["id"] for x in ((got["data"] or {}).get("songs") or [])]
         if not ids:
             raise RuntimeError(got["text"][:200] or "no song was started")
         while time.time() - t0 < PATIENCE:
@@ -97,7 +97,7 @@ def make(song: dict, style: str, manner: str = "", stopped=lambda: False) -> dic
     except mcp_link.NeedsSignIn:
         studio._rest(NAME, 6 * 3600, "it wants to be signed in again")
     except Exception as e:
-        if re.search(r"insufficient|not enough|out of credits|credits", str(e), re.I) and not tried:
+        if re.search(r"insufficient.?credits|not enough credits|out of credits", str(e), re.I):
             studio._rest(NAME, _refill(), "today's free songs are used up")
         else:
             studio._rest(NAME, 900, f"{type(e).__name__}: {e}")
