@@ -62,7 +62,7 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   me" keeps it quiet. Settings: `initiative` in `config.yaml` > `hud`.
 - **A body of its own:** say "turn into your figure" / "turn into the orb". The winged figure of light flies about by itself, clear of your mouse,
   your typing and the middle of your window; clicks go through it unless your mouse rests on it. Its colour shows what it is doing, its mood and
-  memories decide what it does. Try "do a trick", "do a backflip", "fly around", "guard your folder", "why did you do that?", "be still".
+  memories decide what it does. Try "do a trick", "do a backflip", "fly around", "guard your folder", "why did you do that?", "be still". Orders are kept until their time is up or you say "you can move": "go to the corner, stay put and meditate for 2 hours". "Close yourself" and "restart yourself" work too, and "alert me if someone comes close to my laptop" keeps his eyes open and rings.
 - **Minds its own folder:** open it and Junior comes to stand guard; open, change or remove its files and it gets nervous, puts up its fists or takes
   fright. It's all show: nothing is ever blocked or undone. Setting: `guard_home`.
 - **Reads along and lends a hand:** Junior reads the words on your screen with Windows' own text recognition, offline, and keeps them in memory for half
