@@ -1065,6 +1065,8 @@ class BrainRouter:
                         rushed = True               # the services are struggling: don't wait long for the next one
                     continue
                 for loser in pending.values():  # still thinking after a faster brain answered: only that
+                    if time.time() - began.get(loser.name, 0) < 5:
+                        continue                                   # asked a moment ago: nothing was learned about it
                     loser.strikes += 1                             # (longer each time it happens again: 45 s, 90 s ... 15 minutes)
                     rest = min(self.slow_rest * 2 ** (loser.strikes - 1), 900.0)
                     self._rest(loser, rest, "slow right now")      # model rests, briefly

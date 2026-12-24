@@ -218,3 +218,9 @@ def test_a_rest_follows_the_model_not_its_place(tmp_path, monkeypatch):
          N(name="backup-3", model="", configured_model="old-model", cooldown_until=0.0, cooldown_reason="")]
     brains.BrainRouter._load_rests(N(brains=b))
     assert b[0].cooldown_until == 0 and b[1].cooldown_until > time.time()
+
+
+def test_hurry():
+    assert songs.in_a_hurry("sing me a short song") and songs.in_a_hurry("sing for me now now")
+    assert not songs.in_a_hurry("sing a short song for my friend, no rush, record it properly")
+    assert not songs.in_a_hurry("sing for my sister")

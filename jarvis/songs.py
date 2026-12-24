@@ -146,6 +146,8 @@ def manner(name: str) -> str:
 
 
 def in_a_hurry(text: str) -> bool:
+    if re.search(r"\b(?:no (?:rush|hurry)|take your time|record(?:ed|ing)?|studio|properly)\b", text or "", re.I):
+        return False
     return re.search(r"\b(?:now now|right now|immediately|quick(?:ly)?|sharp sharp|short(?: one)?|your own voice|with your voice|acapella|a cappella|beat ?box)\b", text or "", re.I) is not None
 
 
