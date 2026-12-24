@@ -85,19 +85,18 @@ brains:
     provider: nvidia
     base_url: https://integrate.api.nvidia.com/v1
     api_key_env: NVIDIA_API_KEY
-    # Tested 2026-12-23 with Junior's own tools: Nemotron 3 Ultra got 11 of 12 text jobs right (the miss was one slow
-    # reply), about 4 s each, and answered 24 quick requests in 23 s without a limit. Kimi K3.1, Qwen4-35B, MiniMax M3.1, GLM 5.3
-    # and Step 5 are listed there too but didn't answer even a one-word request within 40 s: never picked.
-    model: nvidia/nemotron-3-ultra-550b-a55b
-    # Super-VL did 3 of 3 tool jobs (4 s). Pictures sent to NVIDIA gave error 503 all day, so it isn't used for seeing.
+    # Tested 2026-12-24 (scripts/bench_models.py): Nano Omni did the many-step job, the code, the long text and 11 of 12 questions
+    # right, 3 s a step, and answered 20 requests at once without a limit. (Nemotron 3 Ultra is gone: 404.) Kimi, GLM, MiniMax and
+    # Step 5 are listed there too but time out. Pictures sent to NVIDIA gave error 503 on both days, so it isn't used for seeing.
+    model: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
     fallback_models: [{model: nvidia/nemotron-3.5-super-vl-120b-a12b, vision: false}]
-    prefer: ['nemotron-3-ultra', 'nemotron.*ultra', 'nemotron.*super']
+    prefer: ['nano-omni', 'nemotron.*super', 'nemotron.*ultra']
     avoid: [embed, rerank, guard, safety, reward, ocr, parse, decision, tts, asr, retriev, translate, detector, kimi, qwen4,
             minimax, glm, step-, inkling, pii, calibration]
     vision: false
-    timeout: 30
+    timeout: 75                  # it thinks before a hard answer (up to a minute); a step of a job takes 3 s
     max_prompt_tokens: 60000
-    max_output_tokens: 4096
+    max_output_tokens: 7000
 
   - name: backup-4
     provider: sambanova
