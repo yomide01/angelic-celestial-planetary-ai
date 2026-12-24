@@ -313,23 +313,40 @@ def test_every_style_has_a_sound():
 def test_a_song_plays_on_its_page_until_it_ends_or_is_stopped(monkeypatch):
     from jarvis.hud import acemusic
     monkeypatch.setattr(acemusic.time, "sleep", lambda s: None)
+    monkeypatch.setattr(acemusic, "loudness", lambda: lambda: 0.5)
 
     class B:
         def __init__(self, seen): self.seen, self.did = list(seen), []
-        def open(self, p): self.did.append(p)
-        def click(self, t): self.did.append(t)
 
         def js(self, s, timeout=5):
-            if "a.pause()" in s:
-                return self.did.append("pause")
+            if s in (acemusic._PRESS, acemusic._PAUSE):
+                return self.did.append("press" if s == acemusic._PRESS else "pause")
             return self.seen.pop(0) if len(self.seen) > 1 else self.seen[0]
-    page = "https://acemusic.ai/song/abc"
-    b = B([{"t": 0.5, "on": True}, {"t": 1, "on": True}, {"t": 90, "on": False, "ended": True}])
-    assert acemusic.play(page, 90, lambda: False, b) == "all" and b.did == [page, "Play"]
+    b, mouth = B([{"t": 0.5, "on": True}, {"t": 1, "on": True}, {"t": 90, "on": False, "ended": True}]), []
+    assert acemusic.play(b, 90, lambda: False, mouth.append) == "all" and b.did == ["press"] and mouth and set(mouth) == {0.5}
     b, n = B([{"t": 0.5, "on": True}]), []
-    assert acemusic.play(page, 90, lambda: n.append(1) or len(n) > 4, b) == "stopped" and b.did[-1] == "pause"
-    assert acemusic.play(page, 90, lambda: False, B([{"t": 0, "on": False}])) == "silent"
-    assert acemusic.play("https://elsewhere.example/song/abc", 90, lambda: False, B([None])) == "silent"
+    assert acemusic.play(b, 90, lambda: n.append(1) or len(n) > 4) == "stopped" and b.did[-1] == "pause"
+    assert acemusic.play(B([{"t": 0, "on": False}]), 90, lambda: False) == "silent"
+    assert acemusic.play(None, 90, lambda: False) == "silent" and acemusic.load("https://elsewhere.example/song/abc") is None
+
+
+def test_the_song_is_performed_out_of_sight_and_the_player_goes_away(monkeypatch):
+    import threading
+    from types import SimpleNamespace as N
+    from jarvis.hud import acemusic
+    did = []
+    monkeypatch.setattr(acemusic, "load", lambda p: did.append("load " + p) or N(close=lambda: did.append("close")))
+    hud = N(emit=lambda **k: did.append(k["text"]), character=None, memory=N(add_message=lambda r, t: did.append(t)),
+            speaker=N(_stop=threading.Event(), say=lambda t: did.append(t), play_page=lambda s, n, words: did.append(words.strip()) or "all"))
+    songs.perform(hud, {"song": {"title": "Rise", "for": "Babatunde", "lyrics": "[Verse]\nI go rise"}, "pcm": None, "page": {"page": "p", "seconds": 9}, "quit": threading.Event()})
+    assert did[0] == "load p" and did[-1] == "close" and "I go rise" in did and "http" not in did[1]
+
+
+def test_record_a_song_is_a_song():
+    for t in ("Record a proper UK drill song about hustle and never giving up, for my friend Babatunde", "make me a phonk track", "Junior, make a gospel song for my mum", "produce an afrobeats banger for me", "create me a birthday song"):
+        assert songs.wanted(t), t
+    for t in ("make a song list of my favourites", "record the song that is playing", "make a playlist of ten songs", "create a song lyrics file on my desktop", "write me a song", "make a website for my song", "record a video of my screen"):
+        assert not songs.wanted(t), t
 
 
 def test_a_line_that_starts_like_a_title_is_still_sung():

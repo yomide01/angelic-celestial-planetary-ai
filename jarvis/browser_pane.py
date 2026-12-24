@@ -29,6 +29,7 @@ HOME = "https://www.google.com/"
 # a page behind another window normally stops painting; Junior must be able to work there while you use something else
 AWAKE = ("--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows "
          "--disable-renderer-backgrounding --disable-background-timer-throttling")
+PLAYER = DATA / "song_player"        # the profile of the hidden one that plays his songs (signed in nowhere)
 SLEEP_AFTER = 180                    # seconds hidden and unused before the browser's page sleeps
 
 
@@ -499,7 +500,8 @@ class _Alive:
 class JuniorBrowser:
     """Thread-safe handle to Junior's browser window. Created on first use."""
 
-    def __init__(self):
+    def __init__(self, player: bool = False):
+        self.player = player              # never shown: it only plays a page's sound (acemusic.py), then `close`
         self._ready = threading.Event()
         self._error: str | None = None
         self.form = self.view = self.core = None
@@ -519,7 +521,7 @@ class JuniorBrowser:
             bcfg = {}
         self.cookie_choice = str(bcfg.get("cookies", "reject")).lower()
         self.keystroke_limit = int(bcfg.get("type_keys_up_to", 400))  # longer text is pasted (faster)
-        self.automation = bool(bcfg.get("playwright", True))
+        self.automation = bool(bcfg.get("playwright", True)) and not player
         host = HOST if HOST is not None and getattr(HOST, "ui_invoke", None) else None
         if host is not None:
             # Inside Junior: the browser shares the chat panel's UI thread. Two windows glued together must
@@ -616,7 +618,8 @@ class JuniorBrowser:
             self._FBS = FormBorderStyle
             from Microsoft.Web.WebView2.WinForms import CoreWebView2CreationProperties, WebView2
 
-            PROFILE.mkdir(parents=True, exist_ok=True)
+            profile = PLAYER if self.player else PROFILE
+            profile.mkdir(parents=True, exist_ok=True)
             DOWNLOADS.mkdir(parents=True, exist_ok=True)
             f = Form()
             f.Text = "Junior's Browser"
@@ -649,7 +652,9 @@ class JuniorBrowser:
             view = WebView2()
             view.Dock = DockStyle.Fill
             props = CoreWebView2CreationProperties()
-            props.UserDataFolder = str(PROFILE)
+            props.UserDataFolder = str(profile)
+            if self.player:
+                props.AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required " + AWAKE
             if self.automation:
                 # Playwright attaches through this (jarvis/env/web.py). Port 0 = a free port chosen by the
                 # browser, listening on this laptop only; the number is written to DevToolsActivePort.
@@ -776,10 +781,27 @@ class JuniorBrowser:
             view.CoreWebView2InitializationCompleted += on_init
             self.form, self.view, self.addr = f, view, addr
             self._Uri = Uri
+            if self.player:
+                # Edge loads no sound for a page that was never shown, so the player's window is "shown" beyond the edge of the screens:
+                # nobody sees it, it has no taskbar button and it never takes the keyboard
+                from System.Windows.Forms import SystemInformation
+                f.ShowInTaskbar = False
+                f.StartPosition = FormStartPosition.Manual
+                f.FormBorderStyle = getattr(FormBorderStyle, "None")
+                all_ = SystemInformation.VirtualScreen
+                f.SetBounds(all_.Right + 3000, all_.Bottom + 3000, 900, 640)
+                u, hwnd = ctypes.windll.user32, int(f.Handle.ToInt64())
+                u.SetWindowLongW(ctypes.c_void_p(hwnd), -20, u.GetWindowLongW(ctypes.c_void_p(hwnd), -20) | 0x08000000 | 0x80)   # no focus, not in Alt+Tab
+                u.ShowWindow(ctypes.c_void_p(hwnd), 4)
             if hosted:
                 # living on the chat panel's own UI thread: create the window now, hidden until it's placed
                 _ = f.Handle, view.Handle
                 view.EnsureCoreWebView2Async(None)
+                return
+            if self.player:
+                _ = f.Handle, view.Handle
+                view.EnsureCoreWebView2Async(None)
+                Application.Run()
                 return
             f.Load += lambda s, e: view.EnsureCoreWebView2Async(None)
             Application.Run(f)
@@ -787,6 +809,19 @@ class JuniorBrowser:
             log.exception("browser thread failed")
             self._error = f"{type(e).__name__}: {e}"
             self._ready.set()
+
+    def close(self):
+        """The hidden player goes away, with its memory. (Junior's own browser only hides.)"""
+        if not self.player:
+            return
+
+        def go():
+            self.view.Dispose()
+            self.form.Dispose()
+            if not isinstance(self._thread, _Alive):
+                from System.Windows.Forms import Application
+                Application.ExitThread()
+        self._ui(go)
 
     # ── marshalling helpers ──
     def _ui(self, fn):
@@ -987,7 +1022,8 @@ class JuniorBrowser:
     def open(self, text: str):
         self.used = time.time()
         self._wake()
-        self.show()
+        if not self.player:
+            self.show()
         self._ui(lambda: self._navigate_now(text))
         self.wait_loaded()
 

@@ -2,12 +2,14 @@
 
 The owner signs in once (`python -m jarvis.mcp_link signin ace-music https://acemusic.ai/mcp`). ACE Music v1 makes a whole song, singer and band, in
 about a minute; the free plan gives a few songs a day (its credits come back every day: get_account says when). On the free plan a song is
-played on its own page and can't be downloaded, so that is what Junior does: he opens the page and presses Play. He never copies it from there.
+played on its own page and can't be downloaded, so that is what Junior does: he opens the page in a browser nobody sees and presses its Play
+button, and his figure sings along to it. He never copies it from there.
 Only the words, the title and the description of the sound are sent.
 """
 from __future__ import annotations
 
 import logging
+import random
 import re
 import time
 from datetime import datetime
@@ -112,39 +114,85 @@ def _refill() -> float:
 
 
 _NOW = "(()=>{const a=document.querySelector('audio');return a?{t:a.currentTime,on:!a.paused&&!a.ended,ended:a.ended}:null})()"
+# the page's own Play button; the sound comes up from silence, so he starts like a singer and not like a switch
+_PRESS = """(()=>{const b=[...document.querySelectorAll('main button')].find(b=>b.getAttribute('aria-label')==='Play'),a=document.querySelector('audio');
+if(!b||!a)return false;let v=0;a.addEventListener('playing',()=>{if(v)return;a.volume=0;const up=setInterval(()=>{v=Math.min(1,v+0.05);a.volume=v;if(v>=1)clearInterval(up)},80)});
+b.click();return true})()"""
+_PAUSE = "(()=>{const a=document.querySelector('audio');if(a)a.pause()})()"
 
 
-def play(page: str, seconds: float, stopped, browser=None) -> str:
-    """Play a song on its own page. "all" (to the end), "stopped" (by the owner) or "silent" (it never started)."""
+def load(page: str):
+    """The song's page, open in a browser nobody sees and ready to play (None: it can't be opened)."""
     if not re.match(r"https://acemusic\.ai/song/[\w-]+$", page):
-        return "silent"
-    if browser is None:
-        from ..browser_pane import get_browser
-        browser = get_browser()
-    browser.open(page)
-    began, last, still = False, -1.0, 0
-    for _ in range(3):
-        browser.click("Play")
-        for _ in range(16):
-            now = browser.js(_NOW, 5) or {}
-            if stopped() or now.get("on") and now.get("t", 0) > 0.1:
+        return None
+    from ..browser_pane import JuniorBrowser
+    b = None
+    try:
+        b = JuniorBrowser(player=True)
+        b.open(page)
+        for i in range(30):                              # the sound is there before he announces it (at most 12 seconds; then it goes on loading)
+            if (b.js("(()=>{const a=document.querySelector('audio');if(!a)return 0;if(a.preload!=='auto')a.preload='auto';return a.readyState})()", 5) or 0) >= 3:
                 break
-            time.sleep(0.5)
+            time.sleep(0.4)
+        return b
+    except Exception as e:
+        log.info("the song's page didn't open: %s", e)
+        if b is not None:
+            b.close()
+        return None
+
+
+def loudness():
+    """How loud the laptop sounds at this moment (0 to 1), as a function: it moves his mouth."""
+    try:
+        import comtypes
+        comtypes.CoInitialize()
+        from ctypes import POINTER, cast
+
+        from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+        dev = AudioUtilities.GetSpeakers()
+        dev = getattr(dev, "_dev", dev)
+        meter = cast(dev.Activate(IAudioMeterInformation._iid_, comtypes.CLSCTX_ALL, None), POINTER(IAudioMeterInformation))
+        meter.GetPeakValue()
+        return lambda: min(1.0, float(meter.GetPeakValue()) ** 0.7)
+    except Exception as e:
+        log.info("no loudness meter: %s", e)
+        return lambda: 0.35 + random.random() * 0.45
+
+
+def play(browser, seconds: float, stopped, level=lambda v: None) -> str:
+    """Play the song on the loaded page. "all" (to the end), "stopped" (by the owner) or "silent" (it never started)."""
+    if browser is None:
+        return "silent"
+    loud = loudness()
+
+    def pause(n: int):
+        for _ in range(n):
+            level(loud())
+            time.sleep(0.08)
+    began = False
+    for _ in range(3):
+        browser.js(_PRESS, 5)
+        for _ in range(20):
+            now = browser.js(_NOW, 5) or {}
+            if stopped() or now.get("on") and now.get("t", 0) > 0.05:
+                break
+            time.sleep(0.4)
         began = bool(now.get("on"))
         if began or stopped():
             break
-    end = time.time() + seconds + 60
+    end, last, still = time.time() + seconds + 60, -1.0, 0
     while began and time.time() < end and not stopped():
         now = browser.js(_NOW, 5) or {}
         if now.get("ended") or not now or not now.get("on") and now.get("t", 0) >= seconds - 3:
             return "all"
         still = still + 1 if now.get("t") == last else 0
-        if still > 40:                                   # paused on the page, or the internet went away for 20 seconds
+        if still > 40:                                   # the internet went away for 20 seconds
             break
         last = now.get("t", 0)
-        time.sleep(0.5)
+        pause(6)
     try:
-        browser.js("(()=>{const a=document.querySelector('audio');if(a)a.pause()})()", 5)
+        browser.js(_PAUSE, 5)
     except Exception:
         pass
     return "stopped" if began or stopped() else "silent"

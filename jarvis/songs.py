@@ -16,6 +16,7 @@ log = logging.getLogger("junior.songs")
 _LEAD = r"^\W*(?:(?:junior|jnr|hey|ok(?:ay)?|oya|abeg|pls|plz|please|biko|now|so|then|and|but|you know what|um+|uh+|can (?:you|u)|could you|would you|will you|i want you to|i need you to|i said(?: you should)?|just|kindly|go ahead and)\b\W*)*"
 _SING = re.compile(_LEAD + r"(?:(?:sing|rap|freestyle|serenade|beat ?box)\b.*|"
                    r"(?:compose|write|make|create|give|do) (?:me |us |him |her |them |my [\w ]{2,30}? )?(?:a|an|another|one|some)? ?[\w' -]{0,40}\b(?:song|rap|freestyle|lullaby|jingle|tune)\b.*\b(?:sing|rap|perform)\b.*|"
+                   r"(?:record|produce|make|create|compose|drop|do|give) (?:me |us |him |her |them |my [\w ]{2,30}? )?(?:a|an|another|one|some) (?:(?!(?:for|about|of|with|on|in|that|to|from)\b)[\w'-]+ ){0,5}?(?:song|lullaby|jingle|anthem|(?:drill|phonk|afrobeats?|amapiano|gospel|hip ?hop|trap|rap|highlife|reggae) (?:track|tune|banger|beat))\b(?! ?(?:list|book|player|file|app|website|site|folder|quiz|game|lyrics|title|name|idea|video)).*|"
                    r"(?:give|do) (?:me |us |him |her )?(?:a|an|another|one|some) (?:[\w-]+ ){0,3}(?:freestyle|rap|beatbox)\b.*|(?:let me|let us|let's) hear (?:you|u) (?:sing|rap)\b.*)$", re.I | re.S)
 _DIDNT = re.compile(_LEAD + r"(?:no\W+)?(?:you|u) (?:did ?n[o']?t|did not|didnt|never|have ?n[o']?t|have not|are not|aren'?t|were not) (?:even |really |actually )?(?:sing|sang|sung|rap|rapped|singing|rapping|sing anything)\b.*$", re.I)
 # a recorded song, the words on paper, or a job with more in it: not this
@@ -202,11 +203,23 @@ def perform(hud, job: dict):
     song, who = job["song"], str(job["song"].get("for") or "").strip()
     title = str(song.get("title") or "").strip(' "')
     page = job.get("page")
+    from .hud import acemusic
+    stage = acemusic.load(page["page"]) if page else None                    # out of sight, and before he speaks: then he starts singing at once
+    try:
+        _perform(hud, job, song, who, title, page, stage)
+    finally:
+        if stage is not None:
+            stage.close()
+
+
+def _perform(hud, job: dict, song: dict, who: str, title: str, page: dict | None, stage):
     hud.emit(type="reply", text=f"{'It is ready' if job['pcm'] is not None or page else 'The studio was not free, so I sing it myself'}: \"{title}\"" + (f", for {who}." if who else "."))
     hud.speaker.say(f"{who}, this one is for you." if who else "Here is your song.")
     if hud.speaker._stop.is_set() or job["quit"].is_set():
         return
-    how = hud.speaker.play_page(page["page"], page["seconds"]) if page else ""
+    if page and getattr(hud, "character", None) is not None and hud.character.body:
+        hud.character.body.hold("speaking", "sing")
+    how = hud.speaker.play_page(stage, page["seconds"], re.sub(r"\[[^\]]*\]", "", str(song.get("lyrics") or ""))) if page else ""
     if page and how != "silent":
         said = f"[sang the recorded song \"{title}\"" + (f" for {who}" if who else "") + (", all of it" if how == "all" else ", stopped before the end") + f"; it can be heard again at {page['page']}]"
     elif page:
