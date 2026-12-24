@@ -39,7 +39,7 @@ def self_status(ctx):
 
 
 _BODY = {"orb": "turn into the orb", "figure": "turn into the angel", "stay still": "stay still", "move again": "you can move", "leave me alone": "leave me alone",
-         "wave": "wave", "sit": "sit down", "stand": "stand up", "dance": "dance", "stretch": "stretch", "come here": "come here", "go to the corner": "go away"}
+         "wave": "wave", "fly around": "fly around", "sit": "sit down", "stand": "stand up", "dance": "dance", "stretch": "stretch", "come here": "come here", "go to the corner": "go away"}
 
 
 @tool("my_body", "Your own body on the user's screen: turn into the orb or back into the floating figure, move, hold still. Use it for anything they "

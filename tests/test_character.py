@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from jarvis import character as C
-from jarvis.hud import pixel
+from jarvis.hud import pixel, spirit
 
 
 class Clock:
@@ -114,13 +114,18 @@ def test_thoughts_have_a_budget(tmp_path):
     assert 3 <= len(asked) <= he.THOUGHTS_A_DAY
 
 
-def test_he_draws_and_rests():
-    a, looks = pixel.Actor(), []
+def test_he_draws_floats_and_folds():
+    he, a, looks = spirit.Spirit(), pixel.Actor(), []
     for gesture in ("", "wave", "think", "shrug", "type", "stretch"):
         a.set("stand", gesture)
         for _ in range(30):
             a.step(1 / 30)
-        looks.append(pixel.draw(a.p))
+        looks.append(he.draw(a.p, 1.0, 2, spirit.TINTS[""]))
     assert all(not np.array_equal(x, looks[0]) for x in looks[1:])
-    a.set("stand", "")
-    assert max(0.0 if a.step(1 / 30) else a.rests() for _ in range(300)) > 0.5       # nothing to draw for a while
+    assert looks[0].shape == (pixel.H * 2, pixel.W * 2, 4) and (looks[0][..., :3] <= looks[0][..., 3:]).all()      # as Windows wants it
+    assert not np.array_equal(he.draw(a.p, 1.0, 2, spirit.TINTS[""]), he.draw(a.p, 2.0, 2, spirit.TINTS[""]))        # he floats
+    blue, amber = (he.draw(a.p, 1.0, 2, spirit.TINTS[c]).reshape(-1, 4).sum(0) for c in ("listen", "ask"))
+    assert blue[0] > blue[2] and amber[2] > amber[0]                                                                # his colour follows the work
+    orb = he.folding(a.p, 1.0, 0.0, 2, spirit.TINTS[""])
+    ys, xs = np.nonzero(orb[..., 3] > 128)
+    assert np.ptp(xs) < 60 and np.ptp(ys) < 60

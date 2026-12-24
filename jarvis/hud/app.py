@@ -436,7 +436,7 @@ class Hud:
         self.ctx = ToolContext(cfg=self.cfg, memory=self.memory, router=self.router, watcher=self.watcher,
                                confirm=self.request_permission, notify=self.notice, on_tool=self.on_tool)
         self.taskbar = None
-        self.character = None                             # Junior's own character, and the pixel man he can be (character.py)
+        self.character = None                             # Junior's own character, and the figure he can be (character.py)
         self.speaker = Speaker(self.cfg, on_level=self.level)
         self.listener = Listener(self, self.cfg)
         if self._state_get("ears_off"):
@@ -561,9 +561,9 @@ class Hud:
     def config_changed(self):
         self.emit(type="config", **self.info())
 
-    # ── the pixel man ──
+    # ── his figure ──
     def is_man(self) -> bool:
-        """Is Junior the pixel man right now (and not the orb)?"""
+        """Is Junior the floating figure right now (and not the orb)?"""
         return self.character is not None and self.character.body.on
 
     def him(self, what: str, *a, **k):
@@ -1869,7 +1869,7 @@ class Hud:
             Item(f'Listen for "{self.short}"', lambda: self.set_ears(not self.listener.wake_enabled),
                  checked=lambda item: self.listener.wake_enabled),
             Item(f"Show {self.short}", toggle_dot, checked=lambda item: not self.user_hid_dot),
-            Item("As the pixel man", lambda: self.him("heard", "turn into the orb" if self.is_man() else "turn into the pixel man"),
+            Item("As the angel", lambda: self.him("heard", "turn into the orb" if self.is_man() else "turn into the angel"),
                  checked=lambda item: self.is_man()),
             Item("Connect / change API keys", self.open_setup),
             Item("Open settings file", lambda: os.startfile(ROOT / "config.yaml")),

@@ -70,6 +70,7 @@ COMMANDS = [(k, re.compile(_ME + "(?:" + p + ")" + _END, re.I)) for k, p in (
     ("why", r"why (?:did|are|were) you (?:do(?:ing)? that|wav(?:e|ing)|walk(?:ing)?(?: over| there| around)?|look(?:ing)?(?: at (?:that|me|it|my \w+)| away)?|"
             r"sit(?:ting)?(?: down)?|yawn(?:ing)?|sleep(?:ing)?|(?:stretch|point|smil|frown|shrug|celebrat|danc|sway)(?:ing|e)?|"
             r"mov(?:e|ing)(?: around| there)?|jump(?:ing)?)"),
+    ("fly", r"(?:fly|float)(?: around| about)?(?: (?:the|my) (?:screen|desktop))?|move (?:around|about) (?:the|my) (?:screen|desktop)"),
     ("wave", r"wave(?: (?:at|to) (?:me|us|the camera))?"),
     ("sit", r"sit(?: down)?|have a seat|take a seat"), ("stand", r"stand(?: up)?|get up"),
     ("dance", r"dance(?: for me)?"), ("stretch", r"stretch(?: your ?self)?"),
@@ -80,7 +81,7 @@ def _ago(s: float) -> str:
     return "just now" if s < 45 else f"{span(s)} ago"
 
 
-_PAST = {"walk": "walked", "wave": "waved", "smile": "smiled", "lean": "leaned back", "sit": "sat down", "stand": "stood up", "sleep": "dozed off",
+_PAST = {"walk": "floated", "wave": "waved", "smile": "smiled", "lean": "leaned back", "sit": "sat down", "stand": "stood up", "sleep": "dozed off",
          "think": "stopped to think", "sway": "swayed a little", "celebrate": "threw my arms up", "shrug": "shrugged", "point": "pointed", "type": "typed along",
          "nod": "nodded", "turn": "turned round", "stretch": "stretched", "yawn": "yawned", "frown": "frowned", "listen": "listened", "pace": "paced about"}
 _TO = {"window": "over to your window", "pointer": "over to your mouse", "corner": "to my corner", "user": "towards you", "away": "away"}
@@ -682,7 +683,7 @@ class Character:
         on = self.attention["on"] or "nothing in particular"
         return [
             {"role": "system", "content":
-             "You are the mind of Junior, an AI assistant who appears as a small pixel man on this person's desktop. You are software and never pretend "
+             "You are the mind of Junior, an AI assistant who appears on this person's desktop as a small floating figure of white pixel dust with wings and a halo. You are software and never pretend "
              "to be a person, but you have moods, tastes and opinions of your own. Decide what you want to do for the next few seconds, from the real "
              "state below: something this moment calls for, not a stock gesture.\n"
              f"You can: {', '.join(MOVES)}. walk to: {', '.join(WHERE['walk'])}. look to: {', '.join(PLACES)}. point to: {', '.join(WHERE['point'])}.\n"
@@ -771,7 +772,7 @@ class Character:
         with self.lock:
             e = self._last("did")
             return (f"Your own state (true, from your log; let it colour your tone, don't recite it): {self.words()}."
-                    + (f" On screen you're a pixel man; the last thing you did there: {e['text']}, because {e['why']}." if self.form == "man" and e else
+                    + (f" On screen you're a floating, winged figure of white pixel dust whose colour follows your work; the last thing you did there: {e['text']}, because {e['why']}." if self.form == "man" and e else
                        " On screen you're the orb." if self.form == "orb" else ""))
 
     # ── what the user says to him ──
@@ -795,7 +796,7 @@ class Character:
                 if cmd == "man" and self.body and not self.body.able:
                     return "I can't draw my pixel self right now, so I'll stay the orb."
                 self.form = cmd
-                self._note("felt", "like changing", f"you asked me to be the {'orb' if cmd == 'orb' else 'pixel man'}")
+                self._note("felt", "like changing", f"you asked me to be the {'orb' if cmd == 'orb' else 'angel'}")
                 self.act_until = now + 2.5
                 self.save()
                 if self.body:
@@ -822,11 +823,12 @@ class Character:
                 return "Good, I'll stretch my legs."
             steps = {"wave": [{"do": "wave", "for": 3}], "sit": [{"do": "sit", "for": 8}], "stand": [{"do": "stand"}], "dance": [{"do": "sway", "for": 8}, {"do": "celebrate"}],
                      "stretch": [{"do": "stretch"}], "come": [{"do": "walk", "to": "pointer"}, {"do": "look", "to": "user"}],
-                     "goaway": [{"do": "walk", "to": "corner"}]}[cmd]
+                     "goaway": [{"do": "walk", "to": "corner"}],
+                     "fly": [{"do": "walk", "to": t} for t in ("left", "middle", "right", "window")] + [{"do": "look", "to": "user"}]}[cmd]
             was, self.still_until = self.still_until, 0.0
             self.act(cmd, steps, "you asked me to")
             self.still_until = was
-            return {"wave": "Hi!", "sit": "Sitting.", "stand": "Up.", "dance": "All right.", "stretch": "Gladly.", "come": "Coming.", "goaway": "Moving."}[cmd]
+            return {"wave": "Hi!", "sit": "Sitting.", "stand": "Up.", "dance": "All right.", "stretch": "Gladly.", "come": "Coming.", "fly": "Watch me.", "goaway": "Moving."}[cmd]
 
     def told(self, text: str):
         """Every request passes here: praise and scolding are felt, whatever else is asked."""
@@ -851,7 +853,7 @@ class Character:
     def on_tool(self, name: str):
         """At work he does what the work is: he types when Junior writes, sings when Junior sings, else he thinks."""
         if self.body and self.hud.state == "thinking":
-            self.body.hold("thinking", "type" if self.HANDS.match(name) else "talk" if name == "sing" else "think")
+            self.body.hold("thinking", "type" if self.HANDS.match(name) else "sing" if name == "sing" else "think")
 
     # ── life ──
     def start(self):

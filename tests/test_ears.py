@@ -27,10 +27,9 @@ class Hud:
         return lambda *a, **k: self.did.append(name)
 
 
-def ear(monkeypatch, says, score, talking=False, others=False, busy=False, transcript=None, left=90):
+def ear(monkeypatch, says, score, talking=False, others=False, busy=False, transcript=None):
     """One phrase arrives. Returns (was it taken as a request, what the app was told)."""
     monkeypatch.setattr(listen, "chime", lambda up: None)
-    monkeypatch.setattr(voice, "stt_left", lambda cfg: left)
     hud = Hud()
     hud.busy = busy
     li = Listener(hud, {"hud": {}})
@@ -42,7 +41,9 @@ def ear(monkeypatch, says, score, talking=False, others=False, busy=False, trans
         li.keep_open()
     if others:
         li.others_at = time.time()
-    li.transcribe = lambda audio: transcript or says
+    li._local = lambda audio: transcript or says            # what may be for somebody else is judged on the laptop...
+    sent = []
+    li._cloud = lambda audio: sent.append(1) or says       # ...and only what is for Junior goes out
     li.checks.put((PHRASE, 0))
     threading.Thread(target=li._checker, daemon=True).start()
     for _ in range(40):
@@ -50,8 +51,9 @@ def ear(monkeypatch, says, score, talking=False, others=False, busy=False, trans
         if li.mode == "record":
             break
     if li.mode != "record":
+        assert not sent
         return False, hud.did
-    li._finish(PHRASE, True, False, li.strip_name, None, li.unsure)
+    li._finish(PHRASE, True, False, li.strip_name, None)
     return "on_heard" in hud.did, hud.did
 
 
@@ -68,8 +70,7 @@ def ear(monkeypatch, says, score, talking=False, others=False, busy=False, trans
     ("Junior open chrome", 0.45, {}, True),
     ("I went to the market", 0.6, {"talking": True, "busy": True}, False),       # at work, only a correction or a stop
     ("no wait, the other one", 0.6, {"busy": True}, True),
-    ("a mumble a mumble", 0.6, {"transcript": "can you see me"}, True),           # the small model misheard: the good one decides
-    ("a mumble a mumble", 0.6, {"transcript": "can you see me", "left": 5}, False),  # hardly any recordings left: not spent on a guess
+    ("a mumble a mumble", 0.6, {"transcript": "can you see me"}, True),           # the smallest model misheard the start: the whole phrase decides
 ])
 def test_who_is_heard(monkeypatch, says, score, more, taken):
     assert ear(monkeypatch, says, score, **more)[0] is taken

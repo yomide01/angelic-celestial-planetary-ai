@@ -45,7 +45,8 @@ COMMAND = re.compile(
     r"count|clean|clear|empty|zip|unzip|extract|follow|wake|wait|let me|teach|clip|render|transform|become|be|which|whose|"
     r"should|have you|i want|i need|i'?d like|good (?:morning|afternoon|evening|night)|hello|hi)\b", re.I)
 
-# In your voice but not after an answer and not starting like a request: is it said to Junior? (Judged on the full transcript.)
+# In your voice but not after an answer and not starting like a request: is it said to Junior?
+# Judged on this laptop, on the whole phrase: what you say to other people never leaves it.
 TO_JUNIOR = re.compile(r"\b(jun(?:ior|iour|io|yer|ya)|you|your|you'?re|yourself|u|ur)\b|\?\s*$", re.I)
 
 
@@ -120,7 +121,6 @@ class Listener:
         self.convo_seconds = float(h.get("conversation_seconds", 60))
         self.others_at = 0.0                  # when somebody else was last heard talking in the room
         self.told_at = -1e9                   # when I last said that I heard my name in another voice
-        self.unsure = False                   # recording something that may not be meant for me: say nothing until I know
         self.convo_until = 0.0                # until then, you can keep talking without saying "Junior"
         self.cap: list[np.ndarray] | None = None
         self.ring: collections.deque = collections.deque(maxlen=400)   # last ~32 s of audio: (index, frame, loud)
@@ -229,7 +229,7 @@ class Listener:
             self.t0 = time.time()
             self.voiced = 0
             self.silent = 0.0
-            self._early, self.unsure = None, False
+            self._early = None
             self.follow_up = follow_up
             self.no_speech_timeout = float(self.hud.hcfg.get("follow_up_seconds", 5)) if follow_up else 7.0
             self.mode = "record"
@@ -488,21 +488,22 @@ class Listener:
                 in_convo = unsure = False
                 command = owner is True and (CORRECTION.match(text) is not None or instant.is_side_request(text))
             if unsure:
-                from ..voice import stt_left
-                if stt_left(self.cfg) <= 30:
-                    unsure = False                     # few recordings left: only what surely is for me
-                    if not in_convo:
-                        continue
-            if rest is None and not in_convo and not command and not unsure:
+                try:
+                    in_convo, command = False, addressed(self._local(audio))
+                except Exception:
+                    log.exception("couldn't tell whether that was for me")
+                if not command:
+                    log.info("you were talking, but not to me")            # (what was said isn't kept)
+            if rest is None and not in_convo and not command:
                 continue
             if rest is not None and self.vid is not None and (owner is True or not self.vid.enrolled):
                 self.vid.learn(emb)  # every request by name sharpens the voiceprint
             self.mode = "busy"
             if rest is None:
                 # your voice, mid-conversation or clearly a request: no name needed
-                log.info("heard my owner (%s, score %s)", "maybe for me" if unsure else "conversation" if in_convo else "request",
+                log.info("heard my owner (%s, score %s)", "conversation" if in_convo else "request",
                          "too short" if score is None else round(score, 2))
-                self._continue(start, strip_name=False, unsure=unsure)
+                self._continue(start, strip_name=False)
                 continue
             log.info("heard my name (%r)", text[:60])
             if len(re.findall(r"\w+", rest)) >= 2 or len(audio) > SR * 2:
@@ -512,7 +513,7 @@ class Listener:
                 self.hud.on_trigger(with_request=False)
                 self.begin()
 
-    def _continue(self, start: int, strip_name: bool, unsure: bool = False):
+    def _continue(self, start: int, strip_name: bool):
         """A request has begun: carry on recording from where the phrase started (nothing said meanwhile is lost)
         until you pause for end_of_speech_seconds."""
         with self._lock:
@@ -528,11 +529,10 @@ class Listener:
             self.silent = trailing * FRAME / SR
             self._early = None
             self.follow_up = False
-            self.strip_name, self.unsure = strip_name, unsure
+            self.strip_name = strip_name
             self.no_speech_timeout = 7.0
             self.mode = "record"
-        if not unsure:
-            self.hud.set_state("listening")
+        self.hud.set_state("listening")
 
     def _record_frame(self, frame, rms, speech: bool):
         with self._lock:
@@ -561,11 +561,10 @@ class Listener:
             audio = np.concatenate(self.buf)
             follow, strip = self.follow_up, self.strip_name
             self.strip_name = False
-            unsure, self.unsure = self.unsure, False
             self.barging = False
             self._early = None
         self.hud.level(0.0)
-        threading.Thread(target=self._finish, args=(audio, heard, follow, strip, ready, unsure), daemon=True).start()
+        threading.Thread(target=self._finish, args=(audio, heard, follow, strip, ready), daemon=True).start()
 
     def _start_early(self, audio: np.ndarray) -> dict:
         box: dict = {"done": threading.Event()}
@@ -584,13 +583,12 @@ class Listener:
         return box
 
     def _finish(self, audio: np.ndarray, heard: bool, follow_up: bool, strip_name: bool = False,
-                early: dict | None = None, unsure: bool = False):
+                early: dict | None = None):
         if not heard:
             self.hud.on_heard_nothing(follow_up)
             return
-        if not unsure:
-            chime(False)
-            self.hud.set_state("thinking", "Understanding")
+        chime(False)
+        self.hud.set_state("thinking", "Understanding")
         self.unclear = False
         try:
             if early is not None:
@@ -604,10 +602,6 @@ class Listener:
             rest = find_trigger(text)
             text = rest if rest is not None else text
         if text.strip().lower() in HALLUCINATIONS or not text.strip():
-            self.hud.on_heard_nothing(follow_up)
-            return
-        if unsure and (self.unclear or not addressed(text)):
-            log.info("you were talking, but not to me")            # (what was said isn't kept)
             self.hud.on_heard_nothing(follow_up)
             return
         if self.unclear:                                 # better to ask again than to do something you never said

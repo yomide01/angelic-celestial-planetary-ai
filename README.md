@@ -36,7 +36,7 @@ Keys live in `.env` on this laptop only. To change them: tray icon > **Connect /
 ### Junior's face (normal use)
 | To... | Do this |
 |---|---|
-| Talk | Say **"Junior, ..."** ("Junior, what's my battery?"). Once it knows your voice, requests in your voice ("open Chrome", "what's the time?") work without the name, and after an answer you can keep talking for a minute. |
+| Talk | Say **"Junior, ..."** ("Junior, what's my battery?"). Once it knows your voice, requests in your voice ("open Chrome", "what's the time?") work without the name, and so does anything plainly said to it ("are you hearing me?"). After any answer, spoken or typed, you can keep talking for three minutes without the name. When someone else is talking in the room it only takes what is meant for it. |
 | Teach it you | "Junior, learn my voice" (read 3 sentences) and "Junior, learn my face" (look at the camera). It also keeps learning your voice every time you say "Junior, ...". |
 | Type | Click the orb (or press **Ctrl+Alt+J**). A small panel opens; type and press Enter. |
 | Close the panel | Click the orb again, the X, or press Esc |
@@ -155,7 +155,7 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
 - **Microphone and privacy:** each phrase spoken near the laptop is checked offline, on this laptop: a small
   speech model listens for "Junior" and a voiceprint model checks whether it's your voice (your voiceprint is
   `data/voiceprint.npz`; your face is `data/faces.npz`; neither leaves the laptop). Only phrases meant for
-  Junior go to Groq's Whisper to be turned into text. Phrases aren't saved or logged. Other people's voices
+  Junior go to Groq's Whisper to be turned into text (whether a phrase is meant for it is judged on the laptop). Phrases aren't saved or logged. Other people's voices
   are ignored once it knows yours.
 - **Voice:** a natural Microsoft neural voice (needs internet; reply text goes to Microsoft's speech service).
   Offline it uses the built-in Windows voice. Change it in `config.yaml` (`hud: voice`).
