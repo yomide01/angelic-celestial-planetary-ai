@@ -324,14 +324,14 @@ class Speaker:
         singing (hud/singer.py), which is made meanwhile and starts while its later lines are still being worked out. Says what
         was performed."""
         import queue
-        from . import singer, studio
+        from . import naija, singer, studio
         self._stop.clear()
         self.speaking, self.now_saying = True, lyrics
         self._voices, self._windows_only = set(), False
         quit_own = threading.Event()
         try:
             t0 = time.time()
-            song = singer.Song(lyrics, style, delivery, beatbox, low=net.offline())
+            song = singer.Song(naija.spoken(lyrics), style, delivery, beatbox, low=net.offline())
             kind, pieces, box = song.style, queue.Queue(), {}
 
             def one(text, rate=-14, pitch=0):
@@ -479,10 +479,11 @@ class Speaker:
     def _neural(self, text: str, rate: str | None = None, pitch: str = "+0Hz", timeout: float = 20, voice: str = ""):
         import edge_tts
         import miniaudio
+        from . import naija
 
         async def fetch() -> bytes:
             buf = bytearray()
-            comm = edge_tts.Communicate(text, voice or self.voice, rate=rate or self.rate, pitch=pitch)
+            comm = edge_tts.Communicate(naija.spoken(text), voice or self.voice, rate=rate or self.rate, pitch=pitch)
             async for chunk in comm.stream():
                 if chunk.get("type") == "audio":
                     buf += chunk["data"]
@@ -541,7 +542,8 @@ class Speaker:
 
         threading.Thread(target=wobble, daemon=True).start()
         try:
-            self._engine.say(text)
+            from . import naija
+            self._engine.say(naija.spoken(text))
             self._engine.runAndWait()
         finally:
             done.set()
