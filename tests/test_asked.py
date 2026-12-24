@@ -87,7 +87,7 @@ def test_the_guard_rings_for_a_stranger_touch_and_charger():
 
 @pytest.mark.parametrize("dark", [False, True])
 def test_movement_is_warned_first_then_the_siren(dark):
-    got = _run(guard.Signs(0), 20, 10, picture=lambda i: _picture(i * 7, dark))
+    got = _run(guard.Signs(0), 20, 14, picture=lambda i: _picture(i * 7, dark))
     assert got[:2] == ["warn", "ring"]
 
 

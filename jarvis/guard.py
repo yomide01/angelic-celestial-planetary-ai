@@ -72,7 +72,7 @@ class Signs:
         self.start, self.quiet_until = now, now + SETTLE
         self.faces: collections.deque = collections.deque(maxlen=6)
         self.moves: collections.deque = collections.deque(maxlen=6)
-        self.before = None
+        self.before: collections.deque = collections.deque(maxlen=5)      # compared with 2 s ago: someone slow is noticed too
         self.warned = -1e9
         self.owner_at = -1e9
         self.plugged: bool | None = None
@@ -80,8 +80,9 @@ class Signs:
 
     def look(self, now: float, *, stranger: bool = False, owner: bool = False, picture=None, touched: bool = False, plugged: bool | None = None) -> tuple[str, str]:
         was, self.plugged = self.plugged, plugged
-        change = moved(self.before, picture) if picture is not None and self.before is not None else 0.0
-        self.before = picture if picture is not None else self.before
+        change = moved(self.before[0], picture) if picture is not None and self.before else 0.0
+        if picture is not None:
+            self.before.append(picture)
         if owner:
             self.owner_at = now
         if now < self.quiet_until:
@@ -91,7 +92,7 @@ class Signs:
             return "", ""
         mine = now - self.owner_at < 6
         self.faces.append(stranger)
-        self.moves.append(change > 0.30)
+        self.moves.append(change > 0.22)
         if sum(self.faces) >= 3:                                   # three looks out of six: not one bad picture
             return self._ring(now, "I see somebody who isn't you")
         if mine:
@@ -107,7 +108,7 @@ class Signs:
             self.moves.clear()
             if now - self.warned < 40:
                 return self._ring(now, "somebody is moving right in front of the laptop")
-            self.warned = now
+            self.warned, self.quiet_until = now, now + 6           # time to walk away again
             return "warn", "something big moved in front of the laptop"
         return "", ""
 
@@ -183,7 +184,7 @@ def stand(ctx, hud, live, seconds: float, stop: threading.Event, someone_else, j
             if what == "warn":
                 if hud is not None:
                     loudly(lambda: hud.speaker.say("I can see you. Please step away from this laptop, or I will sound the alarm."))
-                signs.quiet_until = time.time() + 1
+                signs.quiet_until = time.time() + 5
                 continue
             came.append(f"{at} ({why})")
             if fresh:
