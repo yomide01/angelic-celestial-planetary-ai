@@ -468,7 +468,7 @@ def code_unchecked(actions: list[dict]) -> list[str]:
                 name = proj[len(root) + 1:].split(os.sep)[0]
                 dirty[name.lower()] = name
             continue
-        if a["tool"] in ("write_file", "ide") and a["status"] == "ok":
+        if a["tool"] in ("write_file", "edit_file", "ide") and a["status"] == "ok":
             path = str(args.get("path") or args.get("file") or "")
             if a["tool"] == "ide" and args.get("action") != "edit":
                 continue

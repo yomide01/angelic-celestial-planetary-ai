@@ -1,11 +1,14 @@
 """Junior's coding workspace: projects in Documents\\Code, VS Code, terminals, and installing tools.
 
 Every project gets its own folder, git repository and (for Python) its own virtual environment, so
-projects never break each other. Junior writes files with write_file and runs/tests them with code_run.
+projects never break each other. The rest of the workshop is next to this: code_map (understanding), code_edit
+(exact changes, undo), code_prove (tests, starting the app), code_review (the second look), code_git, and code_agent
+for big builds.
 """
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -18,6 +21,7 @@ from pathlib import Path
 from ..core.redact import without_keys
 from . import ask_if, gate, tool
 
+log = logging.getLogger("junior.code")
 CODE = Path(os.path.expanduser("~")) / "Documents" / "Code"
 NO_WINDOW = 0x08000000
 NEW_WINDOW = subprocess.CREATE_NEW_CONSOLE
@@ -124,9 +128,8 @@ def _env_for(p: Path) -> dict:
 
 
 @tool("code_project",
-      "Coding projects (in Documents\\Code). create: name + kind (python: own venv; node: npm init; web: "
-      "html/css/js; empty) with git. open: open it in VS Code. terminal: open a PowerShell terminal there with "
-      "its environment active. list: all projects. info: files and how it's set up.",
+      "Coding projects in Documents\\Code, with git. create: name + kind (python: own venv; node; web: html/css/js; empty). open: in VS Code. terminal: a "
+      "PowerShell window there. list. info.",
       {"action": {"type": "string", "enum": ["create", "open", "terminal", "list", "info"]},
        "name": {"type": "string", "description": "project folder name (or a full path)"},
        "kind": {"type": "string", "enum": ["python", "node", "web", "empty"]}},
@@ -190,13 +193,13 @@ def code_project(ctx, action: str, name: str = "", kind: str = "python"):
         code_cmd = shutil.which("code") or shutil.which("code.cmd")
         if not code_cmd:
             return "Error: VS Code isn't installed. Install it with install winget Microsoft.VisualStudioCode."
-        subprocess.Popen([code_cmd, str(p)], creationflags=NO_WINDOW, shell=False)
+        subprocess.Popen([code_cmd, str(p)], creationflags=NO_WINDOW, shell=False, env=without_keys())
         return f"Opened {p.name} in VS Code."
     if action == "terminal":
         q = str(p).replace("'", "''")
         act = f"& '{q}\\.venv\\Scripts\\Activate.ps1'; " if (p / ".venv").exists() else ""
         subprocess.Popen(["powershell", "-ExecutionPolicy", "Bypass", "-NoExit", "-Command", f"Set-Location -LiteralPath '{q}'; {act}"],
-                         creationflags=NEW_WINDOW)
+                         creationflags=NEW_WINDOW, env=without_keys())
         return f"Opened a terminal in {p.name}" + (" with its Python environment active." if act else ".")
     if action == "info":
         files = []
@@ -214,9 +217,8 @@ def code_project(ctx, action: str, name: str = "", kind: str = "python"):
 
 
 @tool("code_run",
-      "Run a command inside a project folder with its environment active (python -> the project's venv, node -> "
-      "its node_modules). Use it to run, test, lint, git, pip/npm install. background=true starts servers / long "
-      "jobs in their own window and returns at once.",
+      "Run a command inside a project folder with its environment active (python -> its venv, node -> its node_modules): scripts, tools, pip/npm install. "
+      "Tests and starting the app: code_check. background=true: a server or long job in its own window.",
       {"project": {"type": "string"}, "command": {"type": "string"},
        "timeout": {"type": "integer", "description": "seconds, default 180"}, "background": {"type": "boolean"}},
       ["project", "command"], group="coding",
@@ -266,6 +268,11 @@ def install(ctx, manager: str, package: str, action: str = "install", project: s
                    f'if ($LASTEXITCODE -ne 0) {{ winget install --id "{pkg}" -e --silent --accept-package-agreements {flags} }}')
         code, out = _run(cmd, cwd, 900)
     elif manager == "pip":
+        if action != "search" and not (cwd / ".venv").exists():      # without its own it would land in mine
+            code, out = _run(f'& "{_python()}" -m venv .venv', cwd, 240)
+            if code:
+                return f"Error: the project has no Python environment and I couldn't make one: {out[-300:]}"
+            env = _env_for(cwd)
         py = str(cwd / ".venv" / "Scripts" / "python.exe") if cwd and (cwd / ".venv").exists() else sys.executable.replace("pythonw", "python")
         if action == "search":
             code, out = _run(f'& "{py}" -m pip index versions {pkg}', cwd, 60)
@@ -287,7 +294,8 @@ def install(ctx, manager: str, package: str, action: str = "install", project: s
 
 
 # ── the professional workflow: show the plan, build, check, fix, and only then say it's done ──
-SKIP_DIRS = {".venv", "venv", "node_modules", ".git", "__pycache__", "dist", "build", ".next", ".pytest_cache"}
+SKIP_DIRS = {".venv", "venv", "node_modules", ".git", "__pycache__", "dist", "build", ".next", ".pytest_cache", ".mypy_cache", ".ruff_cache", "coverage",
+             ".cache", ".turbo", ".parcel-cache", ".svelte-kit", "_preview", "test-results", "playwright-report"}
 
 
 def _sources(p: Path, exts: tuple[str, ...]) -> list[Path]:
@@ -386,9 +394,8 @@ def _deps_before_installing(args, ctx):
 
 
 @tool("code_proposal",
-      "Only when the user asks to see the plan of a build before you make it. structure: the files and folders you'll create, one per line with a few words each. "
-      "dependencies: the packages and why each is needed ('none' if none). commands: the exact install / run / "
-      "test commands. The user answers on a card; if they want changes, revise and propose again.",
+      "Only when the user asks to see the plan of a build before you make it. structure: files and folders, one per line with a few words. dependencies: the "
+      "packages and why ('none' if none). commands: install / run / test. The user answers on a card.",
       {"project": {"type": "string"}, "summary": {"type": "string"}, "structure": {"type": "string"},
        "dependencies": {"type": "string"}, "commands": {"type": "string"}},
       ["project", "structure"], group="coding")
@@ -416,87 +423,115 @@ def code_proposal(ctx, project: str, structure: str, summary: str = "", dependen
     return f"The user wants changes: {answer.strip()}. Revise the plan and call code_proposal again."
 
 
-def _check_python(p: Path, tests: bool) -> list[tuple[str, bool | None, str]]:
-    res = []
-    py = str(p / ".venv" / "Scripts" / "python.exe") if (p / ".venv").exists() else _python()
-    env = _env_for(p)
-    files = _sources(p, (".py",))
-    if not files:
-        return res
-    code, out = _run(f'& "{py}" -m compileall -q -x "[\\\\/](\\.venv|venv|node_modules|\\.git)[\\\\/]" .', p, 180, env)
-    res.append((f"Python compiles ({len(files)} files)", code == 0, out))
-    if not tests:
-        return res
-    test_files = [f for f in files if f.name.startswith("test_") or f.name.endswith("_test.py")]
-    if not test_files:
-        if not (p / "package.json").exists() and not _node_tests(p):      # a Node project's own tests count instead
-            res.append(("tests", None, "no test files (test_*.py) found"))
-        return res
-    has_pytest = _run(f'& "{py}" -c "import pytest"', p, 60, env)[0] == 0
-    if not has_pytest and py.startswith(str(p)) and any(
-            re.search(r"^\s*(import pytest|from pytest)|^(async )?def test_", f.read_text(encoding="utf-8", errors="replace"),
-                      re.M) for f in test_files):
-        # pytest-style tests: unittest would find "0 tests". It goes into the project's own environment only.
-        has_pytest = _run(f'& "{py}" -m pip install -q --disable-pip-version-check pytest', p, 240, env)[0] == 0
-    start = "tests" if (p / "tests").is_dir() else "."
-    top = start if not (p / start / "__init__.py").exists() else "."      # a plain folder is its own starting point
-    env = {**env, "PYTHONPATH": str(p) + os.pathsep + env.get("PYTHONPATH", "")}
-    cmd = (f'& "{py}" -m pytest -q --no-header -p no:cacheprovider' if has_pytest
-           else f'& "{py}" -m unittest discover -q -t {top} -s {start} -p "test*.py"')
-    code, out = _run(cmd, p, 600, env)
-    res.append((f"tests ({'pytest' if has_pytest else 'unittest'}, {len(test_files)} files)", code == 0, out))
-    return res
-
-
 def _node_tests(p: Path) -> list[Path]:
     """The files `node --test` runs: a.test.js, test-a.js, test.js, and everything in a folder called test."""
     return [f for f in _sources(p, (".js", ".mjs", ".cjs")) if re.fullmatch(r"(.+[._-]test|test(-.+)?)", f.stem)
             or "test" in f.relative_to(p).parts[:-1]]
 
 
-def _check_node(p: Path, tests: bool) -> list[tuple[str, bool | None, str]]:
-    res = []
-    env = _env_for(p)
-    js = _sources(p, (".js", ".mjs", ".cjs"))
-    if js and shutil.which("node"):
-        bad = []
-        for f in js[:80]:
-            code, out = _run(f'node --check "{f}"', p, 60, env)
-            if code != 0:
-                bad.append(out)
-        res.append((f"JavaScript syntax ({len(js)} files)", not bad, "\n".join(bad)))
+Check = tuple[str, "bool | None", str]           # what was checked, did it pass (None: couldn't be), what's wrong
+
+
+def _check_sources(p: Path) -> list[Check]:
+    """Everything that can be known without running the project."""
+    from . import code_prove as prove
+    from . import code_text as ct
+    res: list[Check] = []
+    files = ct.walk(p, ct.SOURCE | {".json", ".toml"})
+    rel = lambda f: f.relative_to(p).as_posix()
+
+    def errors(some: list[Path]) -> list[str]:
+        return [f"{rel(f)}, line {bad[0]}: {bad[1]}" for f in some if (bad := ct.syntax_error(f))][:20]
+    py = [f for f in files if f.suffix in (".py", ".pyw")]
+    if py:
+        bad = errors(py)
+        res.append((f"Python compiles ({len(py)} files)", not bad, "\n".join(bad)))
+        lost = None if bad else prove.names_missing(p, py)
+        if lost is not None:
+            res.append(("Python names all exist", not lost, "\n".join(lost)))
+    js = [f for f in files if f.suffix in (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")]
+    if js:
+        bad_js = ct.node_errors(js)
+        res.append((f"JavaScript syntax ({len(js)} files)", None if bad_js is None else not bad_js, "node isn't there to read them" if bad_js is None else
+                    "\n".join(f"{rel(Path(x['file']))}, line {x['line']}: {x['error']}" for x in bad_js[:20])))
+    if any(f.suffix in ct.SCRIPT for f in files):
+        lost, unlisted = prove.imports_missing(p)
+        if lost:
+            res.append(("imports of its own files", False, "\n".join(lost)))
+        if unlisted:
+            res.append(("packages", None, "used, but neither installed nor in package.json: " + ", ".join(unlisted)))
+    rest = [f for f in files if f.suffix in (".json", ".toml", ".css") and not {"test", "tests", "fixtures"} & set(f.relative_to(p).parts)]
+    bad = errors(rest)
+    if bad:
+        res.append(("JSON, TOML and CSS", False, "\n".join(bad)))
+    bad = errors([f for f in files if f.suffix in (".html", ".htm")])
+    if bad:
+        res.append(("HTML tags", None, "; ".join(bad[:6])))
+    pkg = prove.cm.package(p)
+    if (pkg.get("dependencies") or pkg.get("devDependencies")) and not (p / "node_modules").exists():
+        res.append(("installed packages", None, "node_modules isn't there: run npm install in the project first"))
     if (p / "tsconfig.json").exists() and (p / "node_modules" / ".bin" / "tsc.cmd").exists():
-        code, out = _run("tsc --noEmit -p .", p, 300, env)
-        res.append(("TypeScript type check", code == 0, out))
-    mine = _node_tests(p) if tests else []
-    if tests and ((p / "package.json").exists() or mine):
-        try:
-            script = (json.loads((p / "package.json").read_text(encoding="utf-8")).get("scripts") or {}).get("test", "")
-        except (OSError, ValueError):
-            script = ""
-        if script and "no test specified" not in script:
-            code, out = _run("npm test --silent", p, 600, env)
-            res.append(("npm test", code == 0, out))
-        elif mine and shutil.which("node"):
-            code, out = _run("node --test", p, 600, env)
-            res.append((f"tests (node --test, {len(mine)} files)", code == 0, out))
-        elif js:
-            res.append(("tests", None, "no npm test script and no *.test.js files"))
+        code, out = _run("tsc --noEmit --pretty false -p .", p, 300, _env_for(p))
+        res.append(("TypeScript type check", code == 0, "\n".join(out.splitlines()[:25])))
+    return res
+
+
+def _check_tests(p: Path, only: str) -> list[Check]:
+    from . import code_map as cm
+    from . import code_prove as prove
+    from . import code_review
+    files, names, which = [], [], ""
+    if only.strip().lower() == "changed":
+        what = code_review.changed(p)
+        files = [t for t in cm.tests_for(p, set(what)) if re.search(r"(^|/)(test_[^/]*|[^/]*_test)\.py$|(test|spec)[^/]*\.\w+$", t)]
+        which = f"for the changed files: {', '.join(files[:5])}" if files else ""
+    else:
+        for w in filter(None, re.split(r"[,;]\s*", only.strip())):
+            f = (p / w.split("::")[0])
+            if f.exists():
+                files.append(w.replace("\\", "/"))
+            else:
+                names.append(w)
+    res: list[Check] = []
+    runs = []
+    if prove.python_tests(p) and (not files or any(".py" in f for f in files)):
+        runs.append(prove.run_python(p, [f for f in files if ".py" in f], names))
+    if not files or any(".py" not in f for f in files):
+        runs.append(prove.run_node(p, [f for f in files if ".py" not in f], names))
+    runs = [r for r in runs if r is not None]
+    if names and any(r.ran for r in runs):       # a name is in one of the two kinds of tests only
+        runs = [r for r in runs if r.ran]
+    for r in runs:
+        what = f"tests ({r.how}, " + (f"{len(r.failed)} of {r.ran} failed" if r.failed else f"{r.ran} passed" if r.ok else "didn't work") + \
+               (f", {r.skipped} skipped" if r.skipped else "") + f", {r.seconds:.0f} s" + (f"; {which}" if which else f"; only {only}" if names or files else "") + ")"
+        detail = prove.told(p, r) or ("" if r.ok else f"no test ran{f' with {only!r} in its name' if names else ''}: a check without tests proves nothing")
+        res.append((what, r.ok, detail))
+    if not runs:
+        res.append(("tests", None, "no test files (test_*.py, *.test.js) found"))
     return res
 
 
 @tool("code_check",
-      "Check a project really works before you say it's done: syntax-checks / compiles every source file, runs "
-      "its tests, and reads VS Code's Problems list when the project is open there. Returns PASS or FAIL with the "
-      "exact errors to fix. Run it after every change; fix and re-run until PASS.",
-      {"project": {"type": "string"}, "tests": {"type": "boolean", "description": "run the tests (default true)"}},
+      "Check that a project really works: syntax, names and imports that don't exist, types, tests. PASS or FAIL with file, line and cause. After every change; fix "
+      "until PASS. run=true also builds it, starts the app, opens every page and link and stops it (always once before you say an app or site works). "
+      "only = 'changed' (just the tests that reach your change), a test file or a test name.",
+      {"project": {"type": "string"}, "tests": {"type": "boolean", "description": "run the tests (default true)"}, "only": {"type": "string"},
+       "run": {"type": "boolean"}},
       ["project"], group="coding")
-def code_check(ctx, project: str, tests: bool = True):
+def code_check(ctx, project: str, tests: bool = True, only: str = "", run: bool = False):
+    from . import code_prove as prove
     p = _project(project)
     if not p.exists():
         return f"Error: no project at {p}."
+    p = p.resolve()
     ctx.extra["last_project"] = str(p)
-    results = _check_python(p, tests) + _check_node(p, tests)
+    results = _check_sources(p)
+    broken = any(ok is False and ("compiles" in name or "syntax" in name) for name, ok, _ in results)
+    if tests and results:
+        if broken and not only:
+            results.append(("tests", None, "not run: the code can't even be read yet"))
+        else:
+            results += _check_tests(p, only)
     try:
         from ..env import ide
         if ide.find(p):
@@ -508,6 +543,12 @@ def code_check(ctx, project: str, tests: bool = True):
             results.append((label, not errs, res))
     except Exception as e:
         results.append(("VS Code problems", None, f"couldn't read them: {e}"))
+    if run and results and not broken:
+        script = str((prove.cm.package(p).get("scripts") or {}).get("build") or "")
+        if script and (p / "node_modules").exists():
+            code, out = _run("npm run build --silent", p, 240, {**_env_for(p), "NO_COLOR": "1"})
+            results.append((f"build ({script[:60]})", code == 0, "" if code == 0 else _middle(out, 1500)))
+        results += prove.try_app(p)
     if not results:
         return f"Error: found nothing to check in {p.name} (no Python or JavaScript source files)."
     failed = [r for r in results if r[1] is False]
@@ -518,20 +559,37 @@ def code_check(ctx, project: str, tests: bool = True):
         if ok is False and detail:
             lines.append(_middle(detail.strip(), 3000))
         elif ok is None and detail:
-            lines.append(f"       ({detail})")
+            lines.append(f"       ({_middle(detail, 700)})")
     head = (f"FAIL: {len(failed)} of {len(results)} checks failed in {p.name}. Fix these, then run code_check again."
-            if failed else f"PASS: all checks that could run passed in {p.name}.")
+            if failed else f"So far so good in {p.name}, but only {only!r} was tested. Before you finish, run code_check without `only`." if only and tests
+            else f"PASS: all checks that could run passed in {p.name}.")
     if not failed and any(ok is None for _, ok, _ in results):
         head += " (Some checks couldn't run - say so rather than claiming they passed.)"
-    return head + "\n" + "\n".join(lines)
+    return head + "\n" + "\n".join(lines) + ("" if failed else _still_to_settle(ctx, p))
+
+
+def _still_to_settle(ctx, p: Path) -> str:
+    """Tests passed, and yet: the serious faults the review sees in what was changed."""
+    from . import code_review, request_of
+    try:
+        what = code_review.changed(p)
+        if not what:
+            return ""
+        found = [f for f in code_review.review(p, code_review.country(ctx), request_of(ctx)) if f.level == "must" and code_review._in(f, what)]
+        return f"\nTests don't show these, and you're not done with them ({len(found)}):\n" + code_review.rows(found, 8) if found else ""
+    except Exception:
+        log.exception("the review didn't work")
+        return ""
+
+
+def _decoded_lines(file: Path) -> list[str]:
+    from .code_text import text_of
+    return text_of(file).split("\n")
 
 
 @tool("ide",
-      "Work in VS Code (the Junior extension connects to it): open a file at a line so the user sees it; read "
-      "the Problems list (errors/warnings from the language servers) for a project or file; edit a file (find -> "
-      "replace exact text, or replace lines start_line..end_line with text) and save; save_all; run a command in "
-      "VS Code's visible 'Junior' terminal; info (open folders, active file, unsaved files). Opens the project in "
-      "VS Code first if it isn't open.",
+      "Work in VS Code where the user sees it: open (a file at a line), problems (errors the editor found), edit (find -> replace, in a file they have "
+      "open there; else edit_file is quicker), save_all, terminal (a command in its visible terminal), info. Opens VS Code if needed (heavy).",
       {"action": {"type": "string", "enum": ["open", "problems", "edit", "save_all", "terminal", "info"]},
        "project": {"type": "string"}, "path": {"type": "string"}, "line": {"type": "integer"},
        "find": {"type": "string"}, "replace": {"type": "string"}, "start_line": {"type": "integer"},
@@ -552,6 +610,13 @@ def ide(ctx, action: str, project: str = "", path: str = "", line: int = 1, find
     if proj is None:
         return "Error: say which project (or give a file path inside one)."
     ctx.extra["last_project"] = str(proj)
+    if action == "edit" and vs.find(proj) is None:      # not open there: an edit is no reason to start 1-2 GB of editor
+        if file is None or not (find or start_line):
+            return "Error: give the path, and find + replace or start_line (+ end_line) + text."
+        if not find:
+            rows = _decoded_lines(file)
+            find, replace = "\n".join(rows[int(start_line) - 1:int(end_line or start_line)]), text
+        return code_edit.change(ctx, [{"path": str(file), "old": find, "new": replace, "line": int(start_line or 0)}])
     w = vs.ensure(proj)
     if action == "info":
         r = vs.call(w, "info")
@@ -598,3 +663,7 @@ def ide(ctx, action: str, project: str = "", path: str = "", line: int = 1, find
         return (f"Sent to VS Code's Junior terminal: {command} (the user can watch it there; use code_run when you "
                 "need the output).")
     return "Error: unknown action."
+
+
+# the rest of the workshop: looking, editing, proving, reviewing, git (they use the project helpers above)
+from . import code_edit, code_git, code_map  # noqa: E402,F401

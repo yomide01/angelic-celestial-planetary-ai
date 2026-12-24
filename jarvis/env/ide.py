@@ -76,7 +76,8 @@ def ensure(project: str | Path, timeout: float = 30.0) -> dict:
     cli = code_cli()
     if not cli:
         raise IdeError("VS Code isn't installed (or its `code` command isn't on PATH)")
-    subprocess.Popen([cli, "--new-window", str(project)], creationflags=NO_WINDOW,
+    from ..core.redact import without_keys
+    subprocess.Popen([cli, "--new-window", str(project)], creationflags=NO_WINDOW, env=without_keys(),
                      shell=cli.lower().endswith(".cmd"))
     from ..core import runtime
     end = time.time() + timeout

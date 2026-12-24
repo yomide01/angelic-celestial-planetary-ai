@@ -67,6 +67,52 @@ def mask(text: str) -> str:
     return text
 
 
+_projects: dict[str, tuple] = {}
+NO_REAL_KEY = re.compile(r"^(x+|\*+|\.+|change[_ -]?me|your[_ -].*|<.*>|example|test|none|null|true|false|\d{1,5})$", re.I)
+
+
+def project_keys(root) -> dict[str, str]:
+    """{value: name} of the keys and passwords in a project's own .env files (not the .example ones)."""
+    from pathlib import Path
+    files = []
+    try:
+        for f in [*Path(root).glob(".env*"), *Path(root).glob("*/.env*")][:12]:
+            if f.is_file() and not re.search(r"example|sample|template", f.name, re.I) and f.stat().st_size < 200_000:
+                files.append((str(f), f.stat().st_mtime_ns))
+    except OSError:
+        return {}
+    was = _projects.get(str(root))
+    if was and was[0] == files:
+        return was[1]
+    from dotenv import dotenv_values
+    got: dict[str, str] = {}
+    for f, _ in files:
+        try:
+            for k, v in dotenv_values(f, interpolate=False).items():
+                if v and SECRET_ENV.search(k) and not NO_REAL_KEY.match(v):
+                    got[v] = k
+                elif v and (m := re.search(r"://[^/\s:@]*:([^@\s]{4,})@", v)):      # a database address with its password in it
+                    got[m.group(1)] = k
+        except (OSError, UnicodeError):
+            continue
+    if len(_projects) > 20:
+        _projects.clear()
+    _projects[str(root)] = (files, got)
+    return got
+
+
+def mask_project(text: str, roots) -> str:
+    """The same for the keys of the user's projects: a model works with their names, it never needs the values."""
+    for root in roots:
+        for v, k in sorted(project_keys(root).items(), key=lambda x: -len(x[0])):
+            said = f"[{k}: hidden]"
+            if len(v) >= 8:
+                text = text.replace(v, said)
+            # a short one, or one that was cut off: only where it is given to its name
+            text = re.sub(rf"(\b{re.escape(k)}[ \t]*=[ \t]*[\"']?){re.escape(v[:6])}[^\s\"']*", lambda m, said=said: m.group(1) + said, text)
+    return text
+
+
 def _luhn(digits: str) -> bool:
     total, alt = 0, False
     for ch in reversed(digits):

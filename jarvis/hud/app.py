@@ -67,7 +67,7 @@ TOOL_LABELS = {
     "market": "Checking the market", "trade_execute": "Preparing an order", "sing": "Singing",
     "play_music": "Finding the music", "plan": "Planning", "step": "Next step", "use_tools": "Getting the right tools",
     "ask_user": "Asking you", "code_project": "Setting up the project", "code_run": "Running the code",
-    "code_agent": "Coding", "subagents": "Putting my team on it", "windows_skills": "Working in Windows", "video": "Working on the video", "blender": "Working in 3D", "code_check": "Testing the code", "code_proposal": "Planning the build",
+    "code_agent": "Coding", "subagents": "Putting my team on it", "windows_skills": "Working in Windows", "video": "Working on the video", "blender": "Working in 3D", "code_check": "Testing the code", "code_look": "Reading the code", "code_git": "Working with git", "code_proposal": "Planning the build",
     "edit_file": "Editing a file",
     "ide": "Working in VS Code", "install": "Installing", "listening": "Adjusting my ears",
     "learn_my_voice": "Learning your voice", "voice_status": "Checking my ears",
@@ -1514,7 +1514,7 @@ class Hud:
             self.enter_stealth()
 
     # ── the Code tab: Junior's coding work, live (project files + every command and its output) ──
-    CODE_TOOLS = {"code_project", "code_run", "install", "write_file", "edit_file", "read_file", "code_check",
+    CODE_TOOLS = {"code_look", "code_git", "code_project", "code_run", "install", "write_file", "edit_file", "read_file", "code_check",
                   "code_proposal", "ide", "code_agent"}
 
     @staticmethod

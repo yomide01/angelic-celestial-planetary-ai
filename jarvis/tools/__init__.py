@@ -1,6 +1,7 @@
 """Tool registry: the actions Jarvis can take on your laptop."""
 from __future__ import annotations
 
+import os
 import datetime
 import json
 import logging
@@ -113,7 +114,7 @@ GROUPS = {
            r"restart|reboot|shut ?down|power off|turn off|switch off|off (the |my |this )?(laptop|computer|pc|system)|theme|updates?|upgrades?|clipboard|copied|wallpaper|screenshot|"
            r"cancel (the )?(shutdown|restart))\b"),
     "media": ("sing, rap and beatbox with your own voice, make beats, play real songs and music",
-              r"\b(sing|singing|rap|beat ?box(?:ing)?|freestyle|melody|afrobeats?|amapiano|hip-?hop|song|songs|music|play|playlist|lyrics?|artist|album|track|beats?)\b"),
+              r"\b(sing|singing|rap|beat ?box(?:ing)?|freestyle|melody|afrobeats?|amapiano|highlife|gospel|hip-?hop|song|songs|music|play|playlist|lyrics?|artist|album|track|beats?)\b"),
     "camera": ("your eyes: the laptop camera - see people, objects, read what's held up, learn faces",
                r"\b(camera|webcam|see me|look at me|watch(ing)? (of |over |on )?(me|us|my room|the room|the door)|keep (a |an )?(watch|eye)|"
                r"what am i (doing|holding|wearing)|holding|wearing|face|faces|who am i|who is (this|that|here)|"
@@ -205,7 +206,7 @@ def use_tools(ctx, set: str):
 # How long a tool may run before the agent gives up on it (seconds). Long-running tools get more.
 TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "browser": 150, "find_files": 150, "market": 480,
             "google": 330, "look_at_screen": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120,
-            "ask_user": 660, "code_agent": 4000, "subagents": 3000, "windows_skills": 620, "video": 2400, "blender": 22000, "code_check": 600, "computer": 90, "papers": 240}
+            "ask_user": 660, "code_agent": 4000, "subagents": 3000, "windows_skills": 620, "video": 2400, "blender": 22000, "code_check": 600, "computer": 90, "papers": 240, "code_git": 320}
 
 
 def _timeout(name: str, args: dict) -> float:
@@ -231,7 +232,7 @@ def _record(ctx: ToolContext, name: str, args: dict, tier: str, status: str, out
 
 
 # Tools that only look and don't share a window, page or device: several of them can run at the same time.
-PARALLEL = {"list_folder", "read_file", "find_files", "laptop_info", "web_search", "read_webpage", "recall", "calculate", "engineering", "science_data", "papers"}
+PARALLEL = {"list_folder", "read_file", "find_files", "laptop_info", "web_search", "read_webpage", "recall", "calculate", "engineering", "science_data", "papers", "code_look"}
 
 
 def only_looks(name: str, args: Any) -> bool:
@@ -268,7 +269,7 @@ def _real_home(value):
     import os
     import re
     if isinstance(value, dict):
-        return {k: _real_home(v) if k not in ("content", "old", "new", "text", "task") else v for k, v in value.items()}
+        return {k: _real_home(v) if k not in ("content", "old", "new", "text", "task", "patch") else v for k, v in value.items()}
     if not isinstance(value, str) or "users" not in value.lower():
         return value
     home = os.path.expanduser("~")
@@ -384,8 +385,28 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
 
     res = runtime.execute(call, timeout=_timeout(name, args), cancel=ctx.cancel, label=name)
     _record(ctx, name, args, decision.tier, res.status, res.value, res.seconds)
-    from ..core.redact import mask
-    return truncate(mask(res.value), limit)      # (Junior's own keys never reach a model, whatever tool came across them)
+    from ..core.redact import mask, mask_project
+    # (Junior's own keys never reach a model, whatever tool came across them, and neither do those of the user's projects)
+    return truncate(mask_project(mask(res.value), _key_places(ctx, args)), limit)
+
+
+def _key_places(ctx: ToolContext, args: dict) -> list[str]:
+    """The folders whose .env files a tool may just have shown something from."""
+    import re
+    from .coding import _project, project_root
+    out = {str(ctx.extra.get("last_project") or "")}
+    if args.get("project"):
+        out.add(str(_project(str(args["project"]))))
+    for k in ("path", "source", "cwd", "folder"):
+        raw = args.get(k)
+        if isinstance(raw, str) and raw:
+            p = os.path.expandvars(os.path.expanduser(raw))
+            out.add(str(project_root(p) or (os.path.dirname(p) if os.path.isabs(p) else "")))
+    cmd = os.path.expandvars(re.sub(r"\$env:(\w+)|\$home\b", lambda m: f"%{m.group(1) or 'USERPROFILE'}%", str(args.get("command") or ""), flags=re.I))
+    for raw in re.findall(r"(?:[A-Za-z]:|~)[\\/][^'\"|;<>\n]*", cmd)[:8]:          # the folders a command names
+        p = os.path.expanduser(raw.strip())
+        out |= {str(project_root(p) or ""), p, os.path.dirname(p), p.split(" -")[0].strip(), os.path.dirname(p.split(" ")[0])}
+    return [x for x in out if x]
 
 
 def load_builtin_tools():

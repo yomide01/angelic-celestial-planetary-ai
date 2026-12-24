@@ -260,7 +260,11 @@ class Workbench:
     def before_tool(self, name: str, args: dict):
         """Junior is about to change files: remember how they were."""
         try:
-            if name in ("write_file", "edit_file", "move_path", "delete_path"):
+            if name == "edit_file" and (args.get("undo") or args.get("patch") or len(args.get("edits") or []) > 1):
+                root = coding.project_root(coding._project(str(args.get("project") or self.ctx.extra.get("last_project") or "")))
+                if root and root.is_dir():
+                    self._keep_all(root)
+            elif name in ("write_file", "edit_file", "move_path", "delete_path"):
                 for raw in (args.get("path"), args.get("source"), args.get("destination")):
                     root = coding.project_root(raw) if raw else None
                     if root:
