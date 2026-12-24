@@ -226,7 +226,7 @@ hud:
   you_idle_seconds: 10          # ...and comes back after this many seconds without input
   hide_while_working: true      # hide the dot/panel while Junior uses the screen, apps or browser
   hide_in_fullscreen: true      # hide the dot during full-screen videos, games and slideshows
-  voice: en-US-BrianMultilingualNeural   # warm and natural; Junior's one voice (a man's, needs internet); without internet: offline_voice
+  voice: en-NG-AbeoNeural       # a Nigerian man's; Junior's one voice (needs internet); without internet: offline_voice. Before: en-US-BrianMultilingualNeural
   offline_voice: David          # the Windows voice used only when there's no internet (a man's too)
   voice_rate: "+0%"
   # Songs: first a free open music model on Hugging Face (only the lyrics and the style are sent; about one song a day, more with
