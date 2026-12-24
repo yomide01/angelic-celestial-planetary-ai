@@ -9,7 +9,8 @@ from . import tool
 
 @tool("sing",
       "Really sing, rap or beatbox out loud with your own voice, over a beat you make. Write the lyrics yourself (original), "
-      "4-16 short lines of about 5-9 words, one per line, that rhyme and fit the style; mark sections with [Verse] and [Hook] on "
+      "4-16 short lines that rhyme, one per line: 6-9 syllables each to sing (10-13 to rap), lines that answer each other equally long, plain words "
+      "and real pictures, open vowels at the line ends; mark sections with [Verse] and [Hook] on "
       "their own line and repeat the hook (hooks are always sung; hiphop, trap and drill verses are rapped). style: the genre asked "
       "for. delivery: auto, or force sing / rap. beatbox=true makes the beat with your mouth: ONLY when they ask for beatboxing or mouth sounds, else leave it out; for only a beat or only "
       "beatboxing leave lyrics empty: never write sounds like 'boots and cats' as lyrics. To play a real recorded song use play_music. When "
@@ -18,7 +19,7 @@ from . import tool
       "sing an original song in that style. Afterwards reply briefly; don't repeat the lyrics.",
       {"lyrics": {"type": "string"},
        "style": {"type": "string", "enum": ["pop", "hiphop", "trap", "drill", "afrobeats", "amapiano", "afro-amapiano", "rnb", "gospel",
-                                            "reggae", "ballad", "lullaby"]},
+                                            "reggae", "ballad", "lullaby", "highlife"]},
        "delivery": {"type": "string", "enum": ["auto", "sing", "rap"]}, "beatbox": {"type": "boolean"},
        "own_voice": {"type": "boolean", "description": "only when they want your own voice rather than a studio singer"}}, ["style"], group="media")
 def sing(ctx, style: str = "pop", lyrics: str = "", delivery: str = "auto", beatbox: bool = False, own_voice: bool = False, mood: str = ""):

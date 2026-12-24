@@ -1,8 +1,11 @@
 """Whole songs from a free music model: real instruments, a real-sounding singer.
 
-ACE-Step (open, MIT licence) on Hugging Face's free shared computers. Nothing is paid; there is a small daily allowance: about
-one song a day without an account, more with a free Hugging Face token (HF_TOKEN in .env). Only the lyrics and a description of
-the style are sent. When it's used up, busy or offline, `make` returns None and Junior sings by itself (see singer.py).
+ACE-Step (open: MIT / Apache licence) on Hugging Face's free shared computers. Nothing is paid and no account is used, unless the
+user put a free Hugging Face token in .env (HF_TOKEN). Without one a day's allowance is 2 minutes of their computer
+(huggingface.co/docs/hub/spaces-zerogpu); a song really uses a few seconds of it, but a page only starts when the time it sets aside
+is still there. The best-sounding page sets aside all 2 minutes, so it can only be the first song of the day; ACE-Step's own page sets
+aside one, so more could follow (on 23 Dec 2026 it answered with an error of its own: it is then left alone for half a day). Only the lyrics and a description of the style are sent. When both are used up, busy or offline, `make`
+returns None and Junior performs by itself (see singer.py).
 """
 from __future__ import annotations
 
@@ -18,7 +21,8 @@ from ..config import DATA
 from ..net import net
 
 log = logging.getLogger("junior.studio")
-SPACE = "victor/ace-step-jam"
+PAGES = {"victor/ace-step-jam": "/generate", "ACE-Music/ACE-Step": "/__call__"}       # tried in this order
+PATIENCE = 75          # seconds for the whole try: after that Junior's own song, made meanwhile, is played
 STATE = DATA / "studio.json"
 SR = 48000
 VOICE = "deep warm male vocal, baritone, close and natural"
@@ -32,6 +36,7 @@ SOUND = {
     "amapiano": "amapiano, South African house, 112 bpm, deep log drum bass, shakers, jazzy piano chords, laid back groove",
     "afro-amapiano": "afrobeats amapiano fusion, 110 bpm, log drum bass, shakers, congas, plucked guitar, smooth afropop melody",
     "rnb": "contemporary R&B, 74 bpm, electric piano, deep bass, soft drums, silky harmonies",
+    "highlife": "Ghanaian and Nigerian highlife, 116 bpm, two interlocking clean electric guitars, horns, congas, walking bass, joyful",
     "gospel": "gospel, 78 bpm, hammond organ, piano, live drums, choir harmonies, uplifting",
     "reggae": "roots reggae, 76 bpm, one drop drums, offbeat guitar skank, deep round bass, organ bubble",
     "ballad": "piano ballad, 70 bpm, grand piano, strings, soft drums, emotional",
@@ -39,25 +44,38 @@ SOUND = {
 }
 
 
-def resting() -> float:
-    """Seconds until the free allowance is back (0 = ready)."""
+def _state() -> dict:
+    """{page: when it can be asked again}"""
     try:
-        return max(0.0, float(json.loads(STATE.read_text(encoding="utf-8"))["until"]) - time.time())
+        d = json.loads(STATE.read_text(encoding="utf-8"))
+        if "until" in d:                                    # how it was kept when there was one page
+            d = {next(iter(PAGES)): d["until"]}
+        return {k: float(v) for k, v in d.items() if k in PAGES}
     except Exception:
-        return 0.0
+        return {}
 
 
-def _rest(seconds: float, why: str):
-    log.info("song studio resting %.0f min: %s", seconds / 60, why[:200])
+def resting(page: str = "") -> float:
+    """Seconds until this page (or any) can be asked again (0 = ready)."""
+    st = _state()
+    return max(0.0, min(st.get(p, 0) for p in ([page] if page else PAGES)) - time.time())
+
+
+def _rest(page: str, seconds: float, why: str):
+    log.info("song studio %s resting %.0f min: %s", page, seconds / 60, why[:200])
     try:
-        STATE.write_text(json.dumps({"until": time.time() + seconds, "why": why[:200]}), encoding="utf-8")
+        STATE.write_text(json.dumps({**_state(), page: time.time() + seconds}), encoding="utf-8")
     except OSError:
         pass
 
 
+def ready() -> bool:
+    return not net.offline() and resting() <= 0
+
+
 def make(sections: list[tuple[str, str]], style: str, delivery: str = "auto", stopped=lambda: False) -> np.ndarray | None:
     """The song as stereo int16 at 48 kHz, or None when it can't be made right now. sections = [("verse"|"hook", line)]."""
-    if net.offline() or resting() > 0:
+    if not ready():
         return None
     words, part = [], ""
     for p, line in sections:
@@ -70,39 +88,80 @@ def make(sections: list[tuple[str, str]], style: str, delivery: str = "auto", st
         sound += ", male rapper, rhythmic rap flow" if delivery == "rap" and "rapper" not in sound else "" if "rapper" in sound and delivery != "sing" else ", " + VOICE
     else:
         sound += ", instrumental, no vocals"
-    t0 = time.time()
+    lyrics, secs, end = "\n".join(words) or "[instrumental]", float(np.clip(13 + 4 * len(sections), 30, 100)), time.time() + PATIENCE
+    for page in PAGES:
+        if resting(page) > 0 or stopped():
+            continue
+        left = end - time.time()
+        if left < 20:
+            break
+        out = _ask(page, sound, lyrics, secs, left, stopped)
+        if out is not None:
+            return out
+    return None
+
+
+def _ask(page: str, sound: str, lyrics: str, secs: float, patience: float, stopped) -> np.ndarray | None:
+    t0, job, box = time.time(), None, {}
     try:
         os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
         os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
-        from gradio_client import Client
-        import miniaudio
-        token = (os.getenv("HF_TOKEN") or "").strip() or None
-        job = Client(SPACE, token=token, verbose=False, analytics_enabled=False).submit(
-            prompt=sound, lyrics="\n".join(words) or "[instrumental]", audio_duration=float(np.clip(13 + 4 * len(sections), 30, 100)),
-            api_name="/generate")
-        while not job.done():
-            if stopped() or time.time() - t0 > 110:
-                job.cancel()
+        import threading
+
+        def go():                                          # connecting can hang too, so all of it is watched from outside
+            try:
+                from gradio_client import Client
+                c = Client(page, token=(os.getenv("HF_TOKEN") or "").strip() or False, verbose=False, analytics_enabled=False)
+                more = {"infer_step": 60.0} if page == "ACE-Music/ACE-Step" else {}
+                box["job"] = c.submit(prompt=sound, lyrics=lyrics, audio_duration=secs, api_name=PAGES[page], **more)
+                box["out"] = box["job"].result()
+            except BaseException as e:
+                box["error"] = e
+        threading.Thread(target=go, name="song-studio", daemon=True).start()
+        while "out" not in box and "error" not in box:
+            if stopped() or time.time() - t0 > patience:
+                job = box.get("job")
+                if job is not None:
+                    job.cancel()
                 if not stopped():
-                    _rest(900, "it took too long")
+                    _rest(page, 900, "it took too long")
                 return None
             time.sleep(0.2)
-        out = str(job.result())
-        if not out.startswith("data:audio"):
-            raise ValueError(f"no audio in the answer: {out[:120]}")
-        import base64
-        dec = miniaudio.decode(base64.b64decode(out.split(",", 1)[1]), output_format=miniaudio.SampleFormat.SIGNED16, nchannels=2, sample_rate=SR)
-        x = np.frombuffer(dec.samples.tobytes(), np.int16).reshape(-1, 2).astype(np.float32)
-        peak = float(np.abs(x).max())
+        if "error" in box:
+            raise box["error"]
+        x = _sound(box["out"])
+        peak = float(np.abs(x).max()) if len(x) else 0.0
         if len(x) < 8 * SR or peak < 300:
             raise ValueError("the song came back empty")
-        log.info("studio song in %.0fs: %s, %.0fs long", time.time() - t0, style, len(x) / SR)
+        log.info("studio song in %.0fs from %s, %.0fs long", time.time() - t0, page, len(x) / SR)
         return (x * (30000 / peak)).astype(np.int16)
     except Exception as e:
         m = re.search(r"quota.*?try again in (?:(\d+) days?,? *)?(\d+):(\d+):(\d+)", str(e), re.I | re.S)
         if m:
             d, h, mi, s = (int(v or 0) for v in m.groups())
-            _rest(d * 86400 + h * 3600 + mi * 60 + s + 30, "today's free songs are used up")
+            _rest(page, d * 86400 + h * 3600 + mi * 60 + s + 30, "today's free songs are used up")
         else:
-            _rest(900, f"{type(e).__name__}: {e}")
+            broken = "AppError" in type(e).__name__          # the page itself is at fault: no use asking again soon
+            _rest(page, 12 * 3600 if broken else 900, f"{type(e).__name__}: {e}")
         return None
+
+
+def _sound(out) -> np.ndarray:
+    """What a page sent back (an address with the sound inside it, or a file fetched to this laptop) as stereo numbers."""
+    import base64
+    import miniaudio
+    out = out[0] if isinstance(out, (tuple, list)) else out
+    out = str(out.get("path") or out.get("url") or "") if isinstance(out, dict) else str(out)
+    if out.startswith("data:audio"):
+        raw = base64.b64decode(out.split(",", 1)[1])
+    elif os.path.isfile(out):
+        with open(out, "rb") as f:
+            raw = f.read()
+        try:
+            os.remove(out)                                  # the song is kept in data/songs, not twice
+        except OSError:
+            pass
+    else:
+        raise ValueError(f"no audio in the answer: {out[:120]}")
+    dec = miniaudio.decode(raw, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=2, sample_rate=SR)
+    return np.frombuffer(dec.samples.tobytes(), np.int16).reshape(-1, 2).astype(np.float32)
