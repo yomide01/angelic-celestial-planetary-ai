@@ -182,7 +182,39 @@ def test_the_slow_singer_is_only_asked_when_there_is_time(monkeypatch):
     monkeypatch.setattr(studio, "_ask", lambda page, *a: tried.append(page))
     monkeypatch.setattr(studio.net, "offline", lambda: False)
     studio.make([("verse", "la la")], "pop")
-    assert studio.SLOW not in tried
+    assert studio.SLOW not in tried and studio.SECOND not in tried
     tried.clear()
     studio.make([("verse", "la la")], "pop", patience=studio.LONG)
     assert tried[0] == studio.SLOW
+
+
+def test_added_text_starts_on_a_new_line(tmp_path):
+    from types import SimpleNamespace as N
+    from jarvis.tools import files
+    p = tmp_path / "list.txt"
+    p.write_bytes(b"rice\r\ngarri")
+    files.write_file(N(), str(p), "yam", append=True)
+    files.write_file(N(), str(p), "\r\nbeans\r\n", append=True)
+    files.write_file(N(), str(p), "salt", append=True)
+    assert p.read_bytes() == b"rice\r\ngarri\r\nyam\r\nbeans\r\nsalt"
+    q = tmp_path / "wide.txt"
+    q.write_bytes(b"\xff\xfe" + "one".encode("utf-16-le"))
+    files.write_file(N(), str(q), "two", append=True)
+    assert q.read_bytes().decode("utf-16") == "one\ntwo"
+    new = tmp_path / "new.txt"
+    files.write_file(N(), str(new), "first", append=True)
+    assert new.read_bytes() == b"first"
+
+
+def test_a_rest_follows_the_model_not_its_place(tmp_path, monkeypatch):
+    import json
+    import time
+    from types import SimpleNamespace as N
+    from jarvis import brains
+    f = tmp_path / "rests.json"
+    f.write_text(json.dumps({"main": {"model": "old-model", "until": time.time() + 9999, "reason": "daily free quota used up"}}))
+    monkeypatch.setattr(brains, "REST_FILE", f)
+    b = [N(name="main", model="", configured_model="new-model", cooldown_until=0.0, cooldown_reason=""),
+         N(name="backup-3", model="", configured_model="old-model", cooldown_until=0.0, cooldown_reason="")]
+    brains.BrainRouter._load_rests(N(brains=b))
+    assert b[0].cooldown_until == 0 and b[1].cooldown_until > time.time()

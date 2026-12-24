@@ -691,9 +691,11 @@ class BrainRouter:
 
     def _hedge_delay(self, brain: Brain) -> float:
         """How long to wait before asking a second model too: about 2.5x this model's usual time."""
-        if not brain.avg_seconds:
+        from .core import models
+        usual = brain.avg_seconds or models.seconds(brain)
+        if not usual:
             return self.hedge_after
-        return min(self.hedge_after, max(self.min_hedge, 2.5 * brain.avg_seconds))
+        return min(self.hedge_after, max(self.min_hedge, 2.5 * usual))
 
     # ── remembering used-up quotas across restarts ──
     def _load_rests(self):
@@ -706,9 +708,11 @@ class BrainRouter:
             if k.startswith("provider:") and s.get("until", 0) > now:
                 PROVIDER_REST[k[9:]] = (s["until"], s.get("reason", "resting"))
         for b in self.brains:
-            s = saved.get(b.name)
-            if s and s.get("until", 0) > now and (not b.model or s.get("model") in (None, b.model,
-                                                                                    b.configured_model)):
+            # the rest belongs to the model, not to its place in the list: after the order in config.yaml changed, the new main
+            # model was thought to be used up because the old one was
+            mine = {m for m in (b.model, b.configured_model) if m and m != "auto"}
+            s = next((x for x in saved.values() if x.get("model") in mine), None) if mine else saved.get(b.name)
+            if s and s.get("until", 0) > now:
                 b.cooldown_until, b.cooldown_reason = s["until"], s.get("reason", "resting")
 
     def _save_rests(self):
@@ -808,6 +812,11 @@ class BrainRouter:
         ready = [b for b in ranked if b.ready(now) and not b.reserve and models.score(b, role) > 0]
         if len(ready) < 2:
             return ranked
+        # the main model in config.yaml won the test of all of them, reliability included: with no daily limit to save, it is taken
+        # when it is about as good (a model with a slightly better mark kept Junior waiting 20 s a step on 2026-12-24)
+        home = next((b for b in self.brains if not b.reserve), None)
+        if home in ready and home.allowance(now) is None and worth[id(home)] >= worth[id(ready[0])] - 1.0:
+            return [home] + [b for b in ranked if b is not home]
         band = [b for b in ready if worth[id(b)] >= worth[id(ready[0])] - self.band]
 
         def left(b):
@@ -1056,10 +1065,12 @@ class BrainRouter:
                         rushed = True               # the services are struggling: don't wait long for the next one
                     continue
                 for loser in pending.values():  # still thinking after a faster brain answered: only that
-                    self._rest(loser, self.slow_rest, "slow right now")   # model rests, briefly
+                    loser.strikes += 1                             # (longer each time it happens again: 45 s, 90 s ... 15 minutes)
+                    rest = min(self.slow_rest * 2 ** (loser.strikes - 1), 900.0)
+                    self._rest(loser, rest, "slow right now")      # model rests, briefly
                     took = time.time() - began.get(loser.name, time.time())        # ...and isn't the first choice next time
                     loser.avg_seconds, loser.timed_at = max(loser.avg_seconds, took), time.time()
-                    log.info("%s answered first; %s rests %ds", brain.name, loser.name, self.slow_rest)
+                    log.info("%s answered first; %s rests %ds", brain.name, loser.name, rest)
                 # planner / verifier / vision calls don't take the task over: the working model keeps it
                 self._after_success(brain, resp, problems, track=role in (None, "executor", "coder"))
                 if same and resp.choices[0].finish_reason != "length":

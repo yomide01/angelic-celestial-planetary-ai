@@ -166,7 +166,10 @@ r = BrainRouter([h1, h2], FakeWatcher())
 check("the one with more allowance left goes first", r._next(False, set(), role="executor") is h2)
 h1.daily_left = h2.daily_left = None
 h1.used, h2.used = 7, 2
-check("unknown allowances: the one used less goes first", r._next(False, set(), role="executor") is h2)
+check("no known daily limit: the main model (the winner of the tests) goes first", r._next(False, set(), role="executor") is h1)
+h1.avg_seconds, h1.timed_at = 20.0, time.time()
+check("...but not while it is slow", r._next(False, set(), role="executor") is h2)
+h1.avg_seconds = 0.0
 weak = brain("backup-1~20b", "openai/gpt-oss-20b", [])
 weak.daily_limit, weak.daily_left = 100, 100
 r = BrainRouter([h1, weak], FakeWatcher())

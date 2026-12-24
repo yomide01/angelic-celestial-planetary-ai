@@ -213,7 +213,22 @@ def _norm(s: str) -> str:
     return "".join(ch for ch in s.lower() if ch.isalnum())
 
 
-@tool("write_file", "Create or overwrite a text file (or append to it).",
+def _new_line(p: Path, enc: str) -> str:
+    """What must stand between the end of this file and text added to it: "add yam" to a list without a line break at its end
+    made "garriyam"."""
+    size, unit = p.stat().st_size, 2 if enc.startswith("utf-16") else 1
+    if size <= (2 if unit == 2 else 0):
+        return ""
+    with open(p, "rb") as f:
+        f.seek(max(0, size - 4096 * unit))
+        tail = f.read()
+    text = tail.decode(enc, "ignore")
+    if text.endswith(("\n", "\r")):
+        return ""
+    return "\r\n" if "\r\n" in text else "\n"
+
+
+@tool("write_file", "Create or overwrite a text file (or append to it: added text starts on a new line).",
       {"path": {"type": "string"}, "content": {"type": "string"}, "append": {"type": "boolean"}},
       ["path", "content"],
       confirm=lambda a, ctx: ask_if(ctx, "ask_before_file_changes",
@@ -230,6 +245,8 @@ def write_file(ctx, path: str, content: str, append: bool = False):
         before = p.stat().st_size
         with open(p, "rb") as f:
             enc = {b"\xff\xfe": "utf-16-le", b"\xfe\xff": "utf-16-be"}.get(f.read(2), "utf-8")
+        if content and not content.startswith(("\n", "\r")):
+            content = _new_line(p, enc) + content
     try:                   # turned into bytes before the file is opened: a bad character mustn't empty the old file
         data = content.encode(enc)
     except UnicodeEncodeError:          # an emoji that came in two halves is joined again

@@ -37,7 +37,7 @@ PRIORS: list[tuple[str, dict]] = [
     (r"gpt-oss-20b", dict(planner=6, executor=6, coder=6, verifier=6, vision=0, fast=9)),
     (r"qwen3", dict(planner=7, executor=7, coder=7.5, verifier=7, vision=6.5, fast=8)),
     (r"^nvidia/nemotron-3-ultra-550b-a55b$", dict(planner=8.3, executor=8.2, coder=8, verifier=8.3, vision=0, fast=6)),
-    (r"^nvidia/nemotron-3-nano-omni\S*-reasoning$", dict(planner=6.5, executor=6.5, coder=6, verifier=6.5, vision=6, fast=6)),
+    (r"^nvidia/nemotron-3-nano-omni\S*-reasoning$", dict(planner=9, executor=9, coder=9, verifier=9, vision=6, fast=7)),    # best of all in the tests of 2026-12-24
     (r"nemotron-3-ultra", dict(planner=8, executor=7, coder=7.5, verifier=8, vision=0, fast=4)),
     (r"nemotron-3\.5-super", dict(planner=7.5, executor=7, coder=7, verifier=7.5, vision=7.5, fast=6)),
     (r"nemotron.*(lightning|nano)", dict(planner=5, executor=5.5, coder=5, verifier=5, vision=5, fast=8)),
@@ -119,3 +119,9 @@ def table(brains: list) -> str:
         best = [b for b in rank([b for b in brains if b.model and b.disabled is None], r) if score(b, r) > 0][:3]
         lines.append(f"{r:9} -> " + ", ".join(b.model for b in best))
     return "\n".join(lines)
+
+
+def seconds(brain) -> float:
+    """How long this model usually took in the tests (scripts/bench_models.py); 0 = never timed."""
+    got = _load_bench().get(brain.model or "") if brain.model else None
+    return float((got or {}).get("median_seconds") or 0)

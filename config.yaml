@@ -22,26 +22,23 @@ assistant:
 # model: <id>   Pin an exact model instead (still watched for deprecation).
 brains:
   - name: main
-    provider: gemini
-    base_url: https://generativelanguage.googleapis.com/v1beta/openai/
-    api_key_env: GEMINI_API_KEY
-    model: gemini-4-helium      # the smartest Gemini on the free tier: Gemini 4 family (tested 2026-12-21)
-    # Free limits are per model, so each of these adds its own daily allowance. They take over (invisibly)
-    # when Helium is busy or used up - best first. A model that turns out to be paid-only is switched off.
-    # Google publishes no free numbers for these models (aistudio.google.com/docs/rate-limits); its refusals name them (20
-    # requests a day for Helium, seen 2026-12-23; 3.5 Flash is counted as 3.6 Flash). Junior learns them from there and counts
-    # along; the day starts at midnight Pacific time. `limits:` here is only for numbers a provider really publishes.
-    fallback_models: [gemini-4-hydrogen, gemini-3.8-flash, gemini-3.7-flash, gemini-3.6-flash, gemini-3.5-flash,
-                      gemini-2.5-flash]
-    # If Google retires Helium, only these free-tier families are considered as a replacement
-    # (Gemini 4 Carbon/Neon and Pro models are paid-only: "limit: 0" on free keys).
-    prefer: ['^gemini-4-helium$', '^gemini-helium$', '^gemini-\d+(\.\d+)?-flash$']
-    avoid: [live, tts, transcribe, translate, image, embed, audio, decision, nano, lyria, veo, imagen, genie, omni, aqa, robotics, computer-use, gemma, learnlm]
-    vision: true
-    timeout: 30                 # after 3.5 s without an answer a backup is asked too; the first answer wins
-    extra: {reasoning_effort: low}   # quicker replies; still the smartest free Gemini
-    max_prompt_tokens: 200000   # Gemini reads up to ~1M tokens; free-tier per-minute limits are lower
-    max_output_tokens: 8192
+    provider: nvidia
+    base_url: https://integrate.api.nvidia.com/v1
+    api_key_env: NVIDIA_API_KEY
+    # The winner of the test of all free models on 24 Dec 2026 (data/model_bench_raw.json): as right as the best, and no daily limit
+    # seen, where Gemini 4 Helium and Hydrogen stop after 20 requests a day.
+    # Tested 2026-12-24 (scripts/bench_models.py): Nano Omni did the many-step job, the code, the long text and 11 of 12 questions
+    # right, 3 s a step, and answered 20 requests at once without a limit. (Nemotron 3 Ultra is gone: 404.) Kimi, GLM, MiniMax and
+    # Step 5 are listed there too but time out. Pictures sent to NVIDIA gave error 503 on both days, so it isn't used for seeing.
+    model: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
+    fallback_models: [{model: nvidia/nemotron-3.5-super-vl-120b-a12b, vision: false}]
+    prefer: ['nano-omni', 'nemotron.*super', 'nemotron.*ultra']
+    avoid: [embed, rerank, guard, safety, reward, ocr, parse, decision, tts, asr, retriev, translate, detector, kimi, qwen4,
+            minimax, glm, step-, inkling, pii, calibration]
+    vision: false
+    timeout: 75                  # it thinks before a hard answer (up to a minute); a step of a job takes 3 s
+    max_prompt_tokens: 60000
+    max_output_tokens: 7000
 
   - name: backup-1
     provider: groq
@@ -67,13 +64,13 @@ brains:
     # OpenRouter's free tier: 50 requests a day for the WHOLE account, 20 a minute. More models here add no allowance, so
     # only two are kept: the smartest one that answers reliably, and one that can see.
     # When it says the day's allowance is used, every OpenRouter model rests until OpenRouter's reset time.
-    model: nvidia/nemotron-3-ultra-550b-a55b:free
+    model: particle-ai/particle-1:free
     fallback_models: [{model: 'nvidia/nemotron-3.5-super-vl:free', vision: true}]   # reads images; often busy (503)
     scarce: true                # too few requests to spend on "asking a second model as well"
     limits: {rpm: 20, rpd: 50}  # openrouter.ai/docs/api-reference/limits, all free models together, per UTC day
-    prefer: ['nemotron.*ultra', 'nemotron.*super', 'qwen3', 'deepseek', 'gpt-oss-120b', 'glm']
+    prefer: ['particle', 'nemotron.*ultra', 'nemotron.*super', 'qwen3', 'deepseek', 'gpt-oss-120b', 'glm']
     avoid: []
-    vision: false
+    vision: true 
     timeout: 60
     max_prompt_tokens: 40000
     max_output_tokens: 4096
@@ -82,21 +79,26 @@ brains:
   #   NVIDIA     https://build.nvidia.com       -> NVIDIA_API_KEY      (strong models, many requests a day)
   #   SambaNova  https://cloud.sambanova.ai     -> SAMBANOVA_API_KEY   (20 requests a day per model)
   - name: backup-3
-    provider: nvidia
-    base_url: https://integrate.api.nvidia.com/v1
-    api_key_env: NVIDIA_API_KEY
-    # Tested 2026-12-24 (scripts/bench_models.py): Nano Omni did the many-step job, the code, the long text and 11 of 12 questions
-    # right, 3 s a step, and answered 20 requests at once without a limit. (Nemotron 3 Ultra is gone: 404.) Kimi, GLM, MiniMax and
-    # Step 5 are listed there too but time out. Pictures sent to NVIDIA gave error 503 on both days, so it isn't used for seeing.
-    model: nvidia/nemotron-3-nano-omni-30b-a3b-reasoning
-    fallback_models: [{model: nvidia/nemotron-3.5-super-vl-120b-a12b, vision: false}]
-    prefer: ['nano-omni', 'nemotron.*super', 'nemotron.*ultra']
-    avoid: [embed, rerank, guard, safety, reward, ocr, parse, decision, tts, asr, retriev, translate, detector, kimi, qwen4,
-            minimax, glm, step-, inkling, pii, calibration]
-    vision: false
-    timeout: 75                  # it thinks before a hard answer (up to a minute); a step of a job takes 3 s
-    max_prompt_tokens: 60000
-    max_output_tokens: 7000
+    provider: gemini
+    base_url: https://generativelanguage.googleapis.com/v1beta/openai/
+    api_key_env: GEMINI_API_KEY
+    model: gemini-4-helium      # the eyes, and the reserve: the smartest free Gemini, only 20 requests a day (tested 2026-12-21)
+    # Free limits are per model, so each of these adds its own daily allowance. They take over (invisibly)
+    # when Helium is busy or used up - best first. A model that turns out to be paid-only is switched off.
+    # Google publishes no free numbers for these models (aistudio.google.com/docs/rate-limits); its refusals name them (20
+    # requests a day for Helium, seen 2026-12-23; 3.5 Flash is counted as 3.6 Flash). Junior learns them from there and counts
+    # along; the day starts at midnight Pacific time. `limits:` here is only for numbers a provider really publishes.
+    fallback_models: [gemini-4-hydrogen, gemini-3.8-flash, gemini-3.7-flash, gemini-3.6-flash, gemini-3.5-flash,
+                      gemini-2.5-flash]
+    # If Google retires Helium, only these free-tier families are considered as a replacement
+    # (Gemini 4 Carbon/Neon and Pro models are paid-only: "limit: 0" on free keys).
+    prefer: ['^gemini-4-helium$', '^gemini-helium$', '^gemini-\d+(\.\d+)?-flash$']
+    avoid: [live, tts, transcribe, translate, image, embed, audio, decision, nano, lyria, veo, imagen, genie, omni, aqa, robotics, computer-use, gemma, learnlm]
+    vision: true
+    timeout: 30                 # after 3.5 s without an answer a backup is asked too; the first answer wins
+    extra: {reasoning_effort: low}   # quicker replies; still the smartest free Gemini
+    max_prompt_tokens: 200000   # Gemini reads up to ~1M tokens; free-tier per-minute limits are lower
+    max_output_tokens: 8192
 
   - name: backup-4
     provider: sambanova

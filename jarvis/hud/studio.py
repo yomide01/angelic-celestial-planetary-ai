@@ -24,7 +24,8 @@ from ..net import net
 
 log = logging.getLogger("junior.studio")
 SLOW = "HeartMuLa/heartmula"
-PAGES = {SLOW: "/generate", "victor/ace-step-jam": "/generate", "ACE-Music/ACE-Step": "/__call__"}       # tried in this order
+SECOND = "mrfakename/HeartMuLa"        # the same singer on somebody else's page: 34 s of song in 38 s, with the time it reserves
+PAGES = {SLOW: "/generate", SECOND: "/generate_music", "victor/ace-step-jam": "/generate", "ACE-Music/ACE-Step": "/__call__"}       # tried in this order
 PATIENCE = 75          # seconds for the whole try: after that Junior's own song, made meanwhile, is played
 LONG = 330             # ...and for a song he records while you do something else
 STATE = DATA / "studio.json"
@@ -75,7 +76,7 @@ def _rest(page: str, seconds: float, why: str):
 
 def ready(slow: bool = False) -> bool:
     """Can a song be made now? slow: by the best singer, which takes minutes."""
-    return not net.offline() and (resting(SLOW) if slow else min(resting(p) for p in PAGES if p != SLOW)) <= 0
+    return not net.offline() and min(resting(p) for p in PAGES if (p in (SLOW, SECOND)) == slow) <= 0
 
 
 def make(sections: list[tuple[str, str]], style: str, delivery: str = "auto", stopped=lambda: False,
@@ -99,7 +100,7 @@ def make(sections: list[tuple[str, str]], style: str, delivery: str = "auto", st
         sound += ", " + manner
     for page in PAGES:
         left = end - time.time()
-        if resting(page) > 0 or stopped() or page == SLOW and left < 150:
+        if resting(page) > 0 or stopped() or page in (SLOW, SECOND) and left < 150:
             continue
         if left < 20:
             break
@@ -122,6 +123,11 @@ def _ask(page: str, sound: str, lyrics: str, secs: float, patience: float, stopp
                 c = Client(page, token=(os.getenv("HF_TOKEN") or "").strip() or False, verbose=False, analytics_enabled=False)
                 if page == SLOW:
                     box["job"] = c.submit(style=sound.replace("baritone, close and natural", "Nigerian singer, clear words"), lyrics=lyrics.replace("[verse]", "[Verse]").replace("[chorus]", "[Chorus]"), api_name=PAGES[page])
+                    box["out"] = box["job"].result()
+                    return
+                if page == SECOND:                         # (its "tags" are short words with commas between them)
+                    tags = ",".join(w.strip().lower() for w in sound.split(",") if len(w.split()) <= 3)
+                    box["job"] = c.submit(lyrics=lyrics.replace("[verse]", "[Verse]").replace("[chorus]", "[Chorus]"), tags="male vocal," + tags, max_duration_seconds=min(secs + 15, 90), api_name=PAGES[page])
                     box["out"] = box["job"].result()
                     return
                 more = {"infer_step": 60.0} if page == "ACE-Music/ACE-Step" else {}
@@ -152,6 +158,8 @@ def _ask(page: str, sound: str, lyrics: str, secs: float, patience: float, stopp
         if m:
             d, h, mi, s = (int(v or 0) for v in m.groups())
             _rest(page, d * 86400 + h * 3600 + mi * 60 + s + 30, "today's free songs are used up")
+        elif re.search(r"today'?s \d+ (?:demo |free )?songs", str(e), re.I):
+            _rest(page, 86400 - time.time() % 86400 + 300, "today's free songs are used up")       # (its day ends at midnight UTC, as far as known)
         else:
             broken = "AppError" in type(e).__name__          # the page itself is at fault: no use asking again soon
             _rest(page, 12 * 3600 if broken else 900, f"{type(e).__name__}: {e}")
@@ -162,7 +170,10 @@ def _sound(out) -> np.ndarray:
     """What a page sent back (an address with the sound inside it, or a file fetched to this laptop) as stereo numbers."""
     import base64
     import miniaudio
+    told = str(out[1])[:300] if isinstance(out, (tuple, list)) and len(out) > 1 and out[0] is None else ""
     out = out[0] if isinstance(out, (tuple, list)) else out
+    if told:
+        raise ValueError(told)                              # the page's own words: "You have made today's 2 demo songs"
     out = str(out.get("path") or out.get("url") or "") if isinstance(out, dict) else str(out)
     if out.startswith("data:audio"):
         raw = base64.b64decode(out.split(",", 1)[1])
