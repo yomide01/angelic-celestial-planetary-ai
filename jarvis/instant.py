@@ -233,6 +233,74 @@ def _alarm(run, m):
     return f"Alarm set {got.group(1)}." if out.startswith("Set:") and got else None
 
 
+def _when_in(rest: str):
+    """("call Tunde", "tomorrow at 4pm") from "call Tunde tomorrow at 4pm": the longest end that is nothing but a time."""
+    for m in re.finditer(r"\s(?=(?:in|at|by|on|the|this|next|today|tonight|tomorrow|\w+day|\d)\b)", rest, re.I):
+        t = rest[m.end():]
+        if _ONLY_TIME.fullmatch(t) and re.search(rf"\d|{_NUMBER}|noon|midnight|morning|evening|afternoon|tonight|\ban?\b", t, re.I) and \
+                not re.search(rf"\b{_NUMBER} {_NUMBER}\b|and a half", t, re.I):
+            return rest[:m.start()].strip(" ,"), t
+    return None
+
+
+def _remind_what(m):
+    if m.group("when"):
+        return (m.group("rest"), m.group("when")) if _ONLY_TIME.fullmatch(m.group("when")) else None
+    return _when_in(m.group("rest"))
+
+
+def _remind(run, m):
+    got = _remind_what(m)
+    out = run("reminder", {"action": "add", "kind": "reminder", "when": got[1], "text": _as_said(run, got[0])})
+    at = re.search(r"reminder (.+?): ", out)
+    return (f"I'll remind you {at.group(1)}: {_as_said(run, got[0])}." if at else "I'll remind you.") if out.startswith("Set:") else None
+
+
+def _as_said(run, words: str) -> str:
+    """The words with the capitals the user gave them."""
+    at = run.text.lower().find(words)
+    return run.text[at:at + len(words)] if at >= 0 else words
+
+
+def _note(run, m):
+    """"write I'm coming late in Notepad": the words in a real text file, open in Notepad."""
+    from pathlib import Path
+    words = _as_said(run, m.group("words").strip(" \"'"))
+    name = re.sub(r"[^\w ]+", "", words)[:30].strip() or "note"
+    folder = Path.home() / "Documents"
+    path = next(p for n in range(1, 100) if not (p := folder / (f"{name}.txt" if n == 1 else f"{name} ({n}).txt")).exists())
+    if not run("write_file", {"path": str(path), "content": words}).lower().startswith(("wrote", "saved", "created", "written")):
+        return None
+    run("open_target", {"target": str(path)})
+    return f"Written in Notepad: \"{words}\". It's saved in your Documents as {path.name}."
+
+
+def _literal(m) -> bool:
+    """Words to put down as they are, not something to make up ("a poem", "my CV", "about dogs")."""
+    w = m.group("words").strip()
+    return len(w.split()) <= 25 and not _MORE.search(w) and not re.match(r"(?:an?|the|my|some|about|me|down|out|up|code|two|three|\d+|something|anything|it|this|that|what|how|why|to)\b", w, re.I)
+
+
+_MORE = re.compile(r"\b(?:and|then|,)\s+(?:then\s+)?(?:save|send|e?mail|open|close|move|copy|put|add|write|create|make|remind|set|show|tell|search|play|delete|rename|"
+                   r"print|share|call|use|download|upload|start|go|run|read|check|give|let)\b", re.I)
+
+
+def _make(run, m):
+    """A new folder, or an empty text file, by name."""
+    from pathlib import Path
+    name = _as_said(run, m.group("name").strip(" \"'"))
+    where = Path.home() / {"downloads": "Downloads", "documents": "Documents", "document": "Documents", "download": "Downloads", "pictures": "Pictures"}.get(m.group("where") or "", "Desktop")
+    file = m.group("kind").lower() != "folder"
+    path = where / (name + ".txt" if file and "." not in name else name)
+    if path.exists():
+        return f"There's already a {'file' if path.is_file() else 'folder'} called {path.name} in {where.name}."
+    if file:
+        run("write_file", {"path": str(path), "content": ""})
+    else:
+        run("run_powershell", {"command": f"New-Item -ItemType Directory -Path '{path}'"})
+    return f"Made the {'file' if file else 'folder'} {path.name} in {where.name}." if path.exists() else None
+
+
 def _look(run, m):
     want = m.group("look").lower()
     out = run("pc_settings", {"what": "my_panel", "action": {"black": "dark", "white": "light"}.get(want, want)})
@@ -296,6 +364,11 @@ RULES: list[tuple[str, object]] = [
     (r"(?:cancel|stop|abort) (?:the |that )?(?:shut ?down|restart|reboot)", _power("cancel", "Cancelled the shutdown.")),
     (r"(?:set|start|give me|put) (?:a |an |me a )?(?:timer (?:for|of) (?P<t>.+)|(?P<t2>.+?) timer)", _timer),
     (r"(?:set|put) (?:an? )?alarm (?:for|at) (?P<t>.+)|wake me (?:up )?(?:at|by) (?P<t2>.+)", _alarm),
+    (r"(?:set |add |create )?(?:a )?remind(?:er)?(?: me)?(?: (?P<when>(?:in|at|by|on|tomorrow|tonight|today) [^,]{1,30}?),?)? (?:to|about|that|for) (?P<rest>.+)", _remind),
+    (r"(?:(?:open|launch|start)(?: up)? (?:a |the |my )?note ?pad(?: app)?,? and |in note ?pad,? )(?:write|type|put)(?: down)?:? (?P<words>.+)|"
+     r"(?:write|type|put)(?: down)?:? (?P<words2>.+?) (?:in|on|into|inside)(?: (?:the|a|my))? note ?pad", _note),
+    (r"(?:create|make|add)(?: me)? (?:a |an )?(?:new |empty )*(?P<kind>folder|text file|txt file|file)(?: (?:on|in) (?:my |the )?(?:desktop|documents?|downloads?|pictures)(?: folder)?)? "
+     r"(?:called|named|with the name) (?P<name>[\w][\w .()-]{0,50}?)(?: (?:on|in|inside) (?:my |the )?(?P<where>desktop|documents?|downloads?|pictures)(?: folder)?)?", _make),
     (r"(?:open|launch|start)(?: up)? (?P<app>[\w .+&'-]{2,40})", _open),
     (r"(?:close|quit|exit) (?P<app>[\w .+&'-]{2,40})", _close),
 ]
@@ -327,7 +400,7 @@ def _is_app(m) -> bool:
     return name.strip().lower() == "file explorer" or len(name.split()) <= 4 and not _NOT_AN_APP.search(name)
 
 
-WHOLE = {_open: _is_app, _close: _is_app, _timer: _has_time, _alarm: _just_time}      # what the captured words must look like
+WHOLE = {_open: _is_app, _close: _is_app, _timer: _has_time, _alarm: _just_time, _note: _literal, _make: lambda m: not _MORE.search(m.group("name")), _remind: lambda m: bool(_remind_what(m))}      # what the captured words must look like
 _COMPILED = [(re.compile(p, re.I), fn) for p, fn in RULES]
 # whole greetings (the polite words are taken off everything else first, so these are looked at as they were said)
 _HELLO = re.compile(r"\W*(?:(?:hello|hi|hey|yo|good (?:morning|afternoon|evening))\W*)+(?:(?:junior|there|again|sir)\W*)*", re.I)
@@ -355,7 +428,7 @@ def find(text: str):
         if m:
             return fn, _Match(m)
     t = _clean(text)
-    if not t or len(t) > 80 or "\n" in (text or "").strip():
+    if not t or len(t) > 160 or "\n" in (text or "").strip():
         return None
     for pat, fn in _COMPILED:
         m = pat.fullmatch(t)
@@ -378,11 +451,24 @@ def is_complete(text: str) -> bool:
     return hit is not None and not hit[1].m.groupdict() and hit[0] is not _hello       # "hello..." and then the request comes
 
 
+def several(text: str) -> list[str]:
+    """"mute the sound and set an alarm for 6 am": its parts, when every one of them is an instant request of its own; else []."""
+    parts = [p for p in re.split(r"\s*(?:,\s*(?:and\s+)?(?:then\s+)?|\s(?:and\s+then|and|then)\s)", (text or "").strip(" .!")) if p.strip()]
+    return parts if 2 <= len(parts) <= 4 and all(find(p) for p in parts) else []
+
+
 def answer(text: str, ctx) -> str | None:
     """Do it / answer it right away. None = not an instant request, or it didn't work out: let a brain handle it."""
-    hit = find(text)
+    parts = several(text)
+    hit = None if parts else find(text)
     if hit is None:
-        return None
+        said = []
+        for part in parts:
+            one = answer(part, ctx)
+            if one is None:                                # (what is done already is said, so nothing is done twice)
+                return " ".join(said) + f" But I couldn't do this part: {part}." if said else None
+            said.append(one)
+        return " ".join(said) or None
     from . import tools as toolreg
     fn, m = hit
 
@@ -395,7 +481,7 @@ def answer(text: str, ctx) -> str | None:
             except Exception:
                 pass
         return out
-    run.ctx = ctx
+    run.ctx, run.text = ctx, text
     try:
         out = fn(run, m)
     except Exception:

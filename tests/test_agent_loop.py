@@ -54,7 +54,9 @@ YES = {"what's my battery?": "_battery", "Junior, how much battery do I have lef
        "lock my laptop": "go", "next song": "go", "pause the music": "go", "set a timer for 10 minutes": "_timer",
        "set a 5 minute timer": "_timer", "wake me up at 6:30am": "_alarm", "how much space do I have left": "_disk",
        "what wifi am I connected to": "_wifi", "open Notepad": "_open", "can you close notepad for me": "_close",
-       "cancel the shutdown": "go"}
+       "cancel the shutdown": "go", "remind me to call Tunde tomorrow at 4pm": "_remind", "remind me in 20 minutes to check the rice": "_remind",
+       "open notepad and write I am stupid": "_note", "write good morning Ada in notepad": "_note", "create a folder called Junior Songs on my desktop": "_make",
+       "make a new text file named groceries": "_make"}
 for text, fn in YES.items():
     hit = instant.find(text)
     check(f"instant: {text}", hit is not None and hit[0].__name__ == fn, hit and hit[0].__name__)
@@ -62,8 +64,13 @@ for text in ("what's my battery health and is it worth replacing", "open notepad
              "why does my battery drain so fast", "what time does the gold market open", "mute the tab in chrome",
              "pause", "lock the door", "remind me about the battery", "what's the date of my exam",
              "volume of a cylinder", "how do I set the volume to 40 in python", "shut down the laptop",
-             "restart", "next week", "turn off the laptop", "time"[:0]):
+             "remind me to be at school", "remind me to pay forty five thousand at some point", "write a poem in notepad", "write my CV in notepad",
+             "open notepad and write a letter to my boss", "create a folder for my music", "make a file with my expenses", "create a folder called Work and move my pdfs there", "open notepad and write hello and save it on my desktop", "restart", "next week", "turn off the laptop", "time"[:0]):
     check(f"left to a brain: {text!r}", instant.find(text) is None)
+check("two instant requests in one", instant.several("mute the laptop and set an alarm for 6am") == ["mute the laptop", "set an alarm for 6am"])
+check("a name isn't the next request", instant.several("create a folder called Work and remind me at 5pm to eat") == ["create a folder called Work", "remind me at 5pm to eat"])
+check("...but not when one of them needs thinking", not instant.several("open notepad and tell me a story"))
+check("the reminder's words and its time", instant._when_in("call tunde tomorrow at 4pm") == ("call tunde", "tomorrow at 4pm"))
 check("a quick question can be answered beside a running task", instant.is_side_request("what's the time?"))
 check("'open notepad' mid-task is a correction, not a side question", not instant.is_side_request("open notepad"))
 check("'what's the time' needs no more waiting", instant.is_complete("Junior, what's the time?"))
