@@ -451,13 +451,14 @@ def someone_else(faces: list[dict], width: int = 640) -> bool:
     return bool(others) and (len(near) > 1 or others[0]["score"] < 0.24)
 
 
-def guard(ctx, seconds: float = 0) -> str:
-    """Eyes open, all on this laptop: rings loudly when somebody other than the owner comes near."""
+def guard(ctx, seconds: float = 0, again: bool = False) -> str:
+    """On guard (guard.py): the camera, the keys and the charger are watched, all on this laptop. again: carried on after a restart."""
     global live
+    if _watch.get("guard"):
+        return "I'm already guarding. Say \"stop guarding\" to end it."
     if _watch:
         return "Error: I'm already on a watch. Use stop_watch first to start another."
-    if "owner" not in engine().known:
-        return "Error: I don't know the owner's face yet, so I couldn't tell somebody else from them. Learn it first (learn_face)."
+    known = "owner" in engine().known
     seconds = min(float(seconds or 0) or 10 * 3600.0, 12 * 3600.0)
     hud = ctx.extra.get("hud")
     borrowed = live is not None and live.enabled
@@ -469,61 +470,44 @@ def guard(ctx, seconds: float = 0) -> str:
     end = time.time() + 10
     while not live.running and time.time() < end:
         time.sleep(0.2)
-    if not live.running:
-        live.enabled, live.should_run = borrowed, allowed
-        return f"Error: the camera isn't available ({live.error or 'it did not start'})."
-    time.sleep(1.5)
-    img = live.latest
+    seeing = live.running
+    time.sleep(1.5 if seeing else 0)
+    img = live.latest if seeing else None
     dark = img is not None and float(img.mean()) < 32
     stop = threading.Event()
     _watch.update(stop=stop, guard=True)
     ctx.extra["eyes_live"] = live
-    threading.Thread(target=_stand_guard, args=(ctx, hud, seconds, stop, borrowed, allowed), name="guard", daemon=True).start()
-    return (f"I'm guarding now, for {_span(seconds)} at most: the camera stays on, and I ring at full volume when a face that isn't yours comes near the laptop. "
-            + ("But it's too dark here for me to see faces. Leave a light on, or I'll miss them. " if dark else "I need some light to see faces. ")
-            + "Leave the lid open. Say \"stop watching\" to end it.")
+    threading.Thread(target=_stand_guard, args=(ctx, hud, seconds, stop, borrowed, allowed, known, again), name="guard", daemon=True).start()
+    until = f"{datetime.datetime.now() + datetime.timedelta(seconds=seconds):%H:%M}"
+    return (f"I'm on guard until {until}, starting in 15 seconds so you can move away. "
+            + ("If somebody comes close I warn them out loud, and if they stay, or I see a face that isn't yours, or anyone touches the laptop or pulls the charger, I sound a siren at full volume. " if seeing else
+               f"My camera isn't available ({live.error or 'it did not start'}), so I can only notice when somebody touches the laptop or pulls the charger. Then I sound a siren at full volume. ")
+            + ("It's dark here: I may not see a face, but I still notice movement and touch. " if dark else "")
+            + ("" if known else "I don't know your face yet, so say \"learn my face\" some time. ")
+            + "Leave the lid open and unplug any earphones. Say \"stop guarding\" to end it.")
 
 
-def _stand_guard(ctx, hud, seconds, stop, borrowed, allowed):
-    import ctypes
-    t0, hits, quiet_until, came = time.time(), collections.deque(maxlen=6), 0.0, []
+def _stand_guard(ctx, hud, seconds, stop, borrowed, allowed, known, again):
+    from .. import guard as post
+    t0, came, broke = time.time(), [], False
     try:
-        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)     # the laptop stays awake as long as this thread guards
-        while not stop.wait(0.5) and time.time() - t0 < seconds:
-            now = time.time()
-            if not live.running or not live.history or now - live.history[-1][0] > 3 or now < quiet_until:
-                hits.clear()
-                continue
-            hits.append(someone_else(live.faces))
-            if sum(hits) < 3:                                          # three looks out of six: not one bad picture
-                continue
-            hits.clear()
-            quiet_until = now + 90
-            at = f"{datetime.datetime.now():%H:%M}"
-            came.append(at)
-            (DATA / "captures").mkdir(parents=True, exist_ok=True)
-            (DATA / "captures" / "guard_latest.jpg").write_bytes(_jpg(live.latest, 88))
-            log.info("guard: somebody else is near the laptop")
-            text = f"Wake up! Somebody is at your laptop. It's {at}."
-            ctx.memory.add_message("assistant", f"[guard] Somebody other than you came near the laptop at {at}.")
-            if hud is not None:
-                hud.emit(type="reply", text=f"Somebody other than you came near the laptop at {at}. I kept one picture of it on this laptop (data/captures/guard_latest.jpg).")
-                loudly(lambda: hud._ring(text))
+        came = post.stand(ctx, hud, live, seconds, stop, someone_else if known else lambda faces: False, _jpg, loudly, settle=not again)
     except Exception:
+        broke = True
         log.exception("the guard broke off")
         if hud is not None:
-            hud._announce("Something went wrong with my camera, so I'm not guarding any more.")
+            hud._announce("Something went wrong, so I'm not guarding any more.")
     finally:
-        ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
         live.enabled, live.should_run = borrowed, allowed
         if not borrowed:
             ctx.extra.pop("eyes_live", None)
         _watch.clear()
-        text = f"I guarded your laptop for {_span(time.time() - t0)}. " + (f"Somebody else came near at {', '.join(came)}." if came else "Nobody else's face came near.")
-        log.info("guard over: %s", text)
-        ctx.memory.add_message("assistant", text)
-        if hud is not None:
-            hud.emit(type="reply", text=text)
+        if not broke:
+            text = f"I guarded your laptop for {_span(time.time() - t0)}. " + (f"The alarm rang at {'; '.join(came)}." if came else "Nobody came near it.")
+            log.info("guard over: %s", text)
+            ctx.memory.add_message("assistant", text)
+            if hud is not None:
+                hud.emit(type="reply", text=text)
 
 
 def loudly(ring):
@@ -672,8 +656,8 @@ def check_owner(ctx) -> bool | None:
       "Junior's eyes: live video from the laptop camera. look = answer `question` about what it sees right now; watch = live video for `seconds`: "
       "up to 10 for a quick look at a movement, longer (e.g. 300 = 5 minutes, up to 2 hours) KEEPS WATCHING in the background "
       "and reports at the end. Use it whenever the user asks what you see, what they're doing / holding / wearing, 'look at "
-      "this', 'who's here', 'keep watch of me'. guard = keep the eyes open all night (`seconds` optional) and RING LOUDLY when somebody other than the owner comes "
-      "near the laptop: for 'alert / wake me if someone comes', 'be my CCTV', 'watch my things while I sleep'. Never promise an alert without it. The camera is off otherwise. Also: stop_watch (end a long watch now, with its "
+      "this', 'who's here', 'keep watch of me'. guard = all night (`seconds` optional): warn and sound a SIREN when somebody other than the owner comes near or touches "
+      "the laptop: for 'alert / wake me if someone comes', 'be my CCTV', 'watch my things while I sleep'. Never promise an alert without it. The camera is off otherwise. Also: stop_watch (end a long watch now, with its "
       "report); who (offline: who is at the laptop); learn_face (name defaults to the owner); forget_face; faces (list "
       "learned faces); close / open.",
       {"action": {"type": "string", "enum": ["look", "watch", "guard", "who", "learn_face", "forget_face", "faces",

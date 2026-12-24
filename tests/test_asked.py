@@ -1,0 +1,146 @@
+"""Songs for somebody, accents, the guard, whether something was said to him, and how hard to think: with the owner's own sentences."""
+import numpy as np
+import pytest
+
+from jarvis import accent, guard, instant, songs
+from jarvis.core import effort
+from jarvis.hud import forme, singer
+from jarvis.hud.listen import COMMAND
+
+
+@pytest.mark.parametrize("text", [
+    "sing for me", "sing my little sister Eunice a merry christmas song, tell her she's loved. Make her feel special and festive", "You did not sing at all",
+    "Rap for my brother, his name is Abiola, rap for him with a mix of Afrobeats.", "Sing about the heavens, Rema style", "write a birthday song for my mum and sing it"])
+def test_a_request_to_sing_is_a_song(text):
+    assert songs.wanted(text) and instant.find(text)[0] is instant._song
+
+
+@pytest.mark.parametrize("text", ["sing Calm Down by Rema", "why did you not sing?", "who sings this song", "write a song and save it on my desktop", "play Last Last by Burna Boy"])
+def test_other_things_about_songs_are_not(text):
+    assert not songs.wanted(text)
+
+
+def test_like_an_artist():
+    assert songs.artist("sing like Burna") == "burna boy" and songs.artist("sing for my sister Simi") == ""
+    for name in songs.LIKE:
+        style, how, differs = songs.feel(name)
+        assert style in singer.STYLES and how in ("auto", "sing", "rap")
+        song = singer.Song("[Verse]\nI walk the road at night\nI hold you in the light\n[Hook]\nstay with me today\nnever go away", style, how, like=differs)
+        assert 40 <= song.key <= 52 and song.s["bpm"] == differs.get("bpm", singer.STYLES[style]["bpm"])
+        assert "vib" not in song.s                                  # how it is sung goes to the voice, not to the music
+    assert singer.STYLES["afrobeats"]["bpm"] == 104                # nobody's style is changed for the next song
+
+
+def test_what_he_says_after_a_song():
+    song = {"title": "Star Eunice", "for": "Eunice", "artist": "rema"}
+    said = songs.said_after(song, "Done out loud: sang in gospel style at 78 beats a minute.", "You did not sing at all")
+    assert "hadn't sung" in said and "Eunice" in said and "my own voice" in said
+    assert "couldn't be reached" in songs.said_after(song, "Done out loud: played only the music, because no voice could be reached for the words, in pop style", "sing")
+
+
+@pytest.mark.parametrize("text, which", [
+    ("speak british english", "british"), ("switch to american english", "american"), ("change your accent to Nigerian", "nigerian"), ("switch from American to British accent", "british"),
+    ("speak in a US accent", "american"), ("what accent are you using", "which"), ("Can you switch to Nigerian", "nigerian"), ("talk to us", None), ("come to us", None), ("help us", None),
+    ("what time is it in London", None), ("sing a nigerian song", None), ("tell me about british history", None), ("translate this to british english", None)])
+def test_accents(text, which):
+    assert accent.parse(text) == which
+
+
+@pytest.mark.parametrize("text", [
+    "Watch over my environment as I sleep. Be my cctv", "Alert me when someone else comes close to my laptop with very loud noise", "keep watch of my laptop, I want to sleep, sound me with loud noise if anyone comes",
+    "guard my laptop", "Junior please look after my laptop while I'm away", "if anybody touches my laptop wake me up", "I'm going to bed, watch my room and sound an alarm if someone enters"])
+def test_guard_is_understood(text):
+    assert guard.wanted(text) and instant.find(text)[0] is instant._guard
+
+
+@pytest.mark.parametrize("text", [
+    "why did you not alert me when my brother came close to my laptop?", "watch this video with me", "watch the gold price while I sleep and alert me", "alert me when someone sends me an email", "stop guarding my laptop",
+    "how do I guard my laptop against thieves", "take care of my laptop battery", "wake me up at 6", "did anyone come close to my laptop?"])
+def test_other_things_are_not_guarding(text):
+    hit = instant.find(text)
+    assert not guard.wanted(text) and (hit is None or hit[0] is not instant._guard)
+
+
+def _run(signs, start, seconds, **seen):
+    out = []
+    for i in range(int(seconds * 2)):
+        got = signs.look(start + i / 2, **{k: v(i) if callable(v) else v for k, v in seen.items()})
+        if got[0]:
+            out.append(got[0])
+    return out
+
+
+def _picture(shift, dark=False):
+    x = np.random.default_rng(1).normal(100, 40, (24, 32))
+    x[:, shift % 20:shift % 20 + 14] += 90
+    x = x * (0.08 if dark else 1)
+    return x - x.mean()
+
+
+def test_the_guard_rings_for_a_stranger_touch_and_charger():
+    assert _run(guard.Signs(0), 20, 3, stranger=True)[0] == "ring"
+    assert _run(guard.Signs(0), 20, 5, touched=lambda i: i == 2) == ["ring"]
+    assert _run(guard.Signs(0), 20, 4, plugged=lambda i: i < 3) == ["ring"]
+    assert _run(guard.Signs(0), 1, 10, stranger=True, touched=True) == []         # the owner is still walking away
+    assert _run(guard.Signs(0), 20, 60, picture=lambda i: _picture(3), plugged=True) == []
+
+
+@pytest.mark.parametrize("dark", [False, True])
+def test_movement_is_warned_first_then_the_siren(dark):
+    got = _run(guard.Signs(0), 20, 10, picture=lambda i: _picture(i * 7, dark))
+    assert got[:2] == ["warn", "ring"]
+
+
+def test_the_owner_never_rings_it():
+    assert _run(guard.Signs(0), 20, 20, owner=True, touched=True, plugged=lambda i: i < 9, picture=lambda i: _picture(i * 7)) == []
+    assert _run(guard.Signs(0), 20, 8, touched=lambda i: i > 1, owner=lambda i: i > 4) == []      # touched first, seen a second later
+
+
+def test_a_lamp_is_not_a_person():
+    room = np.random.default_rng(2).normal(100, 30, (240, 320, 3)).clip(0, 255)
+    assert guard.moved(guard.small(room * .6), guard.small(room * .75)) < .3
+
+
+c = lambda t: bool(COMMAND.match(t))  # noqa: E731
+
+
+@pytest.mark.parametrize("text, how, since, others, want", [
+    ("I'm gonna be a lot of me lot of them", "talk", 20, 999, None), ("open chrome", "talk", 100, 999, True), ("Mummy, I'm coming", "talk", 5, 999, False), ("what did you just call me?", "talk", 60, 999, True),
+    ("yes, that one", "talk", 5, 999, True), ("My brother just came over and you did nothing", "talk", 30, 999, True), ("what are you eating", "talk", 50, 6, None), ("hello hello can you hear me", "talk", 90, 999, False),
+    ("Junior stop", "talk", 200, 1, True), ("he said the food is finished", "mic", 1e6, 999, True)])
+def test_said_to_him_or_not(text, how, since, others, want):
+    assert forme.judge(text, how, since, others, c) is want
+
+
+def test_told_whom_to_listen_to():
+    assert forme.NOT_YOU.match("I'm not talking to you") and forme.NOT_YOU.match("that wasn't for you") and not forme.NOT_YOU.match("I want to talk to you")
+    assert forme.NAME_ONLY.match("only answer when I say your name") and forme.NAME_FREE.match("you can answer without your name")
+    assert forme.verdict("OTHER.") is False and forme.verdict("JUNIOR") is True and forme.verdict("") is None
+
+
+def test_how_hard_to_think():
+    for easy in ("open notepad", "what's the time", "send my brother a message", "remind me at 5", "what is the capital of France", "rename the file on my desktop to notes"):
+        assert effort.level(easy) == "low", easy
+    for hard in ("build me a website for my shop", "analyse the gold market now for me", "why is my laptop so slow, find the root cause", "fix the bug in my python script", "compare these three phones in detail for me"):
+        assert effort.level(hard) == "medium", hard
+    assert effort.fields("groq", "openai/gpt-oss-120b", "low") == {"reasoning_effort": "low"} and effort.fields("groq", "whisper", "low") == {}
+    assert effort.fields("openrouter", "x:free", "medium") == {"reasoning": {"effort": "medium"}}
+    assert effort.fields("local", "qwen", "low") == {}
+
+
+class _Writer:
+    def __init__(self, *replies):
+        self.replies, self.asked = list(replies), []
+
+    def complete(self, build, **k):
+        from types import SimpleNamespace as N
+        self.asked.append(k.get("prefer_not"))
+        return N(model=f"m{len(self.asked)}"), N(choices=[N(message=N(content=self.replies.pop(0)))])
+
+
+def test_a_bad_song_is_written_again_by_another_model():
+    good = '{"title": "Up", "for": "", "artist": "", "style": "afrobeats", "delivery": "sing", "lyrics": "[Verse]\\nI wake before the light\\nI work into the night\\nmy mama prays for me\\nI know what I will be"}'
+    w = _Writer(good.replace("I wake", "like Burna Boy I wake"), good)
+    song = songs.write(w, "sing about big dreams like Burna Boy")
+    assert song["artist"] == "burna boy" and "Burna" not in song["lyrics"] and w.asked[1] == {"m1"}
+    assert songs.write(_Writer("no", "{}"), "sing for me") is None

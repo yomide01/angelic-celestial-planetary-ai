@@ -438,7 +438,11 @@ class Hud:
         self.taskbar = None
         self.character = None                             # Junior's own character, and the figure he can be (character.py)
         self.speaker = Speaker(self.cfg, on_level=self.level)
+        from .. import accent
+        if self._state_get("accent") in accent.VOICES:
+            self.speaker.set_voice(accent.VOICES[self._state_get("accent")])
         self.listener = Listener(self, self.cfg)
+        self.listener.name_only = bool(self._state_get("name_only"))
         if self._state_get("ears_off"):
             self.listener.wake_enabled = False            # you told Junior to stop listening: stays off
         self._current: str | None = None                  # the request being worked on right now
@@ -985,7 +989,66 @@ class Hud:
                 self.set_state("asking", "Say yes or no, or use the buttons")
             return
         self.emit(type="you", text=text, voice=True)
+        self.asked_at = time.time()
         self.submit(text, voice=True)
+
+    def on_words(self, text: str):
+        """What you are saying, while you are still saying it (a first, rough hearing; the exact words replace it)."""
+        self.emit(type="hearing", text="" if SECRET.search(text) else text)
+
+    def meant_for_me(self, text: str, how: str, since: float, others: float) -> bool:
+        """Was that said to me? (forme.py)"""
+        from . import forme
+        from .listen import COMMAND
+        if self.voice_perm or self.question or self.permissions or self.busy or getattr(self, "alarm_ringing", False):
+            return True
+        sure = forme.judge(text, how, since, others, lambda t: bool(COMMAND.match(t)))
+        if sure is not None:
+            return sure
+        if SECRET.search(text):
+            return False
+        last = next((m["content"] for m in reversed(self.memory.recent_messages(4)) if m["role"] == "assistant"), "")
+        box: dict = {}
+
+        def ask():
+            try:
+                resp = self.ctx.extra["helpers"].complete(lambda b: forme.question(text, str(last), since, others), max_tokens=700, role="fast")[1]
+                box["said"] = forme.verdict(resp.choices[0].message.content or "")
+            except Exception as e:
+                log.info("couldn't ask whether that was for me: %s", e)
+        t = threading.Thread(target=ask, name="for-me", daemon=True)
+        t.start()
+        t.join(4)
+        said = box.get("said")
+        log.info("was that for me? %s", {True: "yes", False: "no", None: "not known"}[said])
+        return said if said is not None else (how == "request" or since < 45) and others > 25
+
+    def on_not_for_me(self):
+        self.emit(type="hearing", text="")
+        self.emit(type="notice", text=f"I took that as not meant for me. If it was, say \"{self.short}\" first.")
+        self.listener.resume()
+        if not self.busy:
+            self.set_state("idle")
+
+    def _who_i_listen_to(self, text: str, voice: bool) -> bool:
+        """"I'm not talking to you", "only answer when I say your name", "you can answer without your name"."""
+        from . import forme
+        if forme.NOT_YOU.match(text):
+            if self.busy and time.time() - getattr(self, "asked_at", 0) < 40:
+                self.stop()                          # I had just started on something that wasn't for me
+            self.memory.add_message("user", text)
+            self._quick_reply(f"Okay. Say {self.short} when you need me.", voice)
+            self.listener.convo_until = 0.0
+            self.listener.others_at = time.time()
+            return True
+        for rule, only, said in ((forme.NAME_ONLY, True, f"Okay. From now on I only answer when you say {self.short}."), (forme.NAME_FREE, False, "Okay. You can talk to me without my name.")):
+            if rule.match(text):
+                self.listener.name_only = only
+                self._state_set("name_only", only)
+                self.memory.add_message("user", text)
+                self._quick_reply(said, voice)
+                return True
+        return False
 
     def _answers_question(self, text: str) -> bool:
         """While a clarifying question is open, what you type or say is its answer ("stop" still stops)."""
@@ -1019,6 +1082,7 @@ class Hud:
         return True
 
     def on_heard_nothing(self, follow_up: bool):
+        self.emit(type="hearing", text="")
         if self.question:
             self.set_state("asking", "Type or say your answer")
             return
@@ -1101,6 +1165,8 @@ class Hud:
             return True
         if ringing and (STOP_NOW.match(text) or ALARM_OFF.match(text)):
             self.silence_alarm()
+            if voice:
+                self.owner_spoke = time.time()       # your own voice: the guard gives you two minutes
             self.memory.add_message("user", text)
             self.emit(type="reply", text="Alarm off.")
             return True
@@ -1125,6 +1191,8 @@ class Hud:
         if self._answers_question(text) or self._answers_permission(text, voice, remote):
             return
         if self._alarm_reply(text, voice):
+            return
+        if self._who_i_listen_to(text, voice):
             return
         said = self.him("heard", text)            # about himself: "be still", "turn into the orb", "why did you do that?"
         if said:
@@ -1430,17 +1498,28 @@ class Hud:
                 self.listener.resume()
         threading.Thread(target=run, daemon=True).start()
 
-    def _ring(self, text: str):
+    def set_accent(self, which: str) -> str:
+        """"Speak British English": another voice, kept until you change it again."""
+        from .. import accent
+        before, self.accent = accent.of(self.speaker.voice), which
+        self.speaker.set_voice(accent.VOICES[which])
+        self._state_set("accent", which)
+        self.agent and self.agent._now.clear()
+        log.info("accent: %s", which)
+        return f"I {'already speak' if before == which else 'now speak'} {which.capitalize()} English. How do I sound?"
+
+    def _ring(self, text: str, sound: str | None = None, seconds: float | None = None, first: float = 0.0):
         """An alarm RINGS - a real, looping Windows alarm sound - and every ~20 s says what it's for, until you
-        say / type stop, press Esc, or `alarm_ring_seconds` (default 3 minutes) pass."""
+        say / type stop, press Esc, or `alarm_ring_seconds` (default 3 minutes) pass. The guard's siren (`sound`) rings
+        `first` seconds before any word: nobody waits for a voice from the internet."""
         import winsound
         self.alarm_stop.clear()
         self.alarm_ringing, self.alarm_at = True, time.time()
         self.leave_stealth()
-        sound = Path(str(self.hcfg.get("alarm_sound") or r"C:\Windows\Media\Alarm02.wav"))
+        sound = Path(sound or str(self.hcfg.get("alarm_sound") or r"C:\Windows\Media\Alarm02.wav"))
         if not sound.exists():
             sound = Path(r"C:\Windows\Media\Alarm01.wav")
-        end = time.time() + float(self.hcfg.get("alarm_ring_seconds", 180))
+        end = time.time() + float(seconds or self.hcfg.get("alarm_ring_seconds", 180))
 
         def ring_on():
             try:
@@ -1457,7 +1536,13 @@ class Hud:
             except RuntimeError:
                 pass
         try:
+            if first:
+                self.speaker.stop()
+                ring_on()
             self.listener.barge()      # your voice can still be heard over the alarm
+            if first:
+                self.alarm_stop.wait(first)
+                ring_off()
             while not self.alarm_stop.is_set() and time.time() < end:
                 if not self.speaker.speaking:
                     self.speaker.say(text)       # what it's for (the ring pauses while I say it)
@@ -1496,7 +1581,7 @@ class Hud:
         self.listener.cancel()
         if not self.busy:
             eyes = sys.modules.get("jarvis.tools.eyes")
-            if eyes is not None:
+            if eyes is not None and not eyes._watch.get("guard"):     # (Esc doesn't end the guard: anybody can press it)
                 eyes.stop_watch()         # a long watch through the camera ends too (with its report)
             self.set_state("idle")
 
@@ -2012,6 +2097,12 @@ class Hud:
                 self.ctx.extra["eyes_live"] = eyes.live
             except Exception:
                 log.exception("live eyes unavailable")
+        from .. import guard
+        if guard.left() > 60:                       # I was on guard when I was restarted: straight back to it
+            def back():
+                from ..tools import eyes
+                log.info("back on guard: %s", eyes.guard(self.ctx, guard.left(), again=True)[:80])
+            threading.Thread(target=back, name="guard-again", daemon=True).start()
         self.watcher.refresh_all(self.router.brains)
         threading.Thread(target=self._warm_offline, name="local-warm", daemon=True).start()
         self.config_changed()

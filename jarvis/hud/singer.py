@@ -220,9 +220,9 @@ def _wide(x, seed=1, much=.35):
     return out
 
 
-def backing(style: str, sections: list[str], key: int, rng) -> np.ndarray:
+def backing(style: str, sections: list[str], key: int, rng, s: dict | None = None) -> np.ndarray:
     """The music for these bars, in stereo: sections = "intro" / "verse" / "hook" / "outro" for each bar."""
-    s = STYLES[style]
+    s = s or STYLES[style]
     bars, step = len(sections), 60 / s["bpm"] / 4
     size = int((bars * 16 * step + 1.2) * SR)
     drums, top, low, tune, air = (np.zeros(size) for _ in range(5))
@@ -654,12 +654,16 @@ _hum: dict[str, vocal.Take | None] = {}
 class Song:
     """A song worked out from its words. `play` makes it, piece by piece; `orders` is what the voice has to say, and how."""
 
-    def __init__(self, lyrics: str, style: str, delivery: str = "auto", beatbox: bool = False, low: bool = False):
+    def __init__(self, lyrics: str, style: str, delivery: str = "auto", beatbox: bool = False, low: bool = False, like: dict | None = None):
         self.style, self.beatbox = style_name(style), beatbox
-        s = self.s = STYLES[self.style]
+        s, like = dict(STYLES[self.style]), dict(like or {})                     # like: what an artist does differently (songs.py)
+        lift = max(-3, min(3, int(like.pop("key", 0))))
+        s["voice"] = {**s.get("voice", {}), **{k: like.pop(k) for k in ("vib", "scoop", "fall") if k in like}}
+        s.update(like)
+        self.s = s
         self.step = 60 / s["bpm"] / 4
         self.rng = np.random.default_rng(zlib.crc32(f"{self.style}|{lyrics}".encode()))
-        self.key = 45 + int(self.rng.integers(0, 4)) - (4 if low else 0)         # tunes sit where this voice is at ease (A2 to D4)
+        self.key = 45 + int(self.rng.integers(0, 4)) - (4 if low else 0) + lift         # tunes sit where this voice is at ease (A2 to D4)
         self.plans: list[Plan] = []
         self._compose(_sections(lyrics), delivery)
         bar = self.plans[-1].bar + self.plans[-1].bars if self.plans else 0
@@ -766,7 +770,7 @@ class Song:
                     hum = None
                 music = mouth.beat(self.style, self.sections, self.key, s, rng, hum)
             else:
-                music = backing(self.style, self.sections, self.key, rng)
+                music = backing(self.style, self.sections, self.key, rng, s)
             on = np.sqrt(np.mean(music[int(INTRO * bar_s * SR):] ** 2))
             music = music * ((.082 if self.plans else .14) / max(1e-6, float(on)))
             if not self.plans:

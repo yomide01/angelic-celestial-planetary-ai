@@ -154,7 +154,7 @@ GROUPS = {
              "voice learning",
              r"\b(my day|been (doing|working)|(seen|read|saw|noticed) (on )?(my|the) screen|on my screen|unfinished|abandon\w*|left off|"
              r"was i (doing|working)|did i do|how long (have|did) i|spent|leave me alone|disturb|interrupt\w*|quiet|"
-             r"yourself|your (skills?|status|brains?|memory|voice|ears|lessons?|rules?)|skills?|forget|"
+             r"yourself|accents?|(british|american|nigerian) (english|voice)|your (skills?|status|brains?|memory|voice|ears|lessons?|rules?)|skills?|forget|"
              r"learn my|listen(ing)?|always|never|from now on|next time|remember (this|that) rule|teach)\b"),
 }
 

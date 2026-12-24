@@ -38,6 +38,18 @@ function addMsg(who, text, { voice = false, kind = '', when = new Date(), quiet 
   if (!quiet) { if (who === 'you') stick = true; add(m); }
   return m;
 }
+// the words while you are still talking: rough at first, replaced by the exact ones when you stop
+let saying = null, sayingOff = 0;
+function hearing(text) {
+  clearTimeout(sayingOff);
+  if (!text) { if (saying) saying.remove(); saying = null; return; }
+  if (!saying || !saying.isConnected) {
+    const empty = $('empty'); if (empty) empty.remove();
+    saying = el('article.msg.you.saying', { 'aria-label': 'You, still talking' }, el('div.body')); stick = true; add(saying);
+  }
+  saying.firstElementChild.textContent = text; toEnd();
+  sayingOff = setTimeout(() => hearing(''), 30000);
+}
 function welcome() {
   if ($('thread').children.length) return;
   const h = new Date().getHours(), part = h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening';
@@ -268,7 +280,8 @@ window.junior = {
         Object.assign(info, e); if (e.theme) { store.set('theme', e.theme); theme(); } document.body.classList.toggle('opaque', info.transparent === false); placeholder();
         if ($('empty')) { $('empty').remove(); welcome(); }
         break;
-      case 'you': addMsg('you', e.text, { voice: !!e.voice }); if (!topCard('question')) { lastAsk = e.text; if (!['thinking', 'asking'].includes(state)) newTurn(); } break;
+      case 'hearing': hearing(e.text); break;
+    case 'you': hearing(''); addMsg('you', e.text, { voice: !!e.voice }); if (!topCard('question')) { lastAsk = e.text; if (!['thinking', 'asking'].includes(state)) newTurn(); } break;
       case 'delta': delta(e); break;
       case 'reply': reply(e); break;
       case 'tool': $('status').textContent = e.label; stepOn(e); break;

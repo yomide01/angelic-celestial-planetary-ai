@@ -23,6 +23,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from ..agent import SMALL_PROMPT, Agent
 from ..brains import AllBrainsBusy
 from ..config import DATA
+from ..core import effort
 from ..util import est_tokens, truncate
 from . import TOOLS, groups_for, schemas, tool
 
@@ -103,6 +104,7 @@ class Worker(Agent):
         self.cfg, self.memory, self.watcher = boss.cfg, boss.memory, boss.watcher
         self.router = copy.copy(boss.router)          # the same models and limits, but its own "stay with this one"
         self.router.active_name = None
+        self.router.effort = effort.level(task, set(groups))
         self.cancel = boss.cancel or threading.Event()
         self.ctx = dataclasses.replace(boss, extra=extra, router=self.router, cancel=self.cancel, on_tool=self._on_tool(boss))
         self.db, self.task_id = extra["taskdb"], extra.get("task_id")

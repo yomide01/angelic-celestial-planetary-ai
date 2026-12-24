@@ -597,6 +597,7 @@ class BrainRouter:
         self.local = None       # the offline brain (local_brain.LocalBrain), if installed
         self.mode = "online"    # or why the offline brain is answering: "no internet" / "all used up"
         self._switched = ""
+        self.effort = "low"             # "medium" while the job is a hard one (core/effort.py)
         self.local_first = False        # this job is for the laptop's own model (long quiet work, or you asked for it)
         self.pretend_spent = False      # testing
         self._load_rests()
@@ -839,14 +840,16 @@ class BrainRouter:
         except (TypeError, ValueError):
             pass
 
-    def _call(self, brain: Brain, messages, tools, max_tokens):
+    def _call(self, brain: Brain, messages, tools, max_tokens, effort: str = "low"):
+        from .core import effort as thinking
         from .util import est_tokens
         out_tokens = max_tokens or brain.max_output_tokens
         kwargs: dict[str, Any] = dict(model=brain.model, messages=messages, max_tokens=out_tokens)
         if tools:
             kwargs["tools"] = tools
-        if brain.extra:
-            kwargs["extra_body"] = brain.extra
+        extra = {**brain.extra, **thinking.fields(brain.provider, brain.model or "", effort)}
+        if extra:
+            kwargs["extra_body"] = extra
         est_in = est_tokens(messages) + (est_tokens(tools) if tools else 0)
         brain._last_est = est_in
         t0 = time.time()
@@ -911,7 +914,7 @@ class BrainRouter:
     def complete(self, build_messages: Callable[[Brain], list], tools: list | Callable | None = None,
                  need_vision: bool = False, max_tokens: int | None = None, cancel: threading.Event | None = None,
                  stick: bool = False, role: str | None = None, prefer_not: frozenset = frozenset(),
-                 background: bool | None = None, only: frozenset = frozenset()):
+                 background: bool | None = None, only: frozenset = frozenset(), effort: str | None = None):
         """Send a chat request to the best available brain. Returns (brain, response).
 
         `tools` is a list, or a function of the brain (small models get a shorter list that fits them).
@@ -924,6 +927,7 @@ class BrainRouter:
         doesn't need: no second model, no waiting, never the last part of a daily allowance."""
         if background is None:
             background = threading.current_thread().name.startswith(self.background)
+        how = "low" if background or role == "fast" else effort or self.effort          # how hard to think (core/effort.py)
         same = None
         if tools is None and role in ("fast", "planner", "verifier") and not need_vision and not prefer_not and self.brains:
             same = hashlib.sha256(json.dumps([role, max_tokens, build_messages(self.brains[0])], default=str).encode()).hexdigest()
@@ -944,7 +948,8 @@ class BrainRouter:
 
         def ask(b: Brain) -> cf.Future:
             began[b.name] = time.time()
-            return _POOL.submit(self._call, b, build_messages(b), tools(b) if callable(tools) else tools, max_tokens)
+            return _POOL.submit(self._call, b, build_messages(b), tools(b) if callable(tools) else tools, max_tokens,
+                                *((how,) if how != "low" else ()))
 
         def congested() -> set[str]:
             """Providers that were overloaded twice just now: their sister models usually are too, so go to

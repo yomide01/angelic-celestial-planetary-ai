@@ -96,6 +96,10 @@ class Speaker:
         self.fish_off_until = 0.0
         threading.Thread(target=self._warm, name="voice-warm", daemon=True).start()
 
+    def set_voice(self, voice: str):
+        """Another voice from now on (accent.py)."""
+        self.voice, self.twin = voice, voice.replace("Multilingual", "") or voice
+
     @staticmethod
     def _warm():
         """Load what speaking needs before the first reply: from a cold disk this took up to 20 seconds, in the middle of an answer."""
@@ -259,7 +263,7 @@ class Speaker:
             text = "\n".join(ln if ln[-1] in ".!?" else ln.rstrip(",;:") + "." for ln in some)
             for attempt, v in enumerate((self.voice, self.twin), 1):
                 try:
-                    x, words = self._timed(text, v, 8 + 1.5 * len(some), rate, pitch)
+                    x, words = self._timed(text, v, 14 + 2 * len(some), rate, pitch)
                     break
                 except Exception as e:
                     log.info("singing voice failed, lines together, try %d (%s: %s)", attempt, type(e).__name__, str(e)[:100])
@@ -319,7 +323,7 @@ class Speaker:
         return str(path)
 
     def sing(self, lyrics: str, style: str = "pop", delivery: str = "auto", beatbox: bool = False, own_voice: bool = False,
-             on_start=lambda: None) -> str:
+             on_start=lambda: None, like: dict | None = None) -> str:
         """Really sing (or rap, or beatbox): a studio song when the free one is available (hud/studio.py), else Junior's own
         singing (hud/singer.py), which is made meanwhile and starts while its later lines are still being worked out. Says what
         was performed."""
@@ -331,7 +335,7 @@ class Speaker:
         quit_own = threading.Event()
         try:
             t0 = time.time()
-            song = singer.Song(naija.spoken(lyrics), style, delivery, beatbox, low=net.offline())
+            song = singer.Song(naija.spoken(lyrics), style, delivery, beatbox, low=net.offline(), like=like)
             kind, pieces, box = song.style, queue.Queue(), {}
 
             def one(text, rate=-14, pitch=0):
@@ -352,7 +356,7 @@ class Speaker:
             threading.Thread(target=make, name="song", daemon=True).start()
             if not (beatbox or own_voice) and self.sing_studio and studio.ready():
                 def ask():
-                    box["studio"] = studio.make(singer._sections(lyrics), kind, delivery, lambda: self._stop.is_set() or quit_own.is_set())
+                    box["studio"] = studio.make(singer._sections(naija.spoken(lyrics)), kind, delivery, lambda: self._stop.is_set() or quit_own.is_set())
                 asked = threading.Thread(target=ask, name="studio", daemon=True)
                 asked.start()
                 self._aside(random.choice(("Give me a moment, I'm putting the song together.", "Okay, let me get this one ready. It takes a little while.",

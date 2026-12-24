@@ -14,10 +14,11 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import instant, laptop, lessons, skills
+from . import accent, instant, laptop, lessons, skills
 from .tools.science_equations import readable
 from . import tools as toolreg
 from .brains import AllBrainsBusy, Brain
+from .core import effort
 from .core import orchestrator as orch
 from .tools import orchestration
 from .util import est_tokens, truncate
@@ -467,6 +468,9 @@ class Agent:
         eyes_live = getattr(self.ctx.extra.get("eyes_live"), "status", None)
         if eyes_live:
             parts.append("Camera (live): " + eyes_live())
+        hud = self.ctx.extra.get("hud")
+        if hud is not None and getattr(hud, "speaker", None) is not None:
+            parts.append("You speak " + accent.MANNER[accent.of(getattr(hud.speaker, "voice", ""))])
         self._told_screen, self._told_time = self._window(screen), time.time()
         self._now[small] = "[The situation, from the system (not the user's words):\n" + "\n".join(parts) + "]"
         return self._now[small]
@@ -852,6 +856,7 @@ class Agent:
         if BROWSER_ASK.search(user_text):
             self.groups.add("browser")
         self.router.local_first = for_own_model(user_text, self.groups)
+        self.router.effort = effort.level(user_text, self.groups)      # little thinking for everyday jobs, more for hard ones
         if len(user_text) < 40:
             self.groups |= toolreg.groups_for(prev)
         if "coding" not in self.groups and self._names_project(user_text):       # "fix the KickLane checkout"
@@ -892,6 +897,7 @@ class Agent:
             base = self._plan(base, voice)
             if base is None:
                 return self._stopped()
+        self.router.effort = effort.level(user_text, self.groups, len(self.db.steps(self.task_id)))
         orchestration.start_next(self.ctx)       # a plan starts on its first open step
         self._emit_plan()
         role = "coder" if "coding" in self.groups else "executor"

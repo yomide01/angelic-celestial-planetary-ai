@@ -21,16 +21,22 @@ from . import tool
        "style": {"type": "string", "enum": ["pop", "hiphop", "trap", "drill", "afrobeats", "amapiano", "afro-amapiano", "rnb", "gospel",
                                             "reggae", "ballad", "lullaby", "highlife"]},
        "delivery": {"type": "string", "enum": ["auto", "sing", "rap"]}, "beatbox": {"type": "boolean"},
+       "like": {"type": "string", "description": "an artist to sound like in rhythm and phrasing, e.g. Rema"},
        "own_voice": {"type": "boolean", "description": "only when they want your own voice rather than a studio singer"}}, ["style"], group="media")
-def sing(ctx, style: str = "pop", lyrics: str = "", delivery: str = "auto", beatbox: bool = False, own_voice: bool = False, mood: str = ""):
+def sing(ctx, style: str = "pop", lyrics: str = "", delivery: str = "auto", beatbox: bool = False, own_voice: bool = False, mood: str = "", like: str = ""):
     hud = ctx.extra.get("hud")
     if hud is None:
         return "I can only sing in my on-screen mode."
+    from ..songs import feel
+    known = feel(like)
+    if known:
+        style, differs = known[0], known[2]
+        delivery = known[1] if delivery == "auto" else delivery
     prev = hud.state
     hud.set_state("thinking", "Making the song")
     try:
         return "Done out loud: " + hud.speaker.sing(lyrics or "", style or mood or "pop", delivery, bool(beatbox), bool(own_voice),
-                                                    lambda: hud.set_state("speaking")) + "."
+                                                    lambda: hud.set_state("speaking"), differs if known else None) + "."
     finally:
         hud.set_state(prev)
 
@@ -76,3 +82,12 @@ def play_music(ctx, query: str = "", action: str = "play", sing_along: bool = Fa
         b.show(activate=True)   # on screen, so the words can be read along
         return f"Playing the lyric video on screen: {title}"
     return f"Playing: {title}"
+
+
+@tool("accent", "Change the English you speak from now on, when they ask for it: american, british or nigerian.",
+      {"english": {"type": "string", "enum": ["american", "british", "nigerian"]}}, ["english"], group="self")
+def accent(ctx, english: str):
+    hud = ctx.extra.get("hud")
+    if hud is None or english not in ("american", "british", "nigerian"):
+        return "Error: I can speak american, british or nigerian English, in my on-screen mode."
+    return hud.set_accent(english)

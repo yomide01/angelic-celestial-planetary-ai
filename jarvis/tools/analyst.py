@@ -220,7 +220,7 @@ def think(router, f: dict, charts: bytes | None = None, question: str = "", canc
     avoid: set[str] = set()
     for _ in range(4):
         try:
-            brain, resp = router.complete(messages, role="planner", max_tokens=2200 if history else 3000, cancel=cancel,
+            brain, resp = router.complete(messages, role="planner", effort="medium", max_tokens=2200 if history else 3000, cancel=cancel,
                                           prefer_not=frozenset(avoid))
         except RuntimeError as e:
             if best is None or (cancel is not None and cancel.is_set()):

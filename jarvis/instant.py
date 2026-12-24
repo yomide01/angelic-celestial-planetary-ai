@@ -150,10 +150,42 @@ def _stop_watch(run, m):
 
 
 def _guard(run, m):
-    """"Alert me when someone else comes close to my laptop": his eyes stay open, offline, and he rings."""
-    if re.search(r"\b(?:email|e-mail|mail|message|chat|call|online|website|app|file|folder)s?\b", run.text, re.I):
+    """"Keep watch of my laptop while I sleep, sound me if anyone comes": he stands guard (guard.py)."""
+    from .core import when
+    span = re.search(r"\bfor (?:the next |about |like )?((?:an?|one|two|three|\d+)[\w ]{0,20}?(?:minutes?|mins?|hours?|hrs?))\b", run.text, re.I)
+    return _told(run("eyes", {"action": "guard", **({"seconds": when.duration(span[1]) or 0} if span else {})}))
+
+
+def _accent(run, m):
+    """"Speak British English": his voice changes, for good."""
+    from . import accent
+    hud, which = run.ctx.extra.get("hud"), accent.parse(run.text)
+    if hud is None or not which:
         return None
-    return _told(run("eyes", {"action": "guard"}))
+    now = accent.of(hud.speaker.voice)
+    if which == "which":
+        return f"I'm speaking {now.capitalize()} English. I can also do {' and '.join(k.capitalize() for k in accent.VOICES if k != now)}: just say \"speak British English\"."
+    return hud.set_accent(which)
+
+
+def _song(run, m):
+    """"Sing for my sister": the words are written, then really sung (songs.py)."""
+    from . import songs
+    ctx, router = run.ctx, run.ctx.router
+    if ctx.extra.get("hud") is None or router is None or router.mode != "online":
+        return None
+    lately = [h for h in ctx.memory.recent_messages(8) if h["role"] == "user"][-4:]
+    ctx.extra["hud"].set_state("thinking", "Writing the song")
+    song = songs.write(router, run.text, "\n".join(f"- {str(h['content'])[:240]}" for h in lately), str(ctx.cfg.get("assistant", {}).get("user_name") or "the owner"), cancel=ctx.cancel)
+    if not song:
+        return None
+    if ctx.cancel is not None and ctx.cancel.is_set():
+        return "Okay, I stopped."
+    out = run("sing", {"lyrics": song["lyrics"], "style": str(song.get("style") or "pop"), "delivery": song.get("delivery") if song.get("delivery") in ("auto", "sing", "rap") else "auto",
+                       "beatbox": song.get("beatbox") is True, "like": song.get("artist") or ""})
+    if not out.startswith("Done out loud"):
+        return "I tried to sing, but it didn't work: " + out.removeprefix("Error: ")[:200]
+    return songs.said_after(song, out, run.text)
 
 
 def _care(run, m):
@@ -355,9 +387,8 @@ RULES: list[tuple[str, object]] = [
      r"using|thinking|working|on|with))*|(?:which|what)(?:'s| is| are)? (?:the )?(?:your |ur )?(?:current )?(?:ai |language )?(?:model|brain|"
      r"llm)s?(?: (?:do you use|do you run on|are you|you use|you are using|you're using|you run on|you're on))?(?: (?:right )?now)?|"
      r"what (?:are you running on|do you run on|powers you))", _model),
-    (r"(?:sound (?:an|the) alarm|(?:alert|warn|wake|tell|notify|call) me(?: up)?)(?: loudly)? (?:when|if|once|as soon as) (?:some(?:one|body)|any(?:one|body)|a (?:person|stranger|thief)|my \w+)(?: else)? "
-     r"(?:comes?|gets?|goes|walks?|is|enters?|touch(?:es)?|approach(?:es)?|sits?)\b[^.!?]*(?:[.!?].*)?", _guard),
-    (r"stop (?:watching|the watch|your watch|guarding(?: my (?:laptop|room))?|the guard)(?: (?:me|us|the room|the door))?|(?:end|cancel) the watch", _stop_watch),
+    (r"stop (?:watching|the watch|your watch|guarding(?: my (?:laptop|room))?|the guard)(?: (?:me|us|the room|the door|my laptop))?|(?:end|cancel) the (?:watch|guard)|"
+     r"(?:i'?m|i am) (?:back|awake|up)(?: now)?,? (?:you can )?stop (?:guarding|watching)", _stop_watch),
     (rf"(?:what(?:'s| is)?|check) {MY}(?:storage|disk space|free space)(?: (?:like|left|status))?", _disk),
     # not "what is RAM?" (a lesson) nor "what's your memory" (mine, not the laptop's)
     (r"(?:(?:what(?:'s| is)|check|show) )?(?:the |my |this |your )?(?:ram|memory|cpu) (?:usage|use)|(?:check|how much) (?:the |my )?(?:ram|memory|cpu)|"
@@ -456,12 +487,16 @@ class _Match:
 
 def find(text: str):
     """(handler, match) when the whole request is one of the instant ones, else None."""
-    if len(text or "") > 300:
+    if len(text or "") > 500:
         return None
     for pat, fn in ((_HELLO, _hello), (_THERE, _here)):
         m = pat.fullmatch(text or "")
         if m:
             return fn, _Match(m)
+    from . import accent, guard, songs
+    for asked, fn in ((guard.wanted, _guard), (accent.parse, _accent), (songs.wanted, _song)):
+        if asked(text):
+            return fn, _Match(re.match(r"", ""))
     t = re.sub(r"(\d)\s*e\.?\s?m\b\.?", r"\1 am", _clean(text))                  # "251 E.M.": a.m., misheard
     if not t or len(t) > 160 or "\n" in (text or "").strip():
         return None
@@ -476,6 +511,8 @@ def is_side_request(text: str) -> bool:
     """A quick question or setting that can be handled while another task keeps running. Opening, closing and
     locking things could be a correction of that task, so those aren't."""
     hit = find(text)
+    if hit and hit[0] is _song:
+        return False
     return hit is not None and not re.match(r"(open|launch|start|close|quit|exit|lock|put|sleep|play|skip)\b",
                                             _clean(text)) or bool(hit and hit[0] in (_timer, _alarm))
 
@@ -483,7 +520,7 @@ def is_side_request(text: str) -> bool:
 def is_complete(text: str) -> bool:
     """Nothing could sensibly follow ("what's the time", "mute"): no need to wait for more speech."""
     hit = find(text)
-    return hit is not None and not hit[1].m.groupdict() and hit[0] is not _hello       # "hello..." and then the request comes
+    return hit is not None and not hit[1].m.groupdict() and hit[0] not in (_hello, _song, _guard)       # "hello..." and then the request comes
 
 
 def several(text: str) -> list[str]:

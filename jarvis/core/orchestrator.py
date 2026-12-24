@@ -401,7 +401,7 @@ BOOKKEEPING = ("step", "plan", "ask_user", "use_tools")
 _CLAIM = re.compile(r"\b(?:i(?:'ve|\u2019ve| have)?|has been|have been|is now|are now)\s+(?:now |just |successfully |already |"
                     r"also )*(?:done|opened|closed|created|made|saved|sent|set|added|removed|deleted|moved|renamed|typed|"
                     r"clicked|written|wrote|installed|changed|turned|switched|started|played|drawn|drew|completed|finished|"
-                    r"replaced|formatted|copied|downloaded|updated|searched|checked|verified|placed|put|ran|run|built)\b|"
+                    r"replaced|formatted|copied|downloaded|sang|sung|rapped|performed|updated|searched|checked|verified|placed|put|ran|run|built)\b|"
                     r"^\W*(?:all )?(?:done|completed|finished)\b|\bsuccessfully\b|\bconsider (?:it|that) (?:done|handled|sorted)|\b(?:taken care of|all set|good to go)\b|"
                     r"^\W*(?:it|that|this)(?:'|\u2019)?s? (?:is )?(?:all )?(?:done|sorted|handled|finished)\b|"
                     r"^\W*(?:sure|okay|ok|alright|right|yes)?\W*(?:i(?:'|\u2019)?m on it|on it|right away|i(?:'|\u2019)ll (?:do (?:it|that)|get (?:on|right|to)|take care|start|clean|check|fix)\b)", re.I)
@@ -432,7 +432,7 @@ def made_up(request: str, steps: list[dict], actions: list[dict], answer: str, m
 
 
 # Tools that read back what they changed (the volume now, the time an alarm is set for): their result IS the evidence.
-_READS_BACK = {"pc_settings", "reminder", "battery_alert", "laptop_info", "open_app", "close_app"}
+_READS_BACK = {"pc_settings", "reminder", "battery_alert", "laptop_info", "open_app", "close_app", "sing", "play_music"}
 
 
 def proven(steps: list[dict], actions: list[dict]) -> bool:
