@@ -209,6 +209,30 @@ def _row(nodes, one) -> str:
     return out
 
 
+_CODE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]*`)", re.S)
+_MATHS = re.compile(r"\\\[(.+?)\\\]|\\\((.+?)\\\)|\$\$(.+?)\$\$|(?<![\w$\\])\$(?=\S)([^$\n]{1,300}?)(?<=\S)\$(?![\w$])", re.S)
+
+
+def readable(text: str) -> str:
+    """An answer whose formulas are in LaTeX, as ordinary text: x², δ_max ≈ 0.76 mm. Code and prices ("$5 and $10") stay as they are."""
+    if "$" not in text and "\\(" not in text and "\\[" not in text:
+        return text
+
+    def formula(m):
+        raw = next(g for g in m.groups() if g is not None)
+        if m.group(4) is not None and not re.search(r"[\\^_=<>]|^[A-Za-z]$|^[A-Za-z\d]\s*[-+*/]", raw):       # money, or a name in the shell
+            return m.group(0)
+        try:
+            lines = [linear(parse(x)).strip() for x in re.split(r"\\\\", raw.replace("&", " ")) if x.strip()]
+        except Exception:
+            return m.group(0)
+        out = re.sub(r"[ \t]{2,}", " ", "\n".join(lines)).replace("*", "·")
+        return f"\n\n{out}\n\n" if m.group(1) is not None or m.group(3) is not None else out
+    parts = _CODE.split(text)
+    parts[::2] = [_MATHS.sub(formula, x) for x in parts[::2]]
+    return re.sub(r"\n{3,}", "\n\n", "".join(parts))
+
+
 def linear(nodes: list) -> str:
     def group(ns):
         t = linear(ns)

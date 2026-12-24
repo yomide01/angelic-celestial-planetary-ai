@@ -15,6 +15,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 
 from . import instant, laptop, lessons, skills
+from .tools.science_equations import readable
 from . import tools as toolreg
 from .brains import AllBrainsBusy, Brain
 from .core import orchestrator as orch
@@ -308,7 +309,7 @@ class Agent:
     def _finish(self, text: str, status: str) -> str:
         """End the current task: record its outcome, and keep in history what was really done."""
         self.last_status = status
-        text = ECHOED_NOTE.sub("", text).strip() or "Done."
+        text = readable(ECHOED_NOTE.sub("", text)).strip() or "Done."
         summary = ""
         if self.task_id:
             self.db.set_task(self.task_id, status=status, result=text)

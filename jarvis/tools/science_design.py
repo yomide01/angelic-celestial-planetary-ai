@@ -99,7 +99,7 @@ def _split_given(given) -> list[tuple[str, str]]:
         return [(str(k), str(v)) for k, v in given.items()]
     text = re.sub(r"\\n", "\n", str(given or ""))
     out = []
-    for ln in re.split(r"\n|;|,(?=\s*[A-Za-z_\u0370-\u03ff][\w\u0370-\u03ff]*\s*[=:](?!=))", text):
+    for ln in re.split(r"\n|;|,(?=\s*[A-Za-z_\u0370-\u03ff][\w\u0370-\u03ff]*(?:[ \t]+[A-Za-z_]\w*){0,3}\s*[=:](?!=))", text):
         ln = re.sub(r"#.*", "", ln).strip().rstrip(",")
         if not ln or ln.startswith("```"):
             continue
@@ -108,6 +108,7 @@ def _split_given(given) -> list[tuple[str, str]]:
             k, s, v = ln.partition(":")
         if not s:
             raise CalcError(f"I can't read '{ln[:60]}': write each input as name = value unit")
+        v = re.split(r"(?<=\w)\s*=\s*(?=[\d.])", v.strip())[0]            # "100 mm = 0.1 m": the same said twice
         out.append((k.strip(), v.strip().strip('"').strip("'")))
     return out
 
@@ -154,6 +155,9 @@ def design(what: str, given) -> str:
     values, seen, notes, calc = dict.fromkeys(c.inputs), [], [], None
     for k, text in pairs:
         key = names.get(k) or names.get(k.lower()) or names.get(re.sub(r"[\s-]+", "_", k.lower()))
+        if key is None and re.search(r"midspan|mid|cent(re|er)|middle", text, re.I) and re.search(r"position|location|where|load", k, re.I):
+            notes.append("the load stands in the middle")
+            continue
         if key is None:
             return f"Error: '{k}' isn't an input of {c.name}.\n{usage(c)}"
         i = c.inputs[key]
@@ -297,8 +301,9 @@ def beam(g, o):
         raise Need("a load: F and/or w")
     E, sy = pick_material(g, o, E="E", **{"yield": "yield"})
     I, c, A, k, h = section(g, o)
-    s = {"simply_supported": "simple", "simply supported": "simple", "pinned": "simple", "fixed-fixed": "fixed", "clamped": "fixed", "both ends fixed": "fixed", "fixed-pinned": "propped"}.get(
-        g.support.lower(), g.support.lower())
+    s = re.sub(r"[\s_-]+", " ", g.support.lower()).strip()
+    s = ("cantilever" if re.search(r"cantilever|one end|free", s) else "propped" if "propped" in s or "fixed" in s and re.search(r"pin|simpl|roller", s) else
+         "fixed" if re.search(r"fix|clamp|built in|encastre", s) else "simple" if re.search(r"simpl|pin|roller|support|both ends", s) else s)
     if s not in ("simple", "cantilever", "fixed", "propped"):
         raise CalcError("support must be simple, cantilever, fixed or propped")
     L, F, w = float(g.L.v), float(g.F.v) if g.F else 0.0, float(g.w.v) if g.w else 0.0
