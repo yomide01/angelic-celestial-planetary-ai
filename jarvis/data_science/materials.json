@@ -1,0 +1,760 @@
+{
+"source": "Typical room-temperature values, entered from general knowledge of the usual handbooks and standards and NOT checked against them line by line. Good for first estimates (about 5-10%); for a real design use the material certificate or the governing standard.",
+"columns": [
+"name",
+"aliases",
+"E_GPa",
+"nu",
+"yield_MPa",
+"ultimate_MPa",
+"density_kg_m3",
+"k_W_mK",
+"cp_J_kgK",
+"alpha_1e-6_K",
+"note"
+],
+"materials": [
+[
+"structural steel S235",
+"steel s235 s235jr",
+210.0,
+0.3,
+235.0,
+360.0,
+7850.0,
+50.0,
+460.0,
+12.0,
+"EN 10025-2 minimum, up to 16 mm thick"
+],
+[
+"structural steel S275",
+"s275 s275jr",
+210.0,
+0.3,
+275.0,
+410.0,
+7850.0,
+50.0,
+460.0,
+12.0,
+"EN 10025-2 minimum, up to 16 mm thick"
+],
+[
+"structural steel S355",
+"s355 s355jr",
+210.0,
+0.3,
+355.0,
+470.0,
+7850.0,
+50.0,
+460.0,
+12.0,
+"EN 10025-2 minimum, up to 16 mm thick"
+],
+[
+"structural steel A36",
+"a36 mild steel",
+200.0,
+0.29,
+250.0,
+400.0,
+7850.0,
+52.0,
+486.0,
+11.7,
+"ASTM A36 minimum"
+],
+[
+"steel AISI 1018 cold drawn",
+"1018 low carbon steel",
+205.0,
+0.29,
+370.0,
+440.0,
+7870.0,
+51.9,
+486.0,
+11.5,
+"typical"
+],
+[
+"steel AISI 1045 cold drawn",
+"1045 medium carbon steel",
+206.0,
+0.29,
+530.0,
+625.0,
+7870.0,
+49.8,
+486.0,
+11.2,
+"typical"
+],
+[
+"steel AISI 4140 annealed",
+"4140",
+205.0,
+0.29,
+415.0,
+655.0,
+7850.0,
+42.6,
+473.0,
+12.2,
+"typical; hardened and tempered it is much stronger"
+],
+[
+"steel AISI 4340 annealed",
+"4340",
+205.0,
+0.29,
+470.0,
+745.0,
+7850.0,
+44.5,
+475.0,
+12.3,
+"typical; hardened and tempered it is much stronger"
+],
+[
+"stainless steel 304 annealed",
+"304 stainless steel a2 1.4301",
+193.0,
+0.29,
+205.0,
+515.0,
+8000.0,
+16.2,
+500.0,
+17.3,
+"ASTM A240 minimum strength"
+],
+[
+"stainless steel 316 annealed",
+"316 a4 1.4401",
+193.0,
+0.29,
+205.0,
+515.0,
+8000.0,
+16.3,
+500.0,
+16.0,
+"ASTM A240 minimum strength"
+],
+[
+"stainless steel 17-4PH H900",
+"17-4 17-4ph",
+197.0,
+0.27,
+1170.0,
+1310.0,
+7800.0,
+18.3,
+460.0,
+10.8,
+"typical"
+],
+[
+"aluminium 6061-T6",
+"6061 aluminum aluminium",
+68.9,
+0.33,
+276.0,
+310.0,
+2700.0,
+167.0,
+896.0,
+23.6,
+"typical; welding takes away about 40% of the strength"
+],
+[
+"aluminium 7075-T6",
+"7075",
+71.7,
+0.33,
+503.0,
+572.0,
+2810.0,
+130.0,
+960.0,
+23.6,
+"typical"
+],
+[
+"aluminium 2024-T3",
+"2024",
+73.1,
+0.33,
+345.0,
+483.0,
+2780.0,
+121.0,
+875.0,
+23.2,
+"typical"
+],
+[
+"aluminium 5052-H32",
+"5052",
+70.3,
+0.33,
+193.0,
+228.0,
+2680.0,
+138.0,
+880.0,
+23.8,
+"typical"
+],
+[
+"aluminium casting A356-T6",
+"a356 356",
+72.4,
+0.33,
+165.0,
+234.0,
+2670.0,
+151.0,
+963.0,
+21.4,
+"typical sand casting"
+],
+[
+"copper C11000 annealed",
+"copper c11000 c110",
+117.0,
+0.33,
+69.0,
+220.0,
+8900.0,
+388.0,
+385.0,
+17.0,
+"typical"
+],
+[
+"brass C36000 annealed",
+"brass c36000",
+97.0,
+0.31,
+124.0,
+338.0,
+8490.0,
+115.0,
+380.0,
+20.5,
+"typical"
+],
+[
+"bronze C93200 bearing",
+"bronze c93200",
+100.0,
+0.34,
+125.0,
+240.0,
+8930.0,
+59.0,
+376.0,
+18.0,
+"typical casting"
+],
+[
+"titanium Ti-6Al-4V annealed",
+"titanium ti64 grade 5",
+113.8,
+0.342,
+880.0,
+950.0,
+4430.0,
+6.7,
+526.0,
+8.6,
+"typical"
+],
+[
+"magnesium AZ31B-H24",
+"magnesium az31",
+45.0,
+0.35,
+220.0,
+290.0,
+1770.0,
+96.0,
+1000.0,
+26.0,
+"typical"
+],
+[
+"grey cast iron class 30",
+"cast iron gray iron grey iron",
+100.0,
+0.26,
+null,
+214.0,
+7150.0,
+50.0,
+490.0,
+11.0,
+"brittle: no yield point; about 750 MPa in compression"
+],
+[
+"ductile iron 65-45-12",
+"ductile iron nodular iron",
+169.0,
+0.29,
+310.0,
+448.0,
+7100.0,
+36.0,
+460.0,
+11.0,
+"ASTM A536 minimum strength"
+],
+[
+"Inconel 718 aged",
+"inconel 718",
+200.0,
+0.29,
+1030.0,
+1280.0,
+8190.0,
+11.4,
+435.0,
+13.0,
+"typical"
+],
+[
+"tungsten",
+"tungsten wolfram",
+400.0,
+0.28,
+750.0,
+980.0,
+19250.0,
+173.0,
+134.0,
+4.4,
+"typical; brittle at room temperature"
+],
+[
+"lead",
+"lead",
+16.0,
+0.44,
+null,
+17.0,
+11340.0,
+35.0,
+129.0,
+29.0,
+"creeps at room temperature"
+],
+[
+"concrete C25/30",
+"concrete c25",
+31.0,
+0.2,
+null,
+2.6,
+2400.0,
+1.6,
+900.0,
+10.0,
+"EN 1992: compressive strength fck 25 MPa (cylinder), mean tensile strength in the ultimate column; brittle"
+],
+[
+"concrete C30/37",
+"c30",
+33.0,
+0.2,
+null,
+2.9,
+2400.0,
+1.6,
+900.0,
+10.0,
+"EN 1992: compressive strength fck 30 MPa (cylinder), mean tensile strength in the ultimate column; brittle"
+],
+[
+"softwood timber C24 along the grain",
+"wood timber pine c24",
+11.0,
+null,
+null,
+24.0,
+420.0,
+0.13,
+1600.0,
+5.0,
+"EN 338: 24 MPa is the characteristic bending strength; across the grain far weaker"
+],
+[
+"soda-lime glass",
+"glass",
+70.0,
+0.22,
+null,
+45.0,
+2500.0,
+1.0,
+840.0,
+9.0,
+"brittle; allowable stress for long loads is far lower (about 7-15 MPa)"
+],
+[
+"alumina 99.5%",
+"alumina ceramic al2o3",
+370.0,
+0.22,
+null,
+350.0,
+3900.0,
+30.0,
+880.0,
+8.0,
+"brittle; bending strength"
+],
+[
+"HDPE",
+"hdpe polyethylene",
+1.0,
+0.45,
+26.0,
+32.0,
+955.0,
+0.48,
+1900.0,
+120.0,
+"typical, short-time load at 23 degC; creeps"
+],
+[
+"polypropylene",
+"pp polypropylene",
+1.35,
+0.42,
+33.0,
+35.0,
+905.0,
+0.2,
+1900.0,
+100.0,
+"typical, short-time load at 23 degC; creeps"
+],
+[
+"PVC rigid",
+"pvc",
+3.0,
+0.38,
+45.0,
+52.0,
+1400.0,
+0.19,
+1000.0,
+70.0,
+"typical, short-time load at 23 degC; creeps"
+],
+[
+"ABS",
+"abs",
+2.3,
+0.35,
+43.0,
+45.0,
+1050.0,
+0.17,
+1400.0,
+90.0,
+"typical, short-time load at 23 degC; 3D prints are weaker between layers"
+],
+[
+"PLA",
+"pla",
+3.5,
+0.36,
+60.0,
+60.0,
+1240.0,
+0.13,
+1800.0,
+68.0,
+"typical; softens from about 55-60 degC; 3D prints are weaker between layers"
+],
+[
+"nylon 6/6 dry",
+"nylon pa66 polyamide",
+3.0,
+0.39,
+82.0,
+83.0,
+1140.0,
+0.25,
+1670.0,
+80.0,
+"dry as moulded; moist it is about half as stiff"
+],
+[
+"polycarbonate",
+"pc polycarbonate",
+2.4,
+0.37,
+62.0,
+65.0,
+1200.0,
+0.2,
+1200.0,
+68.0,
+"typical, short-time load at 23 degC"
+],
+[
+"PEEK",
+"peek",
+3.6,
+0.38,
+97.0,
+100.0,
+1320.0,
+0.25,
+1340.0,
+47.0,
+"typical, unfilled"
+]
+],
+"water": {
+"source": "liquid water at 1 atm, IAPWS formulations as tabulated in NIST Webbook / CRC (conductivity to about 1%)",
+"columns": [
+"T_degC",
+"density_kg_m3",
+"viscosity_mPa_s",
+"k_W_mK",
+"cp_J_kgK",
+"vapour_pressure_kPa"
+],
+"rows": [
+[
+0,
+999.84,
+1.792,
+0.5557,
+4219.9,
+0.6113
+],
+[
+5,
+999.97,
+1.518,
+0.5675,
+4205,
+0.8726
+],
+[
+10,
+999.7,
+1.306,
+0.5787,
+4195.5,
+1.2282
+],
+[
+15,
+999.1,
+1.138,
+0.5887,
+4188.8,
+1.7058
+],
+[
+20,
+998.21,
+1.0016,
+0.598,
+4184.4,
+2.3393
+],
+[
+25,
+997.05,
+0.89,
+0.6065,
+4181.6,
+3.1699
+],
+[
+30,
+995.65,
+0.7972,
+0.6145,
+4180.1,
+4.247
+],
+[
+40,
+992.22,
+0.6527,
+0.6286,
+4179.6,
+7.3849
+],
+[
+50,
+988.03,
+0.5465,
+0.6406,
+4181.5,
+12.352
+],
+[
+60,
+983.2,
+0.466,
+0.6507,
+4185.1,
+19.946
+],
+[
+70,
+977.76,
+0.4035,
+0.6594,
+4190.2,
+31.201
+],
+[
+80,
+971.79,
+0.354,
+0.6668,
+4196.9,
+47.414
+],
+[
+90,
+965.31,
+0.3142,
+0.6728,
+4205.3,
+70.182
+],
+[
+100,
+958.35,
+0.2816,
+0.6775,
+4215.7,
+101.42
+]
+]
+},
+"air": {
+"source": "dry air at 1 atm, as tabulated in Cengel, Heat and Mass Transfer, table A-15",
+"columns": [
+"T_degC",
+"density_kg_m3",
+"viscosity_mPa_s",
+"k_W_mK",
+"cp_J_kgK"
+],
+"rows": [
+[
+-50,
+1.582,
+0.01474,
+0.01979,
+999
+],
+[
+0,
+1.292,
+0.01729,
+0.02364,
+1006
+],
+[
+10,
+1.246,
+0.01778,
+0.02439,
+1006
+],
+[
+20,
+1.204,
+0.01825,
+0.02514,
+1007
+],
+[
+25,
+1.184,
+0.01849,
+0.02551,
+1007
+],
+[
+30,
+1.164,
+0.01872,
+0.02588,
+1007
+],
+[
+40,
+1.127,
+0.01918,
+0.02662,
+1007
+],
+[
+50,
+1.092,
+0.01963,
+0.02735,
+1007
+],
+[
+60,
+1.059,
+0.02008,
+0.02808,
+1007
+],
+[
+80,
+0.9994,
+0.02096,
+0.02953,
+1008
+],
+[
+100,
+0.9458,
+0.02181,
+0.03095,
+1009
+],
+[
+150,
+0.8345,
+0.0238,
+0.03443,
+1013
+],
+[
+200,
+0.7459,
+0.02577,
+0.03779,
+1023
+],
+[
+300,
+0.6158,
+0.02934,
+0.04418,
+1044
+]
+]
+}
+}

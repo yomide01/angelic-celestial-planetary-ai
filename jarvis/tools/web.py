@@ -16,10 +16,16 @@ UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like 
       ["query"])
 def web_search(ctx, query: str, max_results: int = 6, news: bool = False):
     from ddgs import DDGS
-    with DDGS() as d:
-        results = list((d.news if news else d.text)(query, max_results=max_results))
+    from ddgs.exceptions import DDGSException
+    try:
+        with DDGS() as d:
+            results = list((d.news if news else d.text)(query, max_results=max_results))
+    except DDGSException as e:
+        if "no results" not in str(e).lower():
+            return f"Error: the search didn't work just now ({str(e)[:160]}). Nothing was found out: don't answer from memory as if it had been."
+        results = []
     if not results:
-        return "No results."
+        return "No results. Try other or fewer words."
     lines = []
     for i, r in enumerate(results, 1):
         url = r.get("href") or r.get("url") or r.get("link", "")
@@ -35,7 +41,12 @@ def web_search(ctx, query: str, max_results: int = 6, news: bool = False):
 def read_webpage(ctx, url: str, max_chars: int = 8000):
     if not url.startswith(("http://", "https://")):
         url = "https://" + url
-    r = httpx.get(url, headers={"User-Agent": UA, "Accept-Language": "en"}, follow_redirects=True, timeout=25)
+    try:
+        r = httpx.get(url, headers={"User-Agent": UA, "Accept-Language": "en"}, follow_redirects=True, timeout=25)
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        return f"Error: {url} can't be reached ({type(e).__name__}: {str(e)[:120]}). Its content is unknown: don't quote it."
+    if r.status_code in (404, 410):
+        return f"Error: there is no page at {url} (the site answered {r.status_code}). Don't give this link as a source: search for the right one."
     ctype = r.headers.get("content-type", "")
     if "pdf" in ctype or r.content[:5] == b"%PDF-":
         import io

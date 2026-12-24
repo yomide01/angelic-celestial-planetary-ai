@@ -30,7 +30,8 @@ def digest(ctx, request: str, tool_name: str, args: dict, text: str, limit: int 
     """A sub-agent at work, automatically: when a tool brings back a huge result (a long page, file or listing),
     a helper model - on its own free allowance - pulls out what matters for the user's request, so the main
     brain reads ~1-2k tokens instead of ~10k+ (fewer 'request too large' and per-minute limit errors, and its
-    daily quota lasts longer). Code files are never condensed: code needs the exact text."""
+    daily quota lasts longer). Code files are never condensed: code needs the exact text. Nor are `papers` and the
+    calculations: a reference or a number must stay exactly as it was."""
     path = str(args.get("path") or "")
     if (len(text) <= limit or tool_name not in DIGEST_TOOLS or ctx.extra.get("helpers") is None
             or path.lower().endswith(CODE_EXT) or text.startswith(("Error", "Not run"))):

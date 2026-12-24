@@ -9,13 +9,16 @@ from . import tool
 
 KINDS = (".docx", ".pdf", ".pptx", ".xlsx")
 ACCENT = "1F4E79"
-_INLINE = re.compile(r"(\*\*.+?\*\*|__.+?__|\*[^*\s][^*]*?\*|`[^`]+`)")
+_MATH = r"\$(?=\S)(?=[^$\n]*[A-Za-z\\^_=\u0370-\u03ff])[^$\n]*?(?<=[^\s$])\$(?!\d)|\\\(.+?\\\)"      # $E = m c^2$, but not "$5 and $10"
+_INLINE = re.compile(rf"(`[^`]+`|{_MATH}|\*\*.+?\*\*|(?<!\w)__.+?__(?!\w)|\*[^*\s][^*]*?\*)")
+_PICTURE = re.compile(r"!\[([^\]]*)\]\(\s*<?([^)>]+?)>?(?:\s+\"[^\"]*\")?\s*\)")
+PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff", ".webp")
 
 
 # ── a small Markdown reader shared by all the writers ──
 def blocks(text: str) -> list[tuple]:
     """("h", level, text) | ("p", text) | ("li", level, text) | ("ol", number, text) | ("table", rows) |
-    ("code", text) | ("break",)"""
+    ("code", text) | ("break",) | ("eq", formula) | ("img", caption, path) | ("cap", text: the line above or below a table)"""
     out: list[tuple] = []
     lines = (text or "").replace("\r\n", "\n").split("\n")
     i, para = 0, []
@@ -37,6 +40,20 @@ def blocks(text: str) -> list[tuple]:
             out.append(("code", "\n".join(code)))
         elif not s:
             flush()
+        elif s.startswith(("$$", "\\[")):              # a formula on lines of its own
+            flush()
+            end = "$$" if s[0] == "$" else "\\]"
+            text = s[2:]
+            while end not in text and i + 1 < len(lines) and lines[i + 1].strip():
+                i += 1
+                text += " " + lines[i].strip()
+            out.append(("eq", text.split(end)[0].strip()))
+        elif m := _PICTURE.fullmatch(s):
+            flush()
+            out.append(("img", m.group(1).strip(), m.group(2).strip()))
+        elif re.match(r"(\*\*)?Table \d+(\*\*)?\s*[:.]", s) and len(s) < 300:
+            flush()
+            out.append(("cap", s))
         elif re.fullmatch(r"-{3,}|\*{3,}|\\pagebreak", s):
             flush()
             out.append(("break",))
@@ -69,12 +86,14 @@ def blocks(text: str) -> list[tuple]:
 
 
 def runs(text: str) -> list[tuple[str, str]]:
-    """Inline pieces: (style, text) with style "" | "b" | "i" | "c"."""
+    """Inline pieces: (style, text) with style "" | "b" | "i" | "c" | "m" (a formula)."""
     out = []
     for part in _INLINE.split(text):
         if not part:
             continue
-        if len(part) > 4 and part[:2] in ("**", "__") and part[-2:] == part[:2]:
+        if len(part) > 2 and part[0] == part[-1] == "$" or part[:2] == "\\(" and part[-2:] == "\\)":
+            out.append(("m", part.strip("$") if part[0] == "$" else part[2:-2]))
+        elif len(part) > 4 and part[:2] in ("**", "__") and part[-2:] == part[:2]:
             out.append(("b", part[2:-2]))
         elif len(part) > 2 and part[0] == part[-1] == "`":
             out.append(("c", part[1:-1]))
@@ -86,15 +105,53 @@ def runs(text: str) -> list[tuple[str, str]]:
 
 
 def _plain(text: str) -> str:
-    return "".join(t for _, t in runs(text))
+    return "".join(_formula(t) if s == "m" else t for s, t in runs(text))
+
+
+def _formula(tex: str) -> str:
+    """A formula as readable text: E = mc\u00b2."""
+    from .science_equations import linear, parse
+    return linear(parse(tex))
+
+
+def picture(name: str) -> Path | None:
+    """The picture file a document asks for: a full path, or a name in the usual places."""
+    from .files import resolve
+    raw = name.strip().strip('"').removeprefix("file:///")
+    places = [resolve(raw)] if re.search(r"[\\/]", raw) else []
+    places += [resolve("documents") / "Figures" / raw, resolve("documents") / raw, resolve("pictures") / raw, resolve("desktop") / raw]
+    return next((p for p in places if p.suffix.lower() in PICTURES and p.is_file()), None)
+
+
+def _print_ready(p: Path):
+    """The picture as (stream, width, height), in a form every writer takes."""
+    import io
+
+    from PIL import Image
+    with Image.open(p) as im:
+        w, h = im.size
+        if p.suffix.lower() in (".png", ".jpg", ".jpeg"):
+            return io.BytesIO(p.read_bytes()), w, h
+        out = io.BytesIO()
+        im.convert("RGBA" if "A" in im.getbands() or im.mode == "P" else "RGB").save(out, "PNG")
+        out.seek(0)
+        return out, w, h
+
+
+def _numbered(caption: str, n: int) -> str:
+    """'Figure 2: ...', keeping a number the caption already has."""
+    return caption if re.match(r"\W*(fig(ure|\.)?|abb\.?)\s*\d", caption, re.I) else f"Figure {n}: {caption}" if caption else f"Figure {n}"
 
 
 # ── writers ──
 def _docx(path: Path, title: str, content: str):
     import docx
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_TAB_ALIGNMENT
+    from docx.oxml import parse_xml
     from docx.oxml.ns import qn
-    from docx.shared import Pt, RGBColor
+    from docx.shared import Inches, Pt, RGBColor
+
+    from .science_equations import omml, parse
     d = docx.Document()
     d.core_properties.title = title
     normal = d.styles["Normal"]
@@ -103,6 +160,9 @@ def _docx(path: Path, title: str, content: str):
 
     def fill(p, text):
         for style, t in runs(text):
+            if style == "m":
+                p._p.append(parse_xml(omml(parse(t))))
+                continue
             r = p.add_run(t)
             r.bold, r.italic = style == "b" or None, style == "i" or None
             if style == "c":
@@ -110,9 +170,39 @@ def _docx(path: Path, title: str, content: str):
         return p
     if title:
         d.add_heading(title, 0)
-    for b in blocks(content):
+    found = blocks(content)
+    figures = equations = 0
+    many = sum(b[0] == "eq" for b in found) > 1
+
+    def caption(text):
+        p = fill(d.add_paragraph(), text)
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        for r in p.runs:
+            r.italic, r.font.size, r.font.color.rgb = True, Pt(9.5), RGBColor(0x55, 0x55, 0x55)
+        return p
+    for b in found:
         if b[0] == "h":
             d.add_heading(_plain(b[2]), min(b[1], 4))
+        elif b[0] == "eq":                 # centred by a tab stop, its number at the right one
+            equations += 1
+            p = d.add_paragraph()
+            room = d.sections[0].page_width - d.sections[0].left_margin - d.sections[0].right_margin
+            p.paragraph_format.tab_stops.add_tab_stop(room // 2, WD_TAB_ALIGNMENT.CENTER)
+            p.paragraph_format.tab_stops.add_tab_stop(room, WD_TAB_ALIGNMENT.RIGHT)
+            p.add_run("\t")
+            p._p.append(parse_xml(omml(parse(b[1]))))
+            if many:
+                p.add_run(f"\t({equations})")
+        elif b[0] == "img":
+            figures += 1
+            data, w, h = _print_ready(picture(b[2]))
+            p = d.add_paragraph()
+            p.alignment, p.paragraph_format.keep_with_next = WD_ALIGN_PARAGRAPH.CENTER, True
+            wide = min(6.0, w / 96, 7.5 * w / h)
+            p.add_run().add_picture(data, width=Inches(wide))
+            caption(_numbered(b[1], figures))
+        elif b[0] == "cap":
+            caption(b[1]).paragraph_format.keep_with_next = True
         elif b[0] == "p":
             fill(d.add_paragraph(), b[1])
         elif b[0] == "li":
@@ -166,7 +256,9 @@ def _pdf(path: Path, title: str, content: str):
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.platypus import PageBreak, Paragraph, Preformatted, SimpleDocTemplate, Spacer, Table, TableStyle
+    from reportlab.platypus import Image, KeepTogether, PageBreak, Paragraph, Preformatted, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    from .science_equations import _fonts, flowable, markup, parse
     font, bold = _pdf_fonts()
     blue = colors.HexColor("#" + ACCENT)
     body = ParagraphStyle("body", fontName=font, fontSize=10.5, leading=15, spaceAfter=7)
@@ -180,12 +272,34 @@ def _pdf(path: Path, title: str, content: str):
 
     def rich(text: str) -> str:
         wrap = {"b": "<b>{}</b>", "i": "<i>{}</i>", "c": '<font face="Courier">{}</font>', "": "{}"}
-        return "".join(wrap[s].format(escape(t)) for s, t in runs(text))
+        out = ""
+        for s, t in runs(text):
+            if s == "m":
+                out += f'<font face="{_fonts()[0]}">{markup(parse(t))}</font>'
+            else:
+                t = re.sub(r"(https?://[^\s<>]+?)(?=[.,;)]*(\s|$))", lambda m: f'<link href="{escape(m.group(1), quoted)}" color="#1F4E79">{m.group(1)}</link>', escape(t)) if s != "c" else escape(t)
+                out += wrap[s].format(t)
+        return out
+    quoted = {'"': "%22"}
     flow = [Paragraph(rich(title), heading(0))] if title else []
     width = A4[0] - 40 * mm
-    for b in blocks(content):
+    small = ParagraphStyle("caption", parent=body, fontSize=9, leading=12, alignment=1, textColor=colors.HexColor("#555555"), spaceAfter=10)
+    found = blocks(content)
+    figures = equations = 0
+    many = sum(b[0] == "eq" for b in found) > 1
+    for b in found:
         if b[0] == "h":
             flow.append(Paragraph(rich(b[2]), heading(b[1])))
+        elif b[0] == "eq":
+            equations += 1
+            flow.append(flowable(b[1], f"({equations})" if many else ""))
+        elif b[0] == "img":
+            figures += 1
+            data, w, h = _print_ready(picture(b[2]))
+            wide = min(width, w * 0.75, 200 * mm * w / h)
+            flow.append(KeepTogether([Image(data, wide, wide * h / w), Spacer(1, 4), Paragraph(rich(_numbered(b[1], figures)), small)]))
+        elif b[0] == "cap":
+            flow.append(Paragraph(rich(b[1]), ParagraphStyle("above", parent=small, spaceAfter=4, keepWithNext=1)))
         elif b[0] == "p":
             flow.append(Paragraph(rich(b[1]), body))
         elif b[0] in ("li", "ol"):
@@ -219,14 +333,14 @@ def slides_from(content: str) -> list[dict]:
     out: list[dict] = []
     for b in blocks(content):
         if b[0] == "break":
-            if out and (out[-1]["items"] or out[-1]["table"]):
-                out.append({"title": "", "items": [], "table": None, "notes": ""})
+            if out and (out[-1]["items"] or out[-1]["table"] or out[-1]["pictures"]):
+                out.append({"title": "", "items": [], "table": None, "notes": "", "pictures": []})
             continue
         if b[0] == "h" and b[1] <= 2 and not (out and not out[-1]["title"] and not out[-1]["items"]):
-            out.append({"title": _plain(b[2]), "items": [], "table": None, "notes": ""})
+            out.append({"title": _plain(b[2]), "items": [], "table": None, "notes": "", "pictures": []})
             continue
         if not out:
-            out.append({"title": "", "items": [], "table": None, "notes": ""})
+            out.append({"title": "", "items": [], "table": None, "notes": "", "pictures": []})
         cur = out[-1]
         if b[0] == "h":
             if not cur["title"]:
@@ -235,13 +349,17 @@ def slides_from(content: str) -> list[dict]:
                 cur["items"].append((0, f"**{b[2]}**"))
         elif b[0] == "table":
             cur["table"] = b[1]
+        elif b[0] == "img":
+            cur["pictures"].append((b[1], b[2]))
+        elif b[0] == "eq":
+            cur["items"].append((0, _formula(b[1])))
         elif b[0] == "p" and re.match(r"notes?:", b[1], re.I):
             cur["notes"] = _plain(b[1].split(":", 1)[1]).strip()
         elif b[0] in ("li", "ol"):
             cur["items"].append((b[1] if b[0] == "li" else 0, b[2] if b[0] == "li" else f"{b[1]}. {b[2]}"))
         else:
             cur["items"].append((0, b[1]))
-    return [s for s in out if s["title"] or s["items"] or s["table"]]
+    return [s for s in out if s["title"] or s["items"] or s["table"] or s["pictures"]]
 
 
 def _pptx(path: Path, title: str, content: str):
@@ -261,7 +379,7 @@ def _pptx(path: Path, title: str, content: str):
     def fill(p, text, size, color, bold=False):
         for style, t in runs(text):
             r = p.add_run()
-            r.text = t
+            r.text = _formula(t) if style == "m" else t
             r.font.size, r.font.color.rgb, r.font.name = Pt(size), color, "Calibri"
             r.font.bold, r.font.italic = bold or style == "b", style == "i"
 
@@ -284,8 +402,20 @@ def _pptx(path: Path, title: str, content: str):
         fill(box(s, 0.6, 0.4, 12.1, 0.85).paragraphs[0], sl["title"], 30, blue, True)
         size = 22 if len(sl["items"]) <= 6 else 18 if len(sl["items"]) <= 9 else 15
         top = 1.65
+        shown = [(c, picture(q)) for c, q in sl["pictures"][:2]]
+        half = 5.6 if shown and sl["items"] else 12.1               # text on the left, the picture beside it
+        for k, (cap, file) in enumerate(shown):
+            data, w, h = _print_ready(file)
+            x0 = 0.6 + (6.0 if sl["items"] else 0) + (0 if sl["items"] or len(shown) == 1 else k * 6.15)
+            room_w = 6.1 if sl["items"] or len(shown) == 2 else 12.1
+            room_h = (5.1 if len(shown) == 1 or not sl["items"] else 2.4) - (0.35 if cap else 0)
+            wide = min(room_w, room_h * w / h)
+            y0 = 1.65 + (k * 2.7 if sl["items"] else 0)
+            s.shapes.add_picture(data, Inches(x0 + (room_w - wide) / 2), Inches(y0), Inches(wide))
+            if cap:
+                fill(box(s, x0, y0 + wide * h / w + 0.05, room_w, 0.35).paragraphs[0], cap, 12, dark)
         if sl["items"]:
-            tf = box(s, 0.6, top, 12.1, 2.2 if sl["table"] else 5.3)
+            tf = box(s, 0.6, top, half, 2.2 if sl["table"] else 5.3)
             for n, (level, text) in enumerate(sl["items"]):
                 p = tf.paragraphs[0] if n == 0 else tf.add_paragraph()
                 p.space_after = Pt(9)
@@ -354,7 +484,7 @@ def free_name(p: Path) -> Path:
 @tool("make_document",
       "Create a Word (.docx), PDF (.pdf), PowerPoint (.pptx) or Excel (.xlsx) file; the ending of `path` decides. "
       "Word / PDF / PowerPoint: `content` in Markdown (# headings, - bullets, 1. lists, **bold**, | tables |, --- = "
-      "new page). PowerPoint: each '# heading' starts a slide with its bullets; 'Notes: ...' = speaker notes. "
+      "new page, pictures ![caption](C:\\path\\fig.png), formulas $E = m c^2$ in a line or $$\\sigma = \\frac{M c}{I}$$ on their own). PowerPoint: each '# heading' starts a slide with its bullets; 'Notes: ...' = speaker notes. "
       "Excel: `sheets` = [{name, rows}], the first row is the header, formulas start with '='. An existing file is "
       "kept (the new one gets a number) unless overwrite=true.",
       {"path": {"type": "string", "description": "e.g. Documents\\Report.docx; just a name goes to Documents"},
@@ -378,6 +508,12 @@ def make_document(ctx, path: str, title: str = "", content: str = "", sheets: li
             return "Error: give `sheets`: [{\"name\": \"Budget\", \"rows\": [[\"Item\", \"Cost\"], [\"Rent\", 500]]}]."
     elif not content.strip():
         return "Error: `content` is empty: write the whole document in Markdown."
+    if kind != ".xlsx":
+        gone = [b[2] for b in blocks(content) if b[0] == "img" and picture(b[2]) is None]
+        if gone:
+            return "Error: no picture file at " + "; ".join(gone) + ". Give the full path of a saved PNG or JPG (plot and data_analysis tell it), or leave the picture out."
+        if inside := [m.group(0) for b in blocks(content) if b[0] in ("p", "li") for m in _PICTURE.finditer(b[-1])]:
+            return f"Error: put the picture on a line of its own: {inside[0]}"
     p.parent.mkdir(parents=True, exist_ok=True)
     if p.exists() and overwrite:
         from send2trash import send2trash

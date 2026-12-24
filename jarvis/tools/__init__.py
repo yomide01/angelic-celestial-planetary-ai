@@ -138,6 +138,12 @@ GROUPS = {
                      r"timers?|wake me|countdown|snooze|in \d+ ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)|"
                      r"battery|charg\w+|plugged|process(es)?|task manager|running|cpu|ram|memory usage|slow|"
                      r"freez\w*|hang(s|ing)?|not responding|end task|kill|o'?clock|\d ?(am|pm))\b"),
+    "science": ("exact calculations with units, engineering checks, constants and materials, data analysis, plots, real papers",
+                r"\b(calculat\w*|comput(e|ing)|solve|equations?|formulas?|integra(l|te)|derivative|differentiate|matrix|algebra|geometry|"
+                r"maths?|mathematic\w*|statistic\w*|probability|standard deviation|regression|correlat\w*|physics|chemistry|chemical|biology|molar|"
+                r"scien(ce|tist|tific)|engineer(ing)?|convert|units?|stress|torque|beams?|bolts?|gears?|shafts?|pressure|velocity|voltage|"
+                r"resistors?|capacitors?|circuits?|concrete|steel|alumini?um|density|melting|boiling|element|constant|plot|graph|histogram|"
+                r"data ?sets?|csv|citations?|cite|references|doi|journal|papers?|literature|peer.?reviewed)\b|\d\s*[-+*/^x×÷]\s*\d|\bsquare root\b"),
     "skills": ("skills from GitHub: find, check, install and use them",
                r"\b(skills?|plug-?ins?|add-?ons?|(new|extra) abilit(y|ies)|(from|on|off) github|github (skill|tool|project)s?)\b"),
     "self": ("the user's day (what they did, how long); being quiet; about yourself: status, lessons / rules you follow, new skills, forgetting memories, your ears and "
@@ -199,7 +205,7 @@ def use_tools(ctx, set: str):
 # How long a tool may run before the agent gives up on it (seconds). Long-running tools get more.
 TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "browser": 150, "find_files": 150, "market": 480,
             "google": 330, "look_at_screen": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120,
-            "ask_user": 660, "code_agent": 4000, "subagents": 3000, "windows_skills": 620, "video": 2400, "blender": 22000, "code_check": 600, "computer": 90}
+            "ask_user": 660, "code_agent": 4000, "subagents": 3000, "windows_skills": 620, "video": 2400, "blender": 22000, "code_check": 600, "computer": 90, "papers": 240}
 
 
 def _timeout(name: str, args: dict) -> float:
@@ -225,7 +231,7 @@ def _record(ctx: ToolContext, name: str, args: dict, tier: str, status: str, out
 
 
 # Tools that only look and don't share a window, page or device: several of them can run at the same time.
-PARALLEL = {"list_folder", "read_file", "find_files", "laptop_info", "web_search", "read_webpage", "recall"}
+PARALLEL = {"list_folder", "read_file", "find_files", "laptop_info", "web_search", "read_webpage", "recall", "calculate", "engineering", "science_data", "papers"}
 
 
 def only_looks(name: str, args: Any) -> bool:
@@ -387,7 +393,7 @@ def load_builtin_tools():
     from . import apps, browser, files, memory_tools, orchestration, power, screen, selftools, shell, system, web  # noqa: F401,E501
     import importlib
     for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "pc_settings", "desktop", "productivity",
-                "computer", "code_agent", "documents", "subagents", "windows_skills", "video", "blender", "github_skills"):  # optional: a missing package mustn't stop Junior
+                "computer", "code_agent", "documents", "subagents", "windows_skills", "video", "blender", "github_skills", "science"):  # optional: a missing package mustn't stop Junior
         try:
             importlib.import_module(f"{__name__}.{mod}")
         except Exception as e:
