@@ -38,16 +38,19 @@ def self_status(ctx):
     return "\n".join(lines)
 
 
-_BODY = {"orb": "turn into the orb", "figure": "turn into the angel", "stay still": "stay still", "move again": "you can move", "leave me alone": "leave me alone",
-         "wave": "wave", "fly around": "fly around", "sit": "sit down", "stand": "stand up", "dance": "dance", "stretch": "stretch", "come here": "come here", "go to the corner": "go away",
+_BODY = {"orb": "turn into the orb", "figure": "turn into the angel", "stay still": "stay still", "move again": "you can move freely", "leave me alone": "leave me alone",
+         "wave": "wave", "fly around": "fly around", "sit": "sit down", "sit and read": "sit down reading", "sleep there": "stay there and sleep",
+         "go to the left": "go to the left side", "go to the right": "go to the right side", "go to the middle": "go to the middle", "go to the top left corner": "go to the top left corner",
+         "go to the top right corner": "go to the top right corner", "stand": "stand up", "dance": "dance", "stretch": "stretch", "come here": "come here", "go to the corner": "go to the corner",
          "do a trick": "do a trick", "loop": "do a loop", "spin": "spin", "bow": "bow", "laugh": "laugh", "clap": "clap", "salute": "salute", "flex": "flex", "magic": "do some magic", "meditate": "meditate",
          "fight": "fight", "guard your home": "guard your home", "act scared": "act scared", "stop watching the screen": "stop watching my screen", "watch the screen": "watch my screen"}
 
 
 @tool("my_body", "Your own body on the user's screen: turn into the orb or back into the floating figure, move, hold still. Use it for anything they "
-      "ask about how YOU look or move there (\"be an orb\", \"stop walking about\").",
-      {"do": {"type": "string", "enum": list(_BODY)}}, ["do"])
-def my_body(ctx, do: str):
+      "ask about how YOU look or move there (\"be an orb\", \"stop walking about\"). A place or a pose is KEPT until its time is up or they let you move; "
+      "several calls add up (go to the corner, then meditate = meditating in the corner). Tell the user what the result says, nothing more.",
+      {"do": {"type": "string", "enum": list(_BODY)}, "for_minutes": {"type": "number", "description": "for a place, a pose or staying still: how long, if they said so (2 hours = 120)"}}, ["do"])
+def my_body(ctx, do: str, for_minutes: float = 0):
     he = ctx.extra.get("character")
     if he is None:
         return "Error: my figure isn't running right now, so I'm the orb."
@@ -55,7 +58,11 @@ def my_body(ctx, do: str):
         return "Error: do is one of " + ", ".join(_BODY)
     if he.form != "man" and do not in ("orb", "figure", "leave me alone", "stop watching the screen", "watch the screen"):
         he.heard(_BODY["figure"])
-    return he.heard(_BODY[do]) or "That's how I am already."
+    from .. import orders
+    said = _BODY[do]
+    if for_minutes and orders.parse(said):
+        said += f" for {round(float(for_minutes) * 60)} seconds"
+    return he.heard(said) or "That's how I am already."
 
 
 def _skill_preview(a, ctx):

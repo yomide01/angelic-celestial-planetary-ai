@@ -143,7 +143,17 @@ def _folder(run, m):
 def _stop_watch(run, m):
     import sys
     eyes = sys.modules.get("jarvis.tools.eyes")
-    return "Okay, I've stopped watching. Here comes what I saw." if eyes is not None and eyes.stop_watch() else None
+    if eyes is None:
+        return None
+    guard = eyes._watch.get("guard")
+    return ("Okay, I've stopped guarding." if guard else "Okay, I've stopped watching. Here comes what I saw.") if eyes.stop_watch() else None
+
+
+def _guard(run, m):
+    """"Alert me when someone else comes close to my laptop": his eyes stay open, offline, and he rings."""
+    if re.search(r"\b(?:email|e-mail|mail|message|chat|call|online|website|app|file|folder)s?\b", run.text, re.I):
+        return None
+    return _told(run("eyes", {"action": "guard"}))
 
 
 def _care(run, m):
@@ -345,7 +355,9 @@ RULES: list[tuple[str, object]] = [
      r"using|thinking|working|on|with))*|(?:which|what)(?:'s| is| are)? (?:the )?(?:your |ur )?(?:current )?(?:ai |language )?(?:model|brain|"
      r"llm)s?(?: (?:do you use|do you run on|are you|you use|you are using|you're using|you run on|you're on))?(?: (?:right )?now)?|"
      r"what (?:are you running on|do you run on|powers you))", _model),
-    (r"stop (?:watching|the watch|your watch)(?: (?:me|us|the room|the door))?|(?:end|cancel) the watch", _stop_watch),
+    (r"(?:sound (?:an|the) alarm|(?:alert|warn|wake|tell|notify|call) me(?: up)?)(?: loudly)? (?:when|if|once|as soon as) (?:some(?:one|body)|any(?:one|body)|a (?:person|stranger|thief)|my \w+)(?: else)? "
+     r"(?:comes?|gets?|goes|walks?|is|enters?|touch(?:es)?|approach(?:es)?|sits?)\b[^.!?]*(?:[.!?].*)?", _guard),
+    (r"stop (?:watching|the watch|your watch|guarding(?: my (?:laptop|room))?|the guard)(?: (?:me|us|the room|the door))?|(?:end|cancel) the watch", _stop_watch),
     (rf"(?:what(?:'s| is)?|check) {MY}(?:storage|disk space|free space)(?: (?:like|left|status))?", _disk),
     # not "what is RAM?" (a lesson) nor "what's your memory" (mine, not the laptop's)
     (r"(?:(?:what(?:'s| is)|check|show) )?(?:the |my |this |your )?(?:ram|memory|cpu) (?:usage|use)|(?:check|how much) (?:the |my )?(?:ram|memory|cpu)|"
@@ -450,7 +462,7 @@ def find(text: str):
         m = pat.fullmatch(text or "")
         if m:
             return fn, _Match(m)
-    t = _clean(text)
+    t = re.sub(r"(\d)\s*e\.?\s?m\b\.?", r"\1 am", _clean(text))                  # "251 E.M.": a.m., misheard
     if not t or len(t) > 160 or "\n" in (text or "").strip():
         return None
     for pat, fn in _COMPILED:

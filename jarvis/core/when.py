@@ -106,6 +106,9 @@ def parse(text: str, now: datetime | None = None) -> datetime:
     t = (text or "").strip().lower()
     if not t:
         raise ValueError("no time given")
+    t = re.sub(r"(\d)\s*([ap])\.?\s?m\b\.?", r"\1 \2m", re.sub(r"(\d)\s*e\.?\s?m\b\.?", r"\1 am", t))         # "251 E.M.": how a.m. is often heard
+    t = re.sub(r"(?:^|(?<=\b(?:at|by) )|(?<=\bfor ))(\d{1,2})[. ]?([0-5]\d)(?= [ap]m\b|$)(?!\s*(?:%|minutes?|hours?|seconds?))",
+               lambda m: f"{int(m[1])}:{m[2]}" if int(m[1]) < 24 else m[0], t)                       # "251", "2.51 am", "2 51": a clock time, no number of minutes
     if t.isdigit() and len(t) <= 4:      # a bare "10": minutes or o'clock? Guessing wrong is worse than asking
         raise ValueError(f"'{text}' is ambiguous: say 'in {t} minutes' or 'at {t}:00'")
     rel = re.search(r"\b(in|after)\s+(.+)", t)

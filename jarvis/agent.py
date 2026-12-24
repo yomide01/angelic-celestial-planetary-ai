@@ -471,6 +471,15 @@ class Agent:
         self._now[small] = "[The situation, from the system (not the user's words):\n" + "\n".join(parts) + "]"
         return self._now[small]
 
+    def _posing(self, text: str) -> bool:
+        """"I'm in the corner, meditating", "I'm on high alert", with no order kept and no watch running: he isn't."""
+        import sys
+        from . import orders
+        if not orders.poses(text):
+            return False
+        he, eyes = self.ctx.extra.get("character"), sys.modules.get("jarvis.tools.eyes")
+        return not (getattr(he, "order", None) or eyes is not None and eyes._watch)
+
     def _what_changed(self) -> str:
         """A line for under the latest result when another window came to the front, or a good while has passed."""
         if not self._now:
@@ -1001,7 +1010,7 @@ class Agent:
             acts = self.db.actions(self.task_id)
             did = any(x["tool"] not in orch.BOOKKEEPING and x["status"] == "ok" for x in acts)
             if not self.cancel.is_set() and (
-                    orch.made_up(user_text, self.db.steps(self.task_id), acts, text, must_look(user_text)) or not did and
+                    orch.made_up(user_text, self.db.steps(self.task_id), acts, text, must_look(user_text)) or not did and self._posing(text) or not did and
                     invented_prices(text, original + "\n" + "\n".join(str(h.get("content")) for h in history))):
                 log_.info("%s reported work that nobody did", brain.model)
                 if len(fakers) < 3 and brain.model not in fakers:

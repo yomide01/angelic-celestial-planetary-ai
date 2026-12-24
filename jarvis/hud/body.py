@@ -28,6 +28,7 @@ LRESULT = ctypes.c_ssize_t
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
 LOOKS = {"guard": "guard", "fight": "guard", "scared": "scared", "hide": "scared", "sweep": "care", "meditate": "calm", "magic": "think"}      # moves with a colour of their own
 HOLDS = {"listening": "listen", "thinking": "think", "speaking": "talk", "asking": "ask"}
+POSES = {"": ("stand", ""), "sit": ("sit", ""), "read": ("sit", "read"), "meditate": ("stand", "meditate"), "sleep": ("sleep", ""), "lean": ("lean", "")}      # an order: posture, gesture
 MARGIN = 22                       # cells between his middle and the edge of the screen
 
 
@@ -219,6 +220,8 @@ class Body:
         self.vx = self.vy = self.curl = 0.0               # how he is flying: px a second, and which way the arc bends
         self.free, self.roam_at, self.path = 0, 0.0, None  # 0 he keeps his place, 1 he drifts where he isn't in the way, 2 the whole screen is his
         self.plan: collections.deque = collections.deque()
+        self.post: dict | None = None                     # an order he keeps: {"place", "pose"}; he goes back to it after everything else
+        self.post_at, self.post_told = (0.0, 0.0), None
         self.frames = self.drawn = 0
         self.busy_ms = 0.0
         self.thread: threading.Thread | None = None
@@ -264,6 +267,33 @@ class Body:
         self.actor.level = float(v)                       # (a plain number: read by the thread at its next frame)
         if v > 0.05:
             self._tell("level")
+
+    def stay(self, post: dict | None):
+        """An order: be there, like that, until told otherwise (None: free again)."""
+        if post != self.post_told:
+            self.post_told = post and dict(post)
+            self._tell("post", post and dict(post))
+
+    def keeps(self) -> tuple[bool, str]:
+        """Is he really there and like that? And where he is, in words: from his body, not from what was asked."""
+        if not self.seen or not hasattr(self, "area"):
+            return False, "not on the screen"
+        l, t, r, bottom = self.area
+        k, up = (self.x - l) / max(1, r - l), (bottom - self.y) / max(1, bottom - t)
+        side = "left" if k < 0.3 else "right" if k > 0.7 else "middle"
+        where = f"in the {'top' if up > 0.55 else 'bottom'} {side} corner" if side != "middle" and (up > 0.55 or up < 0.2) else f"on the {side} side" if side != "middle" else "in the middle"
+        there = bool(self.post) and self.target is None and math.hypot(self.x - self._inside(self.post_at[0]), self.high - self.post_at[1]) < 12 * self.px
+        a = self.actor
+        return there and (bool(self.hold_as) or (a.posture, a.gesture) == POSES[self.post["pose"]]), where
+
+    def revive(self) -> bool:
+        """He couldn't be drawn and gave up: once more, because they asked for him. False if he is still trying by himself."""
+        if self.thread and self.thread.is_alive():
+            return False
+        self.able = True
+        self.start("man")
+        self._changed()
+        return True
 
     def settle(self, corner: bool = False):
         self._tell("plan", ([{"do": "walk", "to": "corner", "for": 6}] if corner else []) + [{"do": "sit", "for": 1}], None, None)
@@ -368,7 +398,17 @@ class Body:
     # ── notes ──
     def _note(self, kind: str, *a):
         act = self.actor
-        if kind == "plan":
+        if kind == "post":
+            was, self.post = self.post, a[0]
+            self.plan.clear()
+            self.acting, self.target, self.step_end = False, None, 0.0
+            if self.post:
+                at = self.post_at if was and was["place"] == self.post["place"] else (self.x, self.high) if not self.post["place"] else self._post_spot(self.post["place"])
+                self.post_at = (at[0], 0.0) if self.post["pose"] == "sleep" else at
+            elif not self.hold_as and not self.drag:
+                act.set("stand", "", "")
+                self.roam_at = time.perf_counter() + 1.5
+        elif kind == "plan":
             steps, mood, energy = a
             act.mood = act.mood if mood is None else mood
             act.energy = act.energy if energy is None else energy
@@ -382,6 +422,8 @@ class Body:
             if a[0] == self.hold_as:
                 return
             self.hold_as = a[0]
+            if self.post and self.target is None and a[0] in ("", "listen", "think", "type") and self.post["pose"] in ("meditate", "sleep", "read") and act.gesture in ("", POSES[self.post["pose"]][1]):
+                return                                    # he listens and thinks in his pose; only his colour shows it
             self.plan.clear()
             self.acting, self.target = False, None
             if act.posture in ("walk", "sleep", "lean") and a[0]:
@@ -405,7 +447,7 @@ class Body:
             self.said_at = round(self.x), round(self.y)
             self._place_words(w, h, self.words)
             self.talk.show(True)
-        elif kind == "aside":
+        elif kind == "aside" and not self.post:
             self.plan.clear()
             self.acting, self.step_end = False, 0.0
             self._walk_to(*a)
@@ -485,6 +527,8 @@ class Body:
         spent = time.perf_counter() - now
         self.busy_ms += spent * 1000
         lively = moving or turning or self.target is not None or a.gesture or a.t - a.landed < 1 or a.t - a.t_posture < 1.5
+        if self.post and not moving and not turning and a.gesture == POSES[self.post["pose"]][1] and a.t - a.t_gesture > 3:
+            lively = False                                # hours in one pose: half the pictures will do
         return max(0.004, (0.042 if lively else 0.2 if asleep else 0.083) - spent)     # 24, 5 or 12 pictures a second
 
     def _put(self, picture):
@@ -541,6 +585,31 @@ class Body:
             self.path, self.x, self.y = None, s["x"], s["y"]
             self.vx = self.vy = 0.0
         return True
+
+    def _keep_post(self, a: pixel.Actor):
+        """Where he was told to be, as he was told to be."""
+        if self._walk_to(*self.post_at):
+            return
+        posture, gesture = POSES[self.post["pose"]]
+        if (a.posture, a.gesture) != (posture, gesture):
+            a.set(posture, gesture, "")
+            a.gaze = (0.0, 0.0)
+
+    def _post_spot(self, place: str) -> tuple:
+        """(x, how high) for "corner", "top left corner", "right", "middle"... Without a side: the nearest corner that is free."""
+        l, _, r, _ = self.area
+        left, right, top = self._inside(l), self._inside(r), self._top()
+        if "other" in place:
+            return (right if self.x < (l + r) / 2 else left), 0.0
+        x = left if "left" in place else right if "right" in place else None
+        high = top if "top" in place else 0.0 if "corner" in place or "bottom" in place else min(self.high, top / 2)
+        if x is not None:
+            return x, high
+        if "corner" not in place:
+            return ((l + r) / 2 if "middle" in place else self.x), top * 0.45 if place == "middle" else high
+        zones = [z for z in self.blocked() if z]
+        spots = [(x, h) for h in ((top,) if "top" in place else (0.0,) if "bottom" in place else (0.0, top)) for x in (left, right)]
+        return min(spots, key=lambda s: (any(hits(self.rect(*s), z) for z in zones), s[1] > 0 and "top" not in place, abs(s[0] - self.x)))
 
     def _roam(self, now: float):
         """Nothing to do: he drifts about, wherever he is welcome."""
@@ -604,6 +673,8 @@ class Body:
                     a.set("stand")
                 a.gaze = (0.0, 0.0) if self.private() else tuple(v * 0.45 for v in self._towards("window"))
                 self.roam_at = max(self.roam_at, now + 4)
+            elif self.post:
+                self._keep_post(a)
             else:
                 self._roam(now)
             return
@@ -773,6 +844,7 @@ class Body:
                 if self.drag:
                     self.drag, self.high = None, float(self.area[3]) - self.y      # he floats: he stays where he is put, for a good while
                     self.roam_at = time.perf_counter() + 180
+                    self.post_at = (self.x, self.high)            # under an order: from now on there
                     self.actor.set("stand", self.hold_as)
                     self.keep(self.x)
                     threading.Thread(target=self.event, args=("carried",), daemon=True).start()
@@ -861,7 +933,7 @@ class Body:
 
     def _keep_clear(self, zones: list):
         here = self.target if self.target is not None else self.x
-        if not any(hits(self.rect(here), z) for z in zones):
+        if self.post or not any(hits(self.rect(here), z) for z in zones):
             if self.tucked:
                 self.tucked = False
                 self._tell("show")

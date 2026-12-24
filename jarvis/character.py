@@ -22,6 +22,7 @@ import re
 import threading
 import time
 
+from . import orders
 from .config import DATA
 from .core.redact import redact
 from .initiative import HIDDEN, PRIVATE, _write, clean, span
@@ -64,7 +65,9 @@ COMMANDS = [(k, re.compile(_ME + "(?:" + p + ")" + _END, re.I)) for k, p in (
     ("orb", _TURN + r"(?:orbs?|dot|ball|circle|sphere)(?: form| shape| mode)?(?: again)?|(?:become|be) (?:the |an |your )?(?:\w+ )??(?:orb|dot|ball)(?: again)?|"
             r"(?:show|bring back|give me|use|i want|i prefer) (?:me )?(?:the|your|an)? ?(?:\w+ )??orb(?: back| again)?|(?:remove|hide|close|stop) (?:the|your|this) "
             r"(?:\w+ ){0,2}?(?:character|pixel man|figure|angel)"),
-    ("still", r"(?:be|stay|keep|sit|stand) still|(?:stop|quit) (?:moving|walking|fidgeting|dancing)(?: around)?|don'?t move(?: around)?|freeze"),
+    ("quit", r"(?:close|quit|exit|shut ?down|turn off|switch off|kill|end) (?:your ?self|ur ?self|u(?:r|re)?self|(?:your|ur) (?:own )?(?:app(?:lication)?|program)(?: \(?you\)?)?|(?:the |my |aat )*(?:ai )?(?:assistant|junior)"
+             r"(?: (?:ai|assistant|bot|app(?:lication)?|program))*(?: ?\(?(?:you|yourself)\)?)?)"),
+    ("restart", r"(?:restart|reboot|reload|refresh|relaunch) (?:your ?self|ur ?self|(?:your|ur) (?:app(?:lication)?|program)|(?:the |my |aat )*(?:ai )?(?:assistant|junior)(?: (?:bot|app))*)"),
     ("alone", r"leave me(?: alone)?(?: (?:to work|in peace))?|(?:don'?t|do not|stop) (?:disturb|distract|bother)(?:ing)? me|give me (?:some )?space"),
     ("free", r"(?:you (?:can|may) )?(?:move|walk)(?: around)?(?: again)?|(?:be yourself|feel free|loosen up)(?: again)?|you'?re free"),
     ("thinking", r"what(?:'s| is| are)(?: you)? (?:thinking(?: about| of)?|on your mind|wondering(?: about)?)|a penny for your thoughts|"
@@ -78,12 +81,12 @@ COMMANDS = [(k, re.compile(_ME + "(?:" + p + ")" + _END, re.I)) for k, p in (
     ("trick", r"(?:do|show me|give me) (?:a |some |your |another )?(?:tricks?|moves?|stunts?)|entertain me"),
     ("loop", r"(?:do |make )?(?:a )?(?:loop(?: the loop)?|(?:back ?)?flip|somersault)"), ("spin", r"(?:do a )?(?:spin|twirl)(?: (?:a)?round)?"),
     ("bow", r"(?:take |do )?(?:a )?bow"), ("laugh", r"laugh"), ("clap", r"clap(?: (?:for me|your hands))?"), ("salute", r"salute(?: me)?"), ("flex", r"flex(?: your muscles)?|show me your muscles"),
-    ("magic", r"(?:do |show me )?(?:some )?magic(?: trick)?"), ("meditate", r"meditate"), ("fight", r"(?:let'?s )?(?:fight|box)(?: me)?"), ("guard", r"(?:guard|protect|defend) (?:your|ur) ?(?:self|home|folder|files|house)"),
+    ("magic", r"(?:do |show me )?(?:some )?magic(?: trick)?"), ("fight", r"(?:let'?s )?(?:fight|box)(?: me)?"), ("guard", r"(?:guard|protect|defend) (?:your|ur) ?(?:self|home|folder|files|house)"),
     ("scared", r"(?:act |be |look )(?:scared|afraid|frightened)"),
     ("wave", r"wave(?: (?:at|to) (?:me|us|the camera))?"),
-    ("sit", r"sit(?: down)?|have a seat|take a seat"), ("stand", r"stand(?: up)?|get up"),
+    ("stand", r"stand(?: up)?|get up"),
     ("dance", r"dance(?: for me)?"), ("stretch", r"stretch(?: your ?self)?"),
-    ("come", r"come (?:here|closer|over)(?: to me)?"), ("goaway", r"(?:move|go) (?:away|aside|to the corner)|step aside|get out of (?:the|my) way"))]
+    ("come", r"come (?:here|closer|over)(?: to me)?"), ("goaway", r"(?:move|go) (?:away|aside)|step aside|get out of (?:the|my) way"))]
 
 
 def _ago(s: float) -> str:
@@ -174,6 +177,8 @@ class Character:
         self.said: list[list] = []                      # his bubbles: [when, text]
         self.thoughts: list[float] = []                 # when a model was asked
         self.form, self.still_until = "man" if self.cfg.get("character", True) else "orb", 0.0
+        self.order: dict | None = None                  # what he was told to do with himself: {"place", "pose", "until" (None: until told otherwise), "at"}
+        self.last_said, self.last_said_at = "", 0.0     # the last thing asked of his body, for "you didn't"
         self._load(now)
         self.attention: dict = {"on": "", "since": now, "why": ""}
         self.arrived = {"at": now, "waved": False, "why": "I had just started up and you were here"}
@@ -208,6 +213,9 @@ class Character:
             self.thoughts = [float(t) for t in k["thoughts"]]
             self.form = k["form"] if k["form"] in ("man", "orb") and self.cfg.get("character", True) else self.form
             self.still_until = float(k["still_until"])
+            o = k.get("order")
+            if isinstance(o, dict) and {"place", "pose", "until", "at"} <= set(o) and o["pose"] in ("", *orders.POSES):
+                self.order = o
         except FileNotFoundError:
             pass
         except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
@@ -225,7 +233,7 @@ class Character:
             _write(self.file, {"energy": self.energy, "mood": self.mood, "curiosity": self.curiosity, "close": self.close, "at": self.at,
                                "wonders": self.wonders, "marks": self.marks[-60:], "known": self.known, "taste": self.taste,
                                "log": list(self.log), "did": self.did, "said": self.said, "thoughts": self.thoughts, "form": self.form,
-                               "still_until": self.still_until})
+                               "still_until": self.still_until, "order": self.order})
 
     # ── the state ──
     def _state(self) -> dict:
@@ -663,7 +671,56 @@ class Character:
 
     @property
     def still(self) -> bool:
-        return self.clock() < self.still_until
+        return self.order is not None or self.clock() < self.still_until
+
+    # ── orders about himself: kept until their time is up or he is let go ──
+    def _obey(self, o: orders.Order) -> str:
+        """A new order. What it doesn't mention stays as the last one said: "stay put", then "go to the corner", then "sit"."""
+        now, old = self.clock(), self.order or {}
+        until = now + o.seconds if o.seconds else None if o.stay or old and old["until"] is None else max(old.get("until") or 0.0, now + 3600)
+        self.order = {"place": o.place or old.get("place", ""), "pose": o.pose or old.get("pose", ""), "until": until, "at": now}
+        self.still_until, self.reacting = 0.0, None
+        self._note("felt", "under orders", f"you told me to {self._told_to()}")
+        if self.body:
+            self.body.stay(self._post())
+        self.save()
+        p, pose = o.place, self.order["pose"]
+        what = " and ".join(x for x in (f"going to the {p}{'' if p.endswith('corner') or p in ('middle', 'top', 'bottom') else ' side'}" if p else "", orders.POSES.get(pose, "") if o.pose or not p else "") if x) or "staying right here"
+        return f"{what[0].upper()}{what[1:]}. I'll stay like that {self._until()}."
+
+    def _post(self) -> dict | None:
+        return {"place": self.order["place"], "pose": self.order["pose"]} if self.order else None
+
+    def _told_to(self) -> str:
+        o = self.order
+        return " and ".join(x for x in (f"be {'in' if o['place'].endswith('corner') or o['place'] == 'middle' else 'at'} the {o['place']}" if o["place"] else "", {"sit": "sit", "read": "sit and read", "meditate": "meditate", "sleep": "sleep", "lean": "lean back"}.get(o["pose"], "")) if x) or "stay where I am"
+
+    def _until(self) -> str:
+        t = self.order["until"]
+        if t is None:
+            return "until you say \"you can move\""
+        return f"until {datetime.datetime.fromtimestamp(t):%H:%M} ({span(max(1, t - self.clock() + 0.5))}), or until you say \"you can move\""
+
+    def let_go(self, why: str):
+        """The order is over: he does as he likes again."""
+        if self.order:
+            self.order = None
+            self._note("felt", "free again", why)
+        self.still_until = 0.0
+        if self.body:
+            self.body.stay(None)
+        self.save()
+
+    def truth(self) -> tuple[bool, str]:
+        """What he is really doing about the order he has: (is it so, in words). From his body, not from what he said."""
+        if not self.order:
+            return False, "Nobody told me to stay anywhere, so I'm free to move."
+        if self.form != "man" or not self.body:
+            return self.body is None, f"I was told to {self._told_to()}, {self._until()}."
+        ok, where = self.body.keeps()
+        if ok:
+            return True, f"I'm {where}, {orders.POSES.get(self.order['pose'], 'staying put')}, {self._until()}."
+        return False, f"I'm {where}, on my way: I was told to {self._told_to()}, {self._until()}."
 
     def tick(self, s: dict | None = None) -> tuple | None:
         """One moment of his life. Returns what he did, if anything."""
@@ -674,7 +731,12 @@ class Character:
             s["quiet_hours"] = in_hours(self.cfg.get("quiet_hours", "23:00-07:00"), datetime.datetime.fromtimestamp(now)) and s.get("stretch", 0) < 1200     # up and working: it isn't night for you
             self._settle(now)
             self._notice(s)
+            if self.order and self.order["until"] is not None and now >= self.order["until"]:
+                did = self._told_to()
+                self.let_go("the time you gave me was up")
+                self.to_tell = f"Time's up: I was told to {did}, and I did."
             if self.body:
+                self.body.stay(self._post())
                 flat = s.get("battery", 100) < 15 and not s.get("plugged", True)
                 self.body.free = 0 if self.still or s["hidden"] or s["locked"] or flat or not self.cfg.get("fly_freely", True) else 1 if s["here"] and s["idle"] < 20 else 2
             if self.to_tell and s["here"] and self.may_remark(s):
@@ -688,7 +750,7 @@ class Character:
             self.urgent = False
             if self.reacting:
                 (name, steps, why, until), self.reacting = self.reacting, None
-                if now <= until and (not self.still or name in ("wave", "look away")):
+                if now <= until and (not self.still or name in ("wave", "look away") and (self.order or {}).get("pose") not in ("meditate", "sleep")):
                     return self.act(name, steps, why)
             if self.still:
                 return None
@@ -875,6 +937,8 @@ class Character:
         with self.lock:
             e = self._last("did")
             return (f"Your own state (true, from your log; let it colour your tone, don't recite it): {self.words()}."
+                    + (f" ON ORDERS: {self.truth()[1]} That is really being kept, so you may say so." if self.order else
+                       " Nobody has told you to stay or sit anywhere. If they do, my_body does it and keeps it up; never say you're doing it without having called it.")
                     + (f" On screen you're a floating, winged figure of white pixel dust whose colour follows your work; the last thing you did there: {e['text']}, because {e['why']}." if self.form == "man" and e else
                        " On screen you're the orb." if self.form == "orb" else ""))
 
@@ -882,9 +946,32 @@ class Character:
     def heard(self, text: str) -> str | None:
         """A request about himself (his form, being still, what he thinks): done here at once. Returns the answer, or None for a brain."""
         text = text or ""
+        got = self._heard(text)
+        if got is None and len(text) <= 70:
+            meant = orders.tidy(text)                          # "change tp an angel"
+            got = self._heard(meant) if meant != text else None
+        return got
+
+    def _heard(self, text: str) -> str | None:
         cmd = next((k for k, p in COMMANDS if p.match(text)), None) if len(text) <= 90 else None
-        if cmd is None or self.form != "man" and cmd not in ("man", "orb", "alone", "thinking", "watch", "nowatch"):
+        order = orders.parse(text) if cmd is None or cmd == "goaway" else None
+        if cmd == "goaway":
+            order = orders.Order(place="corner")
+        elif cmd is None and order is None:
+            return self._answer_back(text)
+        if order or cmd in ("man", "orb", "stand", "free", "come", "fly", "dance", "wave"):
+            self.last_said, self.last_said_at = text, self.clock()
+        if self.form != "man" and cmd not in ("man", "orb", "alone", "thinking", "watch", "nowatch", "quit", "restart"):
             return None
+        if order:
+            with self.lock:
+                return self._obey(order)
+        if cmd in ("quit", "restart"):
+            if self.hud is None or not hasattr(self.hud, cmd):
+                return None
+            log.info("asked to %s", cmd)
+            threading.Timer(2.5, self.hud.quit if cmd == "quit" else lambda: self.hud.restart("you asked for it")).start()
+            return "Closing. Open me again with my icon on the desktop." if cmd == "quit" else "Restarting. I'm back in half a minute."
         with self.lock:
             now, mind = self.clock(), self.hud.ctx.extra.get("initiative") if self.hud else None
             if cmd == "thinking":
@@ -900,46 +987,76 @@ class Character:
                     self.form = cmd
                     return "I'm already the orb." if cmd == "orb" else "This is me already."
                 if cmd == "man" and self.body and not self.body.able:
-                    return "I can't draw my pixel self right now, so I'll stay the orb."
+                    self.form = cmd
+                    self.save()
+                    return "I couldn't be drawn, so I'm trying again now." if self.body.revive() else "I'm having trouble being drawn; I'm trying again by myself, give me a minute."
                 self.form = cmd
+                if cmd == "orb" and self.order:
+                    self.let_go("you wanted the orb")
                 self._note("felt", "like changing", f"you asked me to be the {'orb' if cmd == 'orb' else 'angel'}")
                 self.act_until = now + 2.5
                 self.save()
                 if self.body:
                     self.body.become(cmd)
                 return "Back to the orb." if cmd == "orb" else "Here I am."
-            if cmd in ("still", "alone"):
-                self.still_until = now + (3 if cmd == "alone" else 8) * 3600
+            if cmd == "alone":
+                self.let_go("you want to be left alone")
+                self.still_until = now + 3 * 3600
                 self.reacting = None
-                if cmd == "alone" and mind:
+                if mind:
                     mind.quiet_until = now + 3 * 3600
-                self._note("felt", "asked to be " + ("quiet" if cmd == "alone" else "still"), "you told me so")
+                self._note("felt", "asked to be quiet", "you told me so")
                 if self.body and self.form == "man":
-                    self.body.settle(corner=cmd == "alone")
+                    self.body.settle(corner=True)
                 self.save()
-                return ("I'll keep out of your way and say nothing on my own for three hours." if cmd == "alone" else
-                        "I'll stay put. Say \"you can move\" when you want me livelier.")
+                return "I'll keep out of your way and say nothing on my own for three hours."
             if cmd == "free":
                 if not (self.still or mind and now < mind.quiet_until):
                     return None
-                self.still_until = 0.0
+                self.let_go("you said I can move")
                 if mind:
                     mind.quiet_until = 0.0
                 self.save()
                 return "Good, I'll stretch my legs."
-            steps = {"wave": [{"do": "wave", "for": 3}], "sit": [{"do": "sit", "for": 8}], "stand": [{"do": "stand"}], "dance": [{"do": "sway", "for": 8}, {"do": "celebrate"}],
+            steps = {"wave": [{"do": "wave", "for": 3}], "stand": [{"do": "stand"}], "dance": [{"do": "sway", "for": 8}, {"do": "celebrate"}],
                      "stretch": [{"do": "stretch"}], "come": [{"do": "walk", "to": "pointer"}, {"do": "look", "to": "user"}],
-                     **{k: [{"do": k}] for k in ("loop", "spin", "bow", "laugh", "clap", "salute", "flex", "magic", "meditate")},
+                     **{k: [{"do": k}] for k in ("loop", "spin", "bow", "laugh", "clap", "salute", "flex", "magic")},
                      "trick": [{"do": self._least_used("loop", "spin", "magic")}, {"do": self._least_used("flex", "clap", "laugh")}, {"do": "bow"}],
                      "fight": [{"do": "fight", "to": "pointer"}, {"do": "laugh"}], "guard": [{"do": "guard", "to": "window", "for": 6}], "scared": [{"do": "scared"}, {"do": "hide"}],
-                     "goaway": [{"do": "walk", "to": "corner"}],
                      "fly": [{"do": "walk", "to": "top"}, {"do": "loop"}, {"do": "walk", "to": "left"}, {"do": "walk", "to": "middle"}, {"do": "look", "to": "user"}]}[cmd]
+            if self.order and cmd in ("stand", "come", "fly"):
+                self.let_go("you asked for something else")
             was, self.still_until = self.still_until, 0.0
             self.act(cmd, steps, "you asked me to")
             self.still_until = was
-            return {"wave": "Hi!", "sit": "Sitting.", "stand": "Up.", "dance": "All right.", "stretch": "Gladly.", "come": "Coming.", "fly": "Watch me.", "goaway": "Moving.", "loop": "Hold on to your hat.", "spin": "Round I go.",
-                    "bow": "At your service.", "laugh": "Ha!", "clap": "Bravo!", "salute": "Yes, boss.", "flex": "Look at that.", "magic": "Watch my hand.", "meditate": "One moment of peace.",
+            return {"wave": "Hi!", "stand": "Up.", "dance": "All right.", "stretch": "Gladly.", "come": "Coming.", "fly": "Watch me.", "loop": "Hold on to your hat.", "spin": "Round I go.",
+                    "bow": "At your service.", "laugh": "Ha!", "clap": "Bravo!", "salute": "Yes, boss.", "flex": "Look at that.", "magic": "Watch my hand.",
                     "trick": "Watch this.", "fight": "Come on then!", "guard": "Nobody gets past me.", "scared": "Eek!"}[cmd]
+
+    def _answer_back(self, text: str) -> str | None:
+        """"You can stand up now", "how long is left?", and "no you're not" about what he was last told to do with himself."""
+        if self.form == "man" and (self.order or self.still) and orders.FREE.match(text):
+            with self.lock:
+                self.let_go("you said I can move")
+                return "Thanks. I'm free again."
+        if self.order and orders.LEFT.match(text):
+            return ("Yes. " if self.truth()[0] and text.lower().lstrip().startswith("are") else "") + self.truth()[1]
+        now = self.clock()
+        if not self.last_said or now - self.last_said_at > 600 or self.last_said_at < getattr(self, "job_at", 0) or not orders.OBJECT.match(text):
+            return None
+        said, at = self.last_said, self.last_said_at
+        changed = re.search(r"\b(?:orb|dot|ball|circle|sphere)\b", said, re.I)
+        if self.order and self.form == "man" and self.truth()[0]:
+            self.last_said_at = now
+            return f"{self.truth()[1]} That's what my body reports. If you see something else, tell me what."
+        if self.order and self.body:                              # not there (yet): once more, from the start
+            self.body.post_told = None
+            self.body.stay(self._post())
+            self.last_said_at = now
+            return f"You're right, I'm not there yet. On my way now: I'll {self._told_to()} {self._until()}."
+        got = None if self.body and changed and not self.body.on else self._heard(said)
+        self.last_said_at = max(at, self.last_said_at)
+        return f"You're right, sorry. Again: {got}" if got else None
 
     def told(self, text: str):
         """Every request passes here: praise and scolding are felt, whatever else is asked."""
@@ -951,6 +1068,8 @@ class Character:
     def job(self, text: str, seconds: float, ok: bool | None):
         """A request ended: it worked, it failed, or (None) the user stopped it."""
         self.job_at = self.clock()
+        if self.last_said_at >= self.job_at - (seconds or 0) - 1:
+            self.last_said_at = self.job_at + 0.01          # it was this job that moved him: "you didn't" is still about it
         self._front = ("", self.job_at, False)              # his attention goes back to what is on the screen
         self.feel("done" if ok else "stopped" if ok is None else "failed", text=text, **({} if ok is None else {"seconds": seconds}))
 
