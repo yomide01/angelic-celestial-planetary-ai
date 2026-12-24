@@ -250,6 +250,22 @@ def test_what_was_dropped():
     assert [x["what"] for x in log.dropped(now)] == ["proposal.docx"]
 
 
+def test_only_company_uses_the_chatty_rules():
+    sent = []
+
+    def complete(build, **k):
+        sent.append((build(None)[0]["content"], k["only"]))
+        return None, types.SimpleNamespace(choices=[types.SimpleNamespace(message=types.SimpleNamespace(content='{"say": null, "do": null}'))])
+    mind = initiative.Initiative.__new__(initiative.Initiative)
+    mind.lock, mind.said, mind.greeted = __import__("threading").RLock(), [], []
+    mind.day = types.SimpleNamespace(brief=lambda: "")
+    mem = types.SimpleNamespace(profile_facts=lambda: [], recent_messages=lambda n: [{"role": "user", "content": "hello"}])
+    mind.hud = types.SimpleNamespace(name="Junior", user="", memory=mem, ctx=types.SimpleNamespace(extra={"helpers": types.SimpleNamespace(complete=complete)}))
+    mind.ask("a download finished")
+    mind.ask("say hello", talk=True, only=observer.ASKS)
+    assert "mostly quiet" in sent[0][0] and "mostly quiet" not in sent[1][0] and sent[1][1] == {"groq"}
+
+
 # ── his own model ──
 @pytest.mark.parametrize("text,own", [("Overnight, rename the photos in my Pictures folder by date", True), ("sort my Downloads while I sleep", True), ("use your local brain to write a short poem", True),
                                       ("overnight, research the gold market", False), ("sort my Downloads", False), ("build me a website while I sleep", False)])

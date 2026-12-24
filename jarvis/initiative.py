@@ -634,7 +634,7 @@ class Initiative:
         h, now = self.hud, time.time()
         he = h.ctx.extra.get("character")
         facts = "; ".join(t for _, _, t in h.memory.profile_facts()[:12])
-        talk = "\n".join(f"{m['role']}: {m['content'][:180]}" for m in h.memory.recent_messages(6))
+        chat = "\n".join(f"{m['role']}: {m['content'][:180]}" for m in h.memory.recent_messages(6))
         with self.lock:
             earlier = "; ".join(f"{datetime.datetime.fromtimestamp(t):%H:%M} \"{x}\"" for t, x in self.said[-8:] + self.greeted[-1:]
                                 if now - t < 16 * 3600)
@@ -668,12 +668,12 @@ class Initiative:
             {"role": "user", "content":
              f"Now: {datetime.datetime.now():%A %d %B, %H:%M}. Their name: {h.user or 'unknown'}.\n" +
              (f"About them: {facts}\n" if facts else "") + "".join(x + "\n" for x in (self._seen_now(), self.day.brief()) if x) +
-             (f"\nLast conversation:\n{talk}\n" if talk else "") +
+             (f"\nLast conversation:\n{chat}\n" if chat else "") +
              (f"\nWhat you already said on your own today: {earlier}\n" if earlier else "") +
              (f"\n{he.brief()}\n" if he else "") +
              f"\nWhat happened: {situation}"}]
         from .core.orchestrator import _json_from
-        for more in (0, 700):              # a model that thinks first can run out of room before its answer
+        for more in (1100, 1900) if only else (0, 700):      # (the one that may see the screen's words always thinks first) a model that thinks first can run out of room before its answer
             _, resp = h.ctx.extra["helpers"].complete(lambda b: messages, max_tokens=room + more, role="fast", background=True, only=only)
             got = _json_from(resp.choices[0].message.content or "")
             if isinstance(got, dict) and "say" in got:
