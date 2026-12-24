@@ -32,6 +32,8 @@ def digest(ctx, request: str, tool_name: str, args: dict, text: str, limit: int 
     brain reads ~1-2k tokens instead of ~10k+ (fewer 'request too large' and per-minute limit errors, and its
     daily quota lasts longer). Code files are never condensed: code needs the exact text. Nor are `papers` and the
     calculations: a reference or a number must stay exactly as it was."""
+    if tool_name == "browser" and args.get("action") == "snapshot":        # the refs and boards on it are needed as they are
+        return text
     path = str(args.get("path") or "")
     if (len(text) <= limit or tool_name not in DIGEST_TOOLS or ctx.extra.get("helpers") is None
             or path.lower().endswith(CODE_EXT) or text.startswith(("Error", "Not run"))):

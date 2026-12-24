@@ -2,9 +2,9 @@
 import os, sys, tempfile, time
 from pathlib import Path
 os.environ["JUNIOR_DATA"]=tempfile.mkdtemp(prefix="cd_data_")
-sys.path.insert(0,r"C:\Users\A.AYOMIDE\Desktop\AI BOT")
+sys.path.insert(0,os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.stdout.reconfigure(encoding="utf-8")
-from jarvis.tools import coding, code_edit as ce, code_text as ct
+from jarvis.tools import coding, code_edit as ce
 class C:
     cfg={}; extra={}
 ctx=C()
@@ -100,8 +100,8 @@ r=E(project="my shop",undo=True); check("undo never loses later work", r.startsw
 f.write_text("def a(:\n    pass\nb = 1\n"); r=E(project="my shop",edits=[{"path":"a file.py","old":"b = 1","new":"b = 2"}])
 check("an already broken file can be edited, and says so", "b = 2" in f.read_text() and "line 1" in r, r)
 r=E(project="my shop",edits=[{"path":"..\\..\\x.py","old":"","new":"a=1"}]); check("outside the project refused", r.startswith("Error") and "outside" in r, r)
-r=E(edits=[{"path":r"C:\Users\A.AYOMIDE\Desktop\AI BOT\jarvis\config.py","old":"import","new":"x"}]); check("my own code refused", "protected" in r, r)
-r=E(edits=[{"path":r"C:\Users\A.AYOMIDE\Desktop\AI BOT\.env","old":"a","new":"x"}]); check("my keys refused", r.startswith("Error"), r)
+r=E(edits=[{"path":os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"jarvis\config.py"),"old":"import","new":"x"}]); check("my own code refused", "protected" in r, r)
+r=E(edits=[{"path":os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r".env"),"old":"a","new":"x"}]); check("my keys refused", r.startswith("Error"), r)
 f.write_text("a = 1\nb = 2\nc = 3\nd = 4\n")
 diff="""--- a/a file.py
 +++ b/a file.py

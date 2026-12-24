@@ -202,20 +202,25 @@ def _state_of(b) -> dict:
             f: document.activeElement ? document.activeElement.tagName + (document.activeElement.id || '') : '',
             e: document.querySelectorAll('*').length, w: innerWidth, h: innerHeight}))()""") or {}
         if s:
-            s["pic"] = _eye(b)
+            s["pic"], s["spot"] = _eye(b, s.get("w") or 0)
         return s
     except Exception:
         return {}
 
 
-def _eye(b):
-    """A small grey picture of the page, to see changes the text doesn't show (games, drawings, colours, toggles)."""
+def _eye(b, width: int):
+    """A small grey picture of the page, to see changes the text doesn't show (games, drawings, colours, toggles); and the spot
+    around the mouse at full size, where a mark in a small cell shows."""
     import io
 
     import numpy as np
     from PIL import Image
-    im = Image.open(io.BytesIO(b.screenshot())).convert("L").resize((160, 100))
-    return np.asarray(im, dtype=np.int16)
+    full = Image.open(io.BytesIO(b.screenshot(pointer=False))).convert("L")      # (Junior's own arrow is no change)
+    spot, cur = None, getattr(b, "_cur", None)
+    if cur and width:
+        x, y = (int(v * full.width / width) for v in cur)
+        spot = np.asarray(full.crop((x - 20, y - 20, x + 20, y + 20)), dtype=np.int16)
+    return np.asarray(full.resize((160, 100)), dtype=np.int16), spot
 
 
 def _seen_change(b, was: dict, now: dict) -> str:
@@ -226,7 +231,9 @@ def _seen_change(b, was: dict, now: dict) -> str:
     import numpy as np
     diff = np.abs(a - z) > 14
     if diff.sum() < 5:
-        return ""
+        old, new = was.get("spot"), now.get("spot")
+        small = old is not None and new is not None and was.get("y") == now.get("y") and (np.abs(old - new) > 40).sum() >= 12
+        return "a little, right where you clicked" if small else ""
     ys, xs = np.nonzero(diff)
     where = f"{int(xs.min() / .16)}-{int(xs.max() / .16)} across, {int(ys.min() / .1)}-{int(ys.max() / .1)} down"
     cur = getattr(b, "_cur", None)
@@ -260,6 +267,27 @@ def _moved(b, was: dict) -> str:
         return f"[Still at {now.get('u')}. The text is the same but the PICTURE of the page changed {seen}.]\n"
     return (f"[NOTHING HAPPENED: still at {now.get('u')}, same content. That wasn't the right thing to click, or it does "
             "nothing. Don't report it as done: pick the right element.]\n")
+
+
+def _grid_text(b) -> str:
+    """A board or grid on the page, cell by cell as far as the page names what's in them; its cells become click targets (r2c3)."""
+    from .games import dom_mark
+    try:
+        g = b.board(picture=False, fit=False, frames=False)
+    except Exception as e:
+        log.debug("looking for a board: %s", e)
+        g = None
+    if g is None or g.get("live", 0) < 0.5 or g["rows"] > 30 or g["cols"] > 30 or sum(len(c["text"]) for c in g["cells"]) > 4 * len(g["cells"]):
+        b.last_board = None
+        return ""
+    b.last_board = (g["rows"], g["cols"])
+    common = set.intersection(*(set(c["names"]) for c in g["cells"]))
+    said = [(dom_mark(c, common) or c["text"].split(" ")[0][:5] or ".") for c in g["cells"]]
+    said = [x.upper() if x in ("x", "o") else x for x in said]
+    n = g["cols"]
+    return (f"\n\nBoard on the page, {g['rows']} rows of {n}. Click a cell with target=r<row>c<column> (r1c1 = top left)"
+            + (":\n" + "\n".join(" ".join(said[i:i + n]) for i in range(0, len(said), n)) if any(x != "." for x in said) else
+               "; the page doesn't say in words what is in the cells: all empty, or only the picture shows it."))
 
 
 # is what matters here drawn (a game board, a canvas, buttons without any words), so the text can't tell its state?
@@ -337,7 +365,7 @@ def _rt_sleep_short():
       "snapshot: the page as an accessibility tree (roles, names, values, checked/expanded states) with refs "
       "like e12 / f1e3 - best for forms and web apps: act with target=<ref> and each action is checked (visible, "
       "enabled, not covered) and read back. "
-      "click / double_click / right_click / hover: target = a snapshot ref, element number, visible text, or "
+      "click / double_click / right_click / hover: target = a snapshot ref, element number, visible text, a cell of a board (r2c3), or "
       "'x,y' from a look (0-1000 across and down the visible page). type: target, text (a ref fills the box and reads it back; a number types key "
       "by key, paste=true for long text); submit=true presses Enter. select: target = drop-down ref, text = "
       "option. check / uncheck: target = checkbox ref. CAPTCHAs and 'are you human' checks are handed to the "
@@ -409,7 +437,7 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
     if action == "open":
         b.open(url or text or target)
         gate = _captcha_gate(ctx, b)
-        return _page(ctx, b, 4000) + gate
+        return _page(ctx, b, 4000) + _grid_text(b) + gate
     if action == "tour":
         from ..env.site_tour import tour
         from .trading import _side_by_side
@@ -425,10 +453,10 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
         return ("What I did and saw, page by page (say only what is in here or in the picture; name what wasn't tried):\n\n"
                 + truncate(said, 9000))
     if action == "read":
-        return b.read(20000 if more else 6000)
+        return b.read(20000 if more else 6000) + _grid_text(b)
     if action == "snapshot":
         from ..env import web
-        return web.snapshot(30000 if more else 9000) + _captcha_gate(ctx, b)
+        return web.snapshot(30000 if more else 9000) + _grid_text(b) + _captcha_gate(ctx, b)
     if action in ("click", "double_click", "right_click", "type", "press", "select", "check", "uncheck"):
         gate = _captcha_gate(ctx, b)
         if gate.startswith("\n\nBLOCKED"):
@@ -450,24 +478,30 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
         return ad + (_moved(b, was) if was else "") + out + _captcha_gate(ctx, b)
     if action in ("click", "double_click", "right_click"):
         ad = _close_ad(b)
-        was = _state_of(b)
+        was: dict = {}
         from ..core import policy
         name = target or text                    # (when the policy has already asked about this name, it isn't asked twice)
         asked = action == "right_click" or policy.decide("browser", {"action": action, "target": target, "text": text}, ctx.cfg,
                                                          request_of(ctx)).ask
-        no = b.click(name, double=action == "double_click", x=x, y=y, button="right" if action == "right_click" else "left",
-                     check=None if asked else lambda px, py: _hold(ctx, b, "click", px, py, "" if name.isdigit() else name))
+
+        def before(px, py):
+            no = None if asked else _hold(ctx, b, "click", px, py, "" if name.isdigit() else name)
+            if not no:                           # taken with the mouse already there: what hovering changes isn't what the click did
+                b._glide(px, py)
+                time.sleep(0.15)
+                was.update(_state_of(b))
+            return no
+        no = b.click(name, double=action == "double_click", x=x, y=y, button="right" if action == "right_click" else "left", check=before)
         if no:
             return no
         time.sleep(0.5)
         said = ad + _moved(b, was) + _close_ad(b)
-        page = _page(ctx, b, 3000)
+        page = _page(ctx, b, 3000) + _grid_text(b)
         if ("PICTURE" in said or b.js(DRAWN)) and "attach_image" not in ctx.extra:     # a game or a drawing: only a look tells
             page += "\n\n" + _look(ctx, b) + (
-                "\n[If this is a game: first write down the board or position exactly as the picture shows it now, whose turn it is and "
-                "the score. Then choose: a move that wins now; else the move that stops the other side from winning next; else the "
-                "strongest one. Is the game over? Then stop and report THIS result: another click starts a new game. Count every "
-                "game you played and say so.]")
+                "\n[If this is a game: don't choose moves by eye. `play_game` plays the whole game by itself (computed moves, checked "
+                "clicks); `game_move` gives the best move for a position you write down (use_tools games if you don't have them). Is the "
+                "game over? Then stop and report THIS result: another click starts a new game. Count every game you played and say so.]")
         return said + page + _captcha_gate(ctx, b)
     if action == "move":
         b.move(target or text, x=x, y=y)

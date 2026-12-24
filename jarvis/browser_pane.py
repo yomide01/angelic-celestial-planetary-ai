@@ -178,6 +178,97 @@ IFRAMES_JS = r"""
 }))()
 """
 
+# Boards: elements of one size lying in rows and columns, whatever they are made of (buttons, divs, table cells, SVG squares,
+# shadow roots), and what lies in each cell. A board drawn as one picture is found by `_board_in_picture` instead.
+BOARD_JS = r"""
+((want) => {
+  const all = [];
+  const walk = root => { for (const e of root.querySelectorAll('*')) {
+    if (all.length > 15000) return; all.push(e); if (e.shadowRoot) walk(e.shadowRoot); } };
+  walk(document);
+  const shown = e => !e.checkVisibility || e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true});
+  const boxes = new Map(), kinds = new Map();
+  for (const e of all) {
+    if (/^__junior/.test(e.id) || /^(SCRIPT|STYLE|HEAD|META|LINK|BR|OPTION)$/.test(e.tagName)) continue;
+    const r = e.getBoundingClientRect(); if (r.width < 1 && r.height < 1) continue;
+    boxes.set(e, r);
+    if (r.width < 13 || r.height < 13 || r.width > r.height * 1.9 || r.height > r.width * 1.9) continue;
+    const list = kinds.get(e.tagName) || kinds.set(e.tagName, []).get(e.tagName);
+    let c = list.find(c => Math.abs(c.w - r.width) <= Math.max(3, c.w * 0.1) && Math.abs(c.h - r.height) <= Math.max(3, c.h * 0.1));
+    if (!c) list.push(c = {w: r.width, h: r.height, els: []});
+    if (c.els.length < 1500) c.els.push(e);
+  }
+  const lanes = (vals, gap) => { const s = [...vals].sort((a, b) => a - b), out = [];
+    for (const v of s) if (!out.length || v - out[out.length - 1] > gap) out.push(v); return out; };
+  const even = xs => { let lo = 1e9, hi = 0;
+    for (let i = 1; i < xs.length; i++) { const d = xs[i] - xs[i - 1]; lo = Math.min(lo, d); hi = Math.max(hi, d); }
+    return hi <= lo * 1.4 + 2; };
+  let grids = [];
+  for (const list of kinds.values()) for (const c of list) {
+    if (c.els.length < 9) continue;
+    const set = new Set(c.els);
+    const mid = c.els.filter(e => { for (let p = e.parentElement; p; p = p.parentElement) if (set.has(p)) return false; return true; })
+      .map(e => { const r = boxes.get(e); return {e, x: r.left + r.width / 2, y: r.top + r.height / 2, g: 0}; });
+    // neighbours belong together: two boards on a page are two boards
+    let n = 0;
+    for (const m of mid) { if (m.g) continue; n++; const todo = [m]; m.g = n;
+      while (todo.length) { const a = todo.pop();
+        for (const b of mid) if (!b.g && ((Math.abs(a.x - b.x) < c.w * 1.6 && Math.abs(a.y - b.y) < c.h * 0.35) ||
+          (Math.abs(a.y - b.y) < c.h * 1.6 && Math.abs(a.x - b.x) < c.w * 0.35))) { b.g = n; todo.push(b); } } }
+    for (let g = 1; g <= n; g++) {
+      const m = mid.filter(a => a.g === g); if (m.length < 9) continue;
+      const xs = lanes(m.map(a => a.x), c.w * 0.5), ys = lanes(m.map(a => a.y), c.h * 0.5), R = ys.length, C = xs.length;
+      if (R < 3 || C < 3 || (want.rows && (R !== want.rows || C !== want.cols)) || !even(xs) || !even(ys)) continue;
+      const at = new Array(R * C).fill(null); let holes = R * C;
+      for (const a of m) { const i = ys.findLastIndex(y => a.y >= y - 1) * C + xs.findLastIndex(x => a.x >= x - 1);
+        if (!at[i]) { at[i] = a; holes--; } }
+      if (holes) continue;
+      let live = 0;
+      for (const a of at) if (/^(BUTTON|TD|INPUT)$/.test(a.e.tagName) || a.e.onclick || a.e.tabIndex >= 0 || getComputedStyle(a.e).cursor === 'pointer') live++;
+      grids.push({R, C, at, w: c.w, h: c.h, live: live / at.length});
+    }
+  }
+  // the same board seen twice (a cell and the box inside it): keep the outer one
+  grids.sort((a, b) => b.w * b.h - a.w * a.h);
+  grids = grids.filter((g, i) => !grids.slice(0, i).some(o => o.R === g.R && o.C === g.C &&
+    Math.abs(o.at[0].x - g.at[0].x) < o.w * 0.4 && Math.abs(o.at[0].y - g.at[0].y) < o.h * 0.4));
+  grids.sort((a, b) => (b.live > 0.5) - (a.live > 0.5) || b.w * b.h * b.R * b.C - a.w * a.h * a.R * a.C);
+  const drawn = [...boxes].filter(([e, r]) => /^(CANVAS|svg|IMG|IFRAME)$/.test(e.tagName) && r.width > 100 && r.height > 100 && shown(e))
+    .map(([e, r]) => ({tag: e.tagName, x: r.left, y: r.top, w: r.width, h: r.height}));
+  const g = grids[0]; if (!g) return {drawn, vw: innerWidth, vh: innerHeight, href: location.href};
+  window.__juniorCell = g.at[Math.floor(g.at.length / 2)].e;
+  const x0 = g.at[0].x, y0 = g.at[0].y, dx = (g.at[g.C - 1].x - x0) / (g.C - 1), dy = (g.at[(g.R - 1) * g.C].y - y0) / (g.R - 1);
+  const cells = g.at.map(a => ({x: a.x, y: a.y, text: '', names: new Set(), raw: '', disabled: !!a.e.disabled}));
+  const own = new Map(g.at.map((a, i) => [a.e, i]));
+  const split = s => String(s || '').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+  const file = s => { s = String(s || '').slice(0, 300).replace(/[?#].*/, ''); return /^data:/.test(s) ? '' : s.split('/').pop().slice(0, 60); };
+  for (const [e, r] of boxes) {
+    let i = own.get(e);
+    if (i === undefined) {
+      if (r.width > dx * 1.4 || r.height > dy * 1.4) continue;
+      const cx = r.left + r.width / 2, cy = r.top + r.height / 2, c = Math.round((cx - x0) / dx), l = Math.round((cy - y0) / dy);
+      if (c < 0 || l < 0 || c >= g.C || l >= g.R || Math.abs(cx - x0 - c * dx) > dx * 0.45 || Math.abs(cy - y0 - l * dy) > dy * 0.45) continue;
+      i = l * g.C + c;
+      if (!shown(e)) continue;
+    }
+    const cell = cells[i];
+    let t = ''; for (const n of e.childNodes) if (n.nodeType === 3) t += n.textContent;
+    if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') t += e.value;
+    t = t.trim(); if (t && shown(e)) cell.text = (cell.text + ' ' + t).trim().slice(0, 40);
+    const cls = e.className && e.className.baseVal !== undefined ? e.className.baseVal : e.className;
+    let bg = ''; if (r.width > 8) { const b = getComputedStyle(e).backgroundImage; if (b.startsWith('url')) bg = file(b.slice(4).replace(/^["']|["']?\)$/g, '')); }
+    const says = [cls, e.getAttribute('aria-label'), e.getAttribute('alt'), e.getAttribute('title'), bg,
+      file(e.getAttribute('src') || e.getAttribute('href') || e.getAttribute('xlink:href')),
+      ...Object.entries(e.dataset || {}).filter(([k, v]) => k !== 'juniorId' && v.length < 25).map(([, v]) => v)].filter(Boolean).join(' ');
+    if (cell.raw.length < 400) cell.raw += ' ' + says;
+    for (const w of split(says).split(/[^a-z0-9\u2500-\u2bff]+/)) if (w && cell.names.size < 60) cell.names.add(w);
+    for (const w of says.toLowerCase().split(/\s+/)) { const j = w.replace(/[-_]/g, ''); if (j && j.length < 14 && cell.names.size < 60) cell.names.add(j); }
+  }
+  return {rows: g.R, cols: g.C, w: dx, h: dy, live: g.live, vw: innerWidth, vh: innerHeight, href: location.href, drawn,
+    cells: cells.map(c => ({...c, names: [...c.names]}))};
+})
+"""
+
 
 # Runs inside every page and frame Junior's browser opens: deals with the small interruptions a person would
 # click away without thinking - cookie banners (privacy-friendly choice first), YouTube's "Skip ad" button
@@ -289,8 +380,82 @@ SKIP_PROBE_JS = r"""
 """
 
 
+# shows or hides Junior's own arrow and tells the size of the page
+_POINTER_JS = "(() => { const c = document.getElementById('__junior_cursor'); if (c) c.style.display = %s; return [innerWidth, innerHeight]; })()"
+
+
 class BrowserError(RuntimeError):
     pass
+
+
+def _lattice(img, rows: int, cols: int, on_lines: bool = False) -> tuple[float, float, float, float] | None:
+    """(middle of the first cell x, y, step across, step down) of a board with rows x cols cells in this picture; None: no board.
+    First by its lines (ruled or chequered), then by equal shapes in rows and columns (holes, tiles)."""
+    import numpy as np
+    h, w = img.shape[:2]
+
+    def lines(axis):
+        """Where long straight lines or edges run across this direction."""
+        share = (np.abs(np.diff(img, axis=axis)).max(axis=2) > 24).mean(axis=1 - axis)
+        hot = np.nonzero(share > 0.3)[0]
+        out: list = []
+        for i in hot:                                    # both edges of a thick line are one line
+            if out and i - out[-1][-1] <= 14:
+                out[-1].append(int(i))
+            else:
+                out.append([int(i)])
+        return [(a[0] + a[-1]) / 2 + 0.5 for a in out]
+
+    def ruler(at, cells, size):
+        """(first cell's middle, step) from the lines across one direction."""
+        for n, first in ((cells, 0.0),) if on_lines else ((cells + 1, 0.5), (cells - 1, -0.5)):
+            best = None
+            for i, a in enumerate(at):
+                for z in at[i + 1:]:
+                    step = (z - a) / (n - 1)
+                    if step < 12 or max(min(abs(a + step * j - p) for p in at) for j in range(n)) > max(2.5, step * 0.05):
+                        continue
+                    start = a + first * step
+                    if start >= 0 and start + step * (cells - 1) <= size and (best is None or step > best[1]):
+                        best = (start, step)
+            if best:
+                return best
+        return None
+    across, down = lines(1), lines(0)
+    if len(across) <= 60 and len(down) <= 60:
+        x, y = ruler(across, cols, w), ruler(down, rows, h)
+        if x and y and 0.6 < x[1] / y[1] < 1.7:
+            return x[0], y[0], x[1], y[1]
+    if on_lines:
+        return None
+    try:
+        import cv2
+    except ImportError:
+        return None
+    edges = cv2.Canny(img.astype(np.uint8), 40, 110)
+    shapes, _ = cv2.findContours(cv2.dilate(edges, np.ones((2, 2), np.uint8)), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    boxes = [cv2.boundingRect(c) for c in shapes]
+    boxes = [(x + bw / 2, y + bh / 2, bw, bh) for x, y, bw, bh in boxes if bw > 12 and bh > 12 and 0.6 < bw / bh < 1.7]
+    for _, _, bw, bh in sorted(boxes, key=lambda q: -q[2] * q[3])[:400]:
+        same = [q for q in boxes if abs(q[2] - bw) <= max(3, bw * 0.12) and abs(q[3] - bh) <= max(3, bh * 0.12)]
+        if len(same) < rows * cols:
+            continue
+        got = []
+        for axis, n, size in ((0, cols, bw), (1, rows, bh)):
+            lanes: list = []
+            for v in sorted(q[axis] for q in same):
+                if not lanes or v - lanes[-1][-1] > size * 0.4:
+                    lanes.append([v])
+                else:
+                    lanes[-1].append(v)
+            mids = [float(np.mean(a)) for a in lanes if len(a) >= max(3, (rows if axis == 0 else cols) - 1)]
+            steps = np.diff(mids)
+            if len(mids) != n or steps.max() > steps.min() * 1.2 + 2:
+                break
+            got.append((mids[0], float(steps.mean())))
+        if len(got) == 2:
+            return got[0][0], got[1][0], got[0][1], got[1][1]
+    return None
 
 
 def _taskbar_button(hwnd: int, on: bool):
@@ -344,6 +509,8 @@ class JuniorBrowser:
         self.frames: list = []            # live embedded frames (CoreWebView2Frame)
         self._frame_ids: dict[int, object] = {}
         self.last_visual, self.last_text_len = 0.0, 0
+        self.last_board: tuple[int, int] | None = None   # rows and columns of the board on the page (cells are targets: r2c3)
+        self._zoomed = False                             # the page was made smaller to show a whole board
         self.used, self.asleep = time.time(), False      # hidden and unused for a while: the page sleeps, its memory is freed
         try:
             from .config import load_config
@@ -892,10 +1059,11 @@ class JuniorBrowser:
         vw, vh = self.js("[innerWidth, innerHeight]") or [1200, 800]
         return x * vw / 1000, y * vh / 1000
 
-    def screenshot(self, scale: float = 1.0, quality: int = 80, marks: bool = False) -> bytes:
+    def screenshot(self, scale: float = 1.0, quality: int = 80, marks: bool = False, pointer: bool = True) -> bytes:
         """A picture of what's visible.
-        marks=True puts each clickable element's number on it in a small yellow tag (like the numbers in read)."""
-        vw, vh = self.js("[innerWidth, innerHeight]") or [1200, 800]
+        marks=True puts each clickable element's number on it in a small yellow tag (like the numbers in read).
+        pointer=False leaves Junior's own arrow out: it isn't something the page did."""
+        vw, vh = self.js(_POINTER_JS % ("''" if pointer else "'none'")) or [1200, 800]
         if marks:
             self.js(f"({MARK_JS})('', 120)")
             self.js(r"""(() => {
@@ -919,7 +1087,91 @@ class JuniorBrowser:
         finally:
             if marks:
                 self.js("(() => { const b = document.getElementById('__junior_marks'); if (b) b.remove(); })()")
+            if not pointer:
+                self.js(_POINTER_JS % "''")
         return base64.b64decode(r["data"])
+
+    # ── boards: games, grids of cells ──
+    def board(self, rows: int = 0, cols: int = 0, on_lines: bool = False, picture: bool = True, fit: bool = True,
+              frames: bool = True) -> dict | None:
+        """The grid of cells on the page: {rows, cols, w, h, how: page | picture, cells: [{x, y, text, names, raw}]}, positions in
+        page pixels; None if there is none. rows / cols: only a board of that size. on_lines: stones stand where the lines cross."""
+        want = json.dumps({"rows": rows, "cols": cols})
+        top = self.js(f"({BOARD_JS})({want})", 10) or {}
+        got = top if top.get("cells") else None
+        if got is None and frames:
+            for fr in self._live_frames()[:8]:
+                try:
+                    inner = self._frame_js(fr, f"({BOARD_JS})({want})", 6) or {}
+                    if inner.get("cells"):
+                        at = self._place_in_page({"href": inner["href"], "vw": inner["vw"], "vh": inner["vh"], "x": 0, "y": 0}, fr)
+                        for c in inner["cells"]:
+                            c["x"], c["y"] = c["x"] + at["x"], c["y"] + at["y"]
+                        got = inner
+                        break
+                except Exception as e:
+                    log.debug("no board in a frame: %s", e)
+        how = "page"
+        if got is None and picture and rows and cols:
+            got, how = self._board_in_picture(rows, cols, on_lines, top.get("drawn") or []), "picture"
+        if got is None:
+            return None
+        got["how"] = how
+        cs, w, h = got["cells"], got["w"], got["h"]
+        box = (cs[0]["x"] - w / 2, cs[0]["y"] - h / 2, cs[-1]["x"] + w / 2, cs[-1]["y"] + h / 2)
+        vw, vh = top.get("vw") or 1200, top.get("vh") or 800
+        if fit and (box[0] < -2 or box[1] < -2 or box[2] > vw + 2 or box[3] > vh + 2) and self._fit(box, vw, vh):
+            return self.board(rows, cols, on_lines, picture, fit=False)
+        return got
+
+    def _fit(self, box, vw, vh) -> bool:
+        """Bring the whole board into view: scroll, and when that isn't enough make the page smaller (undone by unfit)."""
+        moved = self.js(f"""(() => {{ const was = [scrollX, scrollY];
+            scrollBy({{left: {(box[0] + box[2]) / 2 - vw / 2:.0f}, top: {(box[1] + box[3]) / 2 - vh / 2:.0f}, behavior: 'instant'}});
+            return [scrollX - was[0], scrollY - was[1]]; }})()""") or [0, 0]
+        l, t, r, b = box[0] - moved[0], box[1] - moved[1], box[2] - moved[0], box[3] - moved[1]
+        if l >= -2 and t >= -2 and r <= vw + 2 and b <= vh + 2:
+            return True
+        k = min(vw / (2 * max(vw / 2 - l, r - vw / 2)), vh / (2 * max(vh / 2 - t, b - vh / 2))) * 0.95
+        now = float(self.js("+document.documentElement.style.zoom || 1") or 1)
+        if not 0.25 <= k * now < 1.0:
+            return any(moved)
+        self.js(f"document.documentElement.style.zoom = {k * now:.3f}")
+        self._zoomed = True
+        _rt_sleep(0.3)
+        return True
+
+    def unfit(self):
+        """The page's own size again."""
+        if self._zoomed:
+            self._zoomed = False
+            try:
+                self.js("document.documentElement.style.zoom = ''", 5)
+            except Exception as e:
+                log.debug("unfit: %s", e)
+
+    def _board_in_picture(self, rows: int, cols: int, on_lines: bool, drawn: list) -> dict | None:
+        """A board that is drawn (canvas, one SVG, a picture): its lines or its equal shapes, found in a screenshot."""
+        import io
+
+        import numpy as np
+        from PIL import Image
+        img = Image.open(io.BytesIO(self.screenshot(quality=92, pointer=False))).convert("RGB")
+        vw, vh = self.js("[innerWidth, innerHeight]") or img.size
+        k = img.width / vw
+        places = [(d["x"], d["y"], d["x"] + d["w"], d["y"] + d["h"]) for d in sorted(drawn, key=lambda d: -d["w"] * d["h"]) if d["tag"] != "IMG"]
+        for l, t, r, b in [*places[:5], (0, 0, vw, vh)]:
+            l, t, r, b = max(0, l), max(0, t), min(vw, r), min(vh, b)
+            if r - l < 90 or b - t < 90:
+                continue
+            part = np.asarray(img.crop((int(l * k), int(t * k), int(r * k), int(b * k))), dtype=np.int16)
+            hit = _lattice(part, rows, cols, on_lines)
+            if hit:
+                x0, y0, dx, dy = (v / k for v in hit)
+                return {"rows": rows, "cols": cols, "w": dx, "h": dy, "cells": [
+                    {"x": l + x0 + c * dx, "y": t + y0 + n * dy, "text": "", "names": [], "raw": ""}
+                    for n in range(rows) for c in range(cols)]}
+        return None
 
     # ── acting like a person: real mouse and keyboard events inside the page ──
     def _find(self, target: str, scroll: bool = True) -> dict:
@@ -928,6 +1180,15 @@ class JuniorBrowser:
         if xy:  # a spot on the page, e.g. "422,28" read off a look (0-1000 scale)
             px, py = self.to_page(xy.group(1), xy.group(2))
             return {"x": px, "y": py, "frame": None, "xy": True}
+        rc = re.fullmatch(r"r(\d+)\s*c(\d+)", t, re.I)
+        if rc and self.last_board:                       # a cell of the board that was read last, by row and column
+            rows, cols = self.last_board
+            r, c = int(rc.group(1)), int(rc.group(2))
+            g = self.board(rows, cols)
+            if g is None or not (1 <= r <= rows and 1 <= c <= cols):
+                raise BrowserError(f"there is no cell {t} on the page now (the board was {rows} x {cols}): read the page again")
+            cell = g["cells"][(r - 1) * cols + c - 1]
+            return {"x": cell["x"], "y": cell["y"], "frame": None, "xy": True}
         arg = f"({json.dumps(t)}, {'false' if scroll else 'true'})"
         m = re.match(r"^f(\d+)-\d+$", t)
         if m:  # an element numbered inside a frame

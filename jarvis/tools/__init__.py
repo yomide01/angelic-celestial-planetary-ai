@@ -139,6 +139,9 @@ GROUPS = {
                      r"timers?|wake me|countdown|snooze|in \d+ ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)|"
                      r"battery|charg\w+|plugged|process(es)?|task manager|running|cpu|ram|memory usage|slow|"
                      r"freez\w*|hang(s|ing)?|not responding|end task|kill|o'?clock|\d ?(am|pm))\b"),
+    "games": ("play board games and puzzles by exact calculation, also whole games on web pages",
+              r"\b(tic.?tac.?toe|noughts|connect ?(4|four)|chess|checkers|draughts|reversi|othello|gomoku|2048|minesweeper|sudoku|wordle|hangman|anagrams?|"
+              r"mastermind|nim|puzzles?|riddles?|board ?games?|(play|win|beat|lose|lost)\w*\b.{0,30}\bgames?)\b"),
     "science": ("exact calculations with units, engineering checks, constants and materials, data analysis, plots, real papers",
                 r"\b(calculat\w*|comput(e|ing)|solve|equations?|formulas?|integra(l|te)|derivative|differentiate|matrix|algebra|geometry|"
                 r"maths?|mathematic\w*|statistic\w*|probability|standard deviation|regression|correlat\w*|physics|chemistry|chemical|biology|molar|"
@@ -206,7 +209,7 @@ def use_tools(ctx, set: str):
 # How long a tool may run before the agent gives up on it (seconds). Long-running tools get more.
 TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "browser": 150, "find_files": 150, "market": 480,
             "google": 330, "look_at_screen": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120,
-            "ask_user": 660, "code_agent": 4000, "subagents": 3000, "windows_skills": 620, "video": 2400, "blender": 22000, "code_check": 600, "computer": 90, "papers": 240, "code_git": 320}
+            "ask_user": 660, "code_agent": 4000, "subagents": 3000, "windows_skills": 620, "video": 2400, "blender": 22000, "code_check": 600, "computer": 90, "papers": 240, "code_git": 320, "play_game": 3700, "game_move": 60}
 
 
 def _timeout(name: str, args: dict) -> float:
@@ -414,7 +417,7 @@ def load_builtin_tools():
     from . import apps, browser, files, memory_tools, orchestration, power, screen, selftools, shell, system, web  # noqa: F401,E501
     import importlib
     for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "pc_settings", "desktop", "productivity",
-                "computer", "code_agent", "documents", "subagents", "windows_skills", "video", "blender", "github_skills", "science"):  # optional: a missing package mustn't stop Junior
+                "computer", "code_agent", "documents", "subagents", "windows_skills", "video", "blender", "github_skills", "science", "games"):  # optional: a missing package mustn't stop Junior
         try:
             importlib.import_module(f"{__name__}.{mod}")
         except Exception as e:

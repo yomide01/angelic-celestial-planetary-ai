@@ -2,10 +2,10 @@
 import os, shutil, sys, tempfile
 from pathlib import Path
 os.environ["JUNIOR_DATA"] = tempfile.mkdtemp(prefix="cd_data_")
-sys.path.insert(0, r"C:\Users\A.AYOMIDE\Desktop\AI BOT")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.stdout.reconfigure(encoding="utf-8")
 from jarvis import tools as toolreg
-from jarvis.tools import coding, code_edit as ce, code_git as cg, code_review as cr
+from jarvis.tools import coding, code_git as cg, code_review as cr
 toolreg.load_builtin_tools()
 HERE = Path(__file__).parent
 W = HERE / "git work"
@@ -210,7 +210,7 @@ q = W / "clean"
 put(q, {"app.py": GOOD_PY, "static/index.html": GOOD_HTML, "static/app.js": GOOD_JS, "static/cat.png": "x"})
 f = cr.review(q.resolve(), "NG", "")
 ok(f"nothing to complain about ({len(f)})", not f, "\n".join(f"{x.level} {x.file}:{x.line} {x.what}" for x in f))
-j = cr.review(Path(r"C:\Users\A.AYOMIDE\Desktop\AI BOT\jarvis").resolve(), "NG", "")
+j = cr.review(Path(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), r"jarvis")).resolve(), "NG", "")
 print(f"  on Junior's own 100+ files: {sum(x.level == 'must' for x in j)} must, {sum(x.level != 'must' for x in j)} check")
 for x in [x for x in j if x.level == "must"][:14]:
     print(f"     {x.file}:{x.line} {x.what[:90]}")
