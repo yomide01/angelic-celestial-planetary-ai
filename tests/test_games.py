@@ -2,7 +2,7 @@
 import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-﻿import random,time
+import random,time
 from jarvis.tools import load_builtin_tools as l, TOOLS; l()
 from jarvis.tools import games as G
 W=[(0,1,2),(3,4,5),(6,7,8),(0,3,6),(1,4,7),(2,5,8),(0,4,8),(2,4,6)]

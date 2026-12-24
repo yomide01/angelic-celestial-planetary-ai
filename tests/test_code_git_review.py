@@ -7,7 +7,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 from jarvis import tools as toolreg
 from jarvis.tools import coding, code_git as cg, code_review as cr
 toolreg.load_builtin_tools()
-HERE = Path(__file__).parent
+HERE = Path(tempfile.mkdtemp(prefix="cd_git_"))
 W = HERE / "git work"
 shutil.rmtree(W, ignore_errors=True, onexc=None) if False else None
 if W.exists():
