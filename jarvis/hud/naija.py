@@ -80,16 +80,18 @@ def sound(word: str) -> str:
 
 def light(w: str) -> str:
     """Only what English would get wrong is changed: the rest of the word keeps its natural flow."""
+    w = re.sub(r"dele$", "daylay", w)
+    w = re.sub(r"([dl])e$", r"\1ay", w)                              # -de (has come), -ade (crown) and -le (house): Ayomiday, Adewalay
     w = re.sub(r"e$", "eh", w)
     w = re.sub(r"^i", "ee", w)
     w = re.sub(r"^e(?=[^aeiou]+[aeiou])", "eh", w)
     w = re.sub(r"u(?=[^aeiou]+[aeiou]h?$)", "oo", w)
-    return re.sub(r"i(?=[^aeiou]+[aeiou]h?)", "ee", w)
+    return re.sub(r"i(?=[^aeiouy]+[aeiou]h?)", "ee", w)
 
 
 # Pidgin and Yoruba phrases, as they are said
 _PHRASES = [(re.compile(p, re.I), r) for p, r in (
-    (r"\bmo[iy]n?[ -]?mo[iy]n?\b", "moy moy"), (r"\baso[ -]?ebi\b", "asho ehbee"), (r"\baso[ -]?oke\b", "asho okeh"), (r"\be ka[a ]+[ -]?ro\b", "eh kah aro"), (r"\be ?se\b(?= |[.,!?]|$)(?!-)", "eh shay"), (r"\bilé?[ -]if[eẹ]̀?\b", "eelay eefeh"),
+    (r"\bmo[iy]n?[ -]?mo[iy]n?\b", "moy moy"), (r"\baso[ -]?ebi\b", "asho ehbee"), (r"\baso[ -]?oke\b", "asho okeh"), (r"\be ka[a ]+[ -]?ro\b", "eh kah aro"), (r"\be ?se\b(?= |[.,!?]|$)(?!-)", "eh shay"), (r"\bil[eé][ -]if[eẹ]̀?(?!\w)", "Eelay Eefeh"),
     (r"\u20a6\s?([\d,.]*\d)(\s?(?:k|m|bn|b)\b)?", lambda m: f"{m[1]}{ {'k': ' thousand', 'm': ' million', 'b': ' billion', 'bn': ' billion'}.get((m[2] or '').strip().lower(), '')} naira"), (r"\bNGN\s?([\d,.]*\d)", r"\1 naira"))]
 _WORD = re.compile(r"[A-Za-z\u00c0-\u024f\u1e00-\u1eff][A-Za-z\u00c0-\u024f\u1e00-\u1eff\u0300-\u036f]*")
 

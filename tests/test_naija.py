@@ -5,7 +5,7 @@ from jarvis.hud import naija
 
 
 @pytest.mark.parametrize("word, said", [
-    ("Kehinde", "Keheendeh"), ("Babajide", "Babajeedeh"), ("Ikorodu", "Eekorodu"), ("Ibadan", "Eebadan"), ("Osogbo", "Oshogbo"), ("Ile-Ife", "Eeleh-Eefeh"),
+    ("Kehinde", "Keheenday"), ("Ayomide", "Ayomeeday"), ("Babajide", "Babajeeday"), ("Adewale", "Adewalay"), ("Bamidele", "Bameedaylay"), ("Temitope", "Temeetopeh"), ("Ikorodu", "Eekorodu"), ("Ibadan", "Eebadan"), ("Osogbo", "Oshogbo"), ("Ile-Ife", "Eelay Eefeh"),
     ("\u1e62\u1eb9\u0301gun", "Shegun"), ("moi moi", "moy moy"), ("aso-ebi", "asho ehbee"), ("\u20a65k", "5 thousand naira"), ("\u20a61.5m", "1.5 million naira"), ("\u20a640,000", "40,000 naira")])
 def test_said_right(word, said):
     assert naija.spoken(word) == said
