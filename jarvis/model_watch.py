@@ -198,7 +198,7 @@ class ModelWatcher:
         try:
             models = self.list_models(brain)
         except Exception as e:
-            if entry.get("model") and entry["model"] not in bad:
+            if entry.get("model") and entry["model"] not in bad and same_cfg:       # (config.yaml names another one now: that one)
                 self._apply(brain, entry)
                 return brain.model
             if brain.configured_model != "auto":
