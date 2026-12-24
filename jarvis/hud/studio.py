@@ -1,6 +1,8 @@
-"""Whole songs from a free music model: real instruments, a real-sounding singer.
+"""Whole songs from free music models: real instruments, a real-sounding singer.
 
-ACE-Step (open: MIT / Apache licence) on Hugging Face's free shared computers. Nothing is paid and no account is used, unless the
+HeartMuLa (open source) sings best: on 24 Dec 2026 a two-minute Afrobeats song came back in three minutes, with "Babatunde" sung clearly. So it
+gets the songs that may take a while (`LONG`): Junior says he is recording and plays it when it is there.
+ACE-Step (open: MIT / Apache licence) is quicker. Both run on Hugging Face's free shared computers. Nothing is paid and no account is used, unless the
 user put a free Hugging Face token in .env (HF_TOKEN). Without one a day's allowance is 2 minutes of their computer
 (huggingface.co/docs/hub/spaces-zerogpu); a song really uses a few seconds of it, but a page only starts when the time it sets aside
 is still there. The best-sounding page sets aside all 2 minutes, so it can only be the first song of the day; ACE-Step's own page sets
@@ -21,8 +23,10 @@ from ..config import DATA
 from ..net import net
 
 log = logging.getLogger("junior.studio")
-PAGES = {"victor/ace-step-jam": "/generate", "ACE-Music/ACE-Step": "/__call__"}       # tried in this order
+SLOW = "HeartMuLa/heartmula"
+PAGES = {SLOW: "/generate", "victor/ace-step-jam": "/generate", "ACE-Music/ACE-Step": "/__call__"}       # tried in this order
 PATIENCE = 75          # seconds for the whole try: after that Junior's own song, made meanwhile, is played
+LONG = 330             # ...and for a song he records while you do something else
 STATE = DATA / "studio.json"
 SR = 48000
 VOICE = "deep warm male vocal, baritone, close and natural"
@@ -49,7 +53,7 @@ def _state() -> dict:
     try:
         d = json.loads(STATE.read_text(encoding="utf-8"))
         if "until" in d:                                    # how it was kept when there was one page
-            d = {next(iter(PAGES)): d["until"]}
+            d = {"victor/ace-step-jam": d["until"]}
         return {k: float(v) for k, v in d.items() if k in PAGES}
     except Exception:
         return {}
@@ -69,13 +73,15 @@ def _rest(page: str, seconds: float, why: str):
         pass
 
 
-def ready() -> bool:
-    return not net.offline() and resting() <= 0
+def ready(slow: bool = False) -> bool:
+    """Can a song be made now? slow: by the best singer, which takes minutes."""
+    return not net.offline() and (resting(SLOW) if slow else min(resting(p) for p in PAGES if p != SLOW)) <= 0
 
 
-def make(sections: list[tuple[str, str]], style: str, delivery: str = "auto", stopped=lambda: False) -> np.ndarray | None:
+def make(sections: list[tuple[str, str]], style: str, delivery: str = "auto", stopped=lambda: False,
+         patience: float = PATIENCE, manner: str = "") -> np.ndarray | None:
     """The song as stereo int16 at 48 kHz, or None when it can't be made right now. sections = [("verse"|"hook", line)]."""
-    if not ready():
+    if net.offline() or resting() > 0:
         return None
     words, part = [], ""
     for p, line in sections:
@@ -88,11 +94,13 @@ def make(sections: list[tuple[str, str]], style: str, delivery: str = "auto", st
         sound += ", male rapper, rhythmic rap flow" if delivery == "rap" and "rapper" not in sound else "" if "rapper" in sound and delivery != "sing" else ", " + VOICE
     else:
         sound += ", instrumental, no vocals"
-    lyrics, secs, end = "\n".join(words) or "[instrumental]", float(np.clip(13 + 4 * len(sections), 30, 100)), time.time() + PATIENCE
+    lyrics, secs, end = "\n".join(words) or "[instrumental]", float(np.clip(13 + 4 * len(sections), 30, 100)), time.time() + patience
+    if manner:
+        sound += ", " + manner
     for page in PAGES:
-        if resting(page) > 0 or stopped():
-            continue
         left = end - time.time()
+        if resting(page) > 0 or stopped() or page == SLOW and left < 150:
+            continue
         if left < 20:
             break
         out = _ask(page, sound, lyrics, secs, left, stopped)
@@ -112,6 +120,10 @@ def _ask(page: str, sound: str, lyrics: str, secs: float, patience: float, stopp
             try:
                 from gradio_client import Client
                 c = Client(page, token=(os.getenv("HF_TOKEN") or "").strip() or False, verbose=False, analytics_enabled=False)
+                if page == SLOW:
+                    box["job"] = c.submit(style=sound.replace("baritone, close and natural", "Nigerian singer, clear words"), lyrics=lyrics.replace("[verse]", "[Verse]").replace("[chorus]", "[Chorus]"), api_name=PAGES[page])
+                    box["out"] = box["job"].result()
+                    return
                 more = {"infer_step": 60.0} if page == "ACE-Music/ACE-Step" else {}
                 box["job"] = c.submit(prompt=sound, lyrics=lyrics, audio_duration=secs, api_name=PAGES[page], **more)
                 box["out"] = box["job"].result()

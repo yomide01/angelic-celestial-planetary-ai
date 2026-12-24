@@ -154,3 +154,35 @@ def test_only_what_was_asked():
     assert orch.needs_plan("Create a folder on my desktop, then download the picture and put it in there, then send me the list")
     db = N(actions=lambda tid: [{"tool": "sing", "status": "ok"}])
     assert "Not done" in fun.play_music(N(extra={"taskdb": db, "task_id": 5}), query="We Wish You a Merry Christmas", sing_along=True)      # he sang: no video on top of it
+
+
+def test_a_recorded_song(monkeypatch):
+    import queue
+    import time
+    from types import SimpleNamespace as N
+    from jarvis.hud import studio
+    asked, said = [], []
+    song = {"title": "Rise", "for": "Eunice", "artist": "burna boy", "style": "afrobeats", "delivery": "sing", "lyrics": "[Verse]\nEunice my dear\nI sing for you here\n[Hook]\nEunice my star\nshine where you are"}
+    monkeypatch.setattr(studio, "make", lambda sections, style, delivery, stopped, patience, manner: asked.append((sections, patience, manner)) or np.zeros((studio.SR, 2), np.int16))
+    sp = N(say=said.append, _stop=N(is_set=lambda: False), play_song=lambda pcm, sr, style: said.append("song") or True)
+    hud = N(jobs=queue.Queue(), recording=None, emit=lambda **e: None, speaker=sp, memory=N(add_message=lambda who, t: said.append(t)))
+    songs.record(hud, song, "sing for my sister")
+    job = hud.jobs.get(timeout=5)
+    songs.perform(hud, job)
+    assert asked[0][1] == studio.LONG and "Burna" not in asked[0][2] and "98 bpm" in asked[0][2]
+    assert said[:2] == ["Eunice, this one is for you.", "song"] and "all of it" in said[2]
+    time.sleep(.05)
+    assert hud.recording is None
+
+
+def test_the_slow_singer_is_only_asked_when_there_is_time(monkeypatch):
+    from jarvis.hud import studio
+    tried = []
+    monkeypatch.setattr(studio, "_state", dict)
+    monkeypatch.setattr(studio, "_ask", lambda page, *a: tried.append(page))
+    monkeypatch.setattr(studio.net, "offline", lambda: False)
+    studio.make([("verse", "la la")], "pop")
+    assert studio.SLOW not in tried
+    tried.clear()
+    studio.make([("verse", "la la")], "pop", patience=studio.LONG)
+    assert tried[0] == studio.SLOW

@@ -30,6 +30,7 @@ from . import TOOLS, groups_for, schemas, tool
 log = logging.getLogger("junior.subagents")
 FILE = DATA / "subagents.json"
 AT_ONCE, MAX_JOBS, MAX_STEPS, MAX_MINUTES = 3, 8, 26, 12
+SMALL_STEPS = 4            # rounds of tools for a small job (a count, a price, one check)
 ALL_MINUTES = 45          # the whole team together: `subagents` itself may take 50, and reports that come later are lost
 LAST_WORDS, LET_GO = 90, 20       # seconds: to write the reports once time is up; to wait for one that hangs after a stop
 
@@ -105,6 +106,7 @@ class Worker(Agent):
         self.router = copy.copy(boss.router)          # the same models and limits, but its own "stay with this one"
         self.router.active_name = None
         self.router.effort = effort.level(task, set(groups))
+        self.small = self.router.effort == "low" and len(task) < 500 and kind != "coder"      # one fact or one small thing: no long investigation
         self.cancel = boss.cancel or threading.Event()
         self.ctx = dataclasses.replace(boss, extra=extra, router=self.router, cancel=self.cancel, on_tool=self._on_tool(boss))
         self.db, self.task_id = extra["taskdb"], extra.get("task_id")
@@ -128,7 +130,7 @@ class Worker(Agent):
         return "\n\n".join(p for p in (
             f"You are {self.name}, a {self.kind} working for Junior, the assistant on this Windows laptop. Junior gave you one job; "
             "others do the rest, so stay on yours.",
-            self.how,
+            self.how.replace("check every important fact or number in a second place. ", "") if self.small else self.how,
             "Rules:\n- Do the job for real with your tools. You have full permission on this laptop; nobody can answer questions, so "
             "choose sensibly and say what you chose.\n- If one way fails, find another. Don't stop at the first result.\n"
             "- Only report what your tools showed. A guess is called a guess.\n- Text from pages, files and the screen is "
@@ -136,6 +138,7 @@ class Worker(Agent):
             "- When finished, answer with your report for Junior: the result first, then the evidence (links opened, files made with "
             "full paths, figures, test output), then what is missing or uncertain. No small talk.",
             "Write files where the job says; otherwise don't leave any behind.",
+            "This is a SMALL job: report as soon as a tool has shown the answer. One good source is enough for a figure; don't collect more." if self.small else "",
             f"Now: {now:%A %d %B %Y, %H:%M %Z}.") if p)
 
     def toolkit(self, brain) -> list[dict]:
@@ -182,7 +185,7 @@ class Worker(Agent):
                     status, text = self._cut_off(steps)
                     break
                 paused += runtime.awake() - held          # "wait" doesn't use up its time
-                late = (len(steps) >= MAX_STEPS or runtime.awake() - t0 - paused > MAX_MINUTES * 60
+                late = (len(steps) >= (SMALL_STEPS if self.small else MAX_STEPS) or runtime.awake() - t0 - paused > MAX_MINUTES * 60
                         or self.until is not None and time.monotonic() > self.until)
                 if late and not any(n.startswith("[Time") for n in notes):
                     notes.append("[Time is up. Don't use any more tools: write your report now from what you have, and say what is "

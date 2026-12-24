@@ -139,6 +139,55 @@ def feel(name: str) -> tuple[str, str, dict] | None:
     return got[:3] if got else None
 
 
+def manner(name: str) -> str:
+    """An artist's way of singing in words, for the studio (never the name)."""
+    got = LIKE.get(_ALSO.get((name or "").lower().strip(), (name or "").lower().strip()))
+    return re.split(r"[;,]", got[3])[0].strip() + (f", {got[2]['bpm']} bpm" if got[2].get("bpm") else "") if got else ""
+
+
+def in_a_hurry(text: str) -> bool:
+    return re.search(r"\b(?:now now|right now|immediately|quick(?:ly)?|sharp sharp|short(?: one)?|your own voice|with your voice|acapella|a cappella|beat ?box)\b", text or "", re.I) is not None
+
+
+def record(hud, song: dict, text: str):
+    """The best free singer needs about three minutes: it is asked in the background, and Junior plays the song when it is there. If it can't, he
+    sings it himself."""
+    import threading
+
+    from .hud import naija, singer, studio
+    quit_ = hud.recording = threading.Event()
+
+    def run():
+        style = singer.style_name(str(song.get("style") or "pop"))
+        pcm = None
+        try:
+            pcm = studio.make(singer._sections(naija.spoken(song["lyrics"])), style, str(song.get("delivery") or "auto"), quit_.is_set, studio.LONG, manner(song.get("artist") or ""))
+        except Exception:
+            log.exception("recording failed")
+        if not quit_.is_set():
+            hud.jobs.put({"kind": "song", "song": song, "text": text, "pcm": pcm, "sr": studio.SR, "style": style, "quit": quit_})
+        if hud.recording is quit_:
+            hud.recording = None
+    threading.Thread(target=run, name="recording", daemon=True).start()
+
+
+def perform(hud, job: dict):
+    """The recorded song (or his own singing, when the studio couldn't) is played now."""
+    song, who = job["song"], str(job["song"].get("for") or "").strip()
+    title = str(song.get("title") or "").strip(' "')
+    hud.emit(type="reply", text=f"{'It is ready' if job['pcm'] is not None else 'The studio was not free, so I sing it myself'}: \"{title}\"" + (f", for {who}." if who else "."))
+    hud.speaker.say(f"{who}, this one is for you." if who else "Here is your song.")
+    if hud.speaker._stop.is_set() or job["quit"].is_set():
+        return
+    if job["pcm"] is not None:
+        done = hud.speaker.play_song(job["pcm"], job["sr"], job["style"])
+        said = f"[sang the recorded song \"{title}\"" + (f" for {who}" if who else "") + (", all of it" if done else ", stopped before the end") + "]"
+    else:
+        got = feel(song.get("artist") or "")
+        said = "[" + hud.speaker.sing(song["lyrics"], got[0] if got else job["style"], str(song.get("delivery") or "auto"), like=got[2] if got else None) + "]"
+    hud.memory.add_message("assistant", said)
+
+
 def said_after(song: dict, result: str, text: str) -> str:
     """What he says when it's over: from what really happened."""
     if "stopped" in result and "before" in result:

@@ -181,6 +181,12 @@ def _song(run, m):
         return None
     if ctx.cancel is not None and ctx.cancel.is_set():
         return "Okay, I stopped."
+    from .hud import studio
+    if ctx.extra["hud"].speaker.sing_studio and not song.get("beatbox") and not songs.in_a_hurry(run.text) and studio.ready(slow=True):
+        songs.record(ctx.extra["hud"], song, run.text)
+        who = str(song.get("for") or "").strip()
+        return (("You're right, I hadn't sung. " if songs._DIDNT.match(run.text) else "") + f"The words are ready: \"{song.get('title') or 'your song'}\"" + (f", for {who}" if who else "")
+                + ". I'm recording it properly now. It takes about three minutes, and I'll play it as soon as it's done. You can ask me other things meanwhile.")
     out = run("sing", {"lyrics": song["lyrics"], "style": str(song.get("style") or "pop"), "delivery": song.get("delivery") if song.get("delivery") in ("auto", "sing", "rap") else "auto",
                        "beatbox": song.get("beatbox") is True, "like": song.get("artist") or ""})
     if not out.startswith("Done out loud"):

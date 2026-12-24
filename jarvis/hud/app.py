@@ -445,6 +445,7 @@ class Hud:
         self.listener.name_only = bool(self._state_get("name_only"))
         if self._state_get("ears_off"):
             self.listener.wake_enabled = False            # you told Junior to stop listening: stays off
+        self.recording = None                             # a song being recorded (songs.py): set it to call it off
         self._current: str | None = None                  # the request being worked on right now
         self._chain: list[str] = []                       # that request plus what it corrected, oldest first
         self._superseded = False                          # it was replaced by your correction
@@ -1236,6 +1237,9 @@ class Hud:
         if not working and not media and (STOP_NOW.match(text) or WAIT_NOW.match(text)):
             # nothing running (maybe I was just talking): be quiet, nothing to send to a brain
             self.speaker.stop()
+            if self.recording is not None and not self.speaker_busy() and re.search(r"\b(?:stop|cancel|forget|never ?mind)\b", text, re.I) and time.time() - getattr(self, "barged_at", 0) > 20:
+                self.recording.set()                 # the song I was recording isn't wanted any more
+                self.emit(type="reply", text="Okay, I dropped the song.")
             runtime.resume()
             self.listener.resume()
             if not self.busy:
@@ -1364,6 +1368,12 @@ class Hud:
                     self.set_state("speaking")
                     self.replying = True
                     self.speaker.say(job["text"])
+                elif job["kind"] == "song":
+                    from .. import songs
+                    self.listener.barge()
+                    self.set_state("speaking")
+                    self.replying = True
+                    songs.perform(self, job)
                 else:
                     # the ears stay on while Junior works, so you can stop or correct it mid-task (a spoken
                     # request leaves them in "busy" after recording: switch them back on here)

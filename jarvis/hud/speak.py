@@ -322,6 +322,18 @@ class Speaker:
             old.unlink(missing_ok=True)
         return str(path)
 
+    def play_song(self, pcm: np.ndarray, sr: int, style: str) -> bool:
+        """A song that is ready. False = you stopped it."""
+        self._stop.clear()
+        self.speaking, self.now_saying = True, ""
+        try:
+            self._keep_song(pcm, sr, style)
+            self._play(pcm, sr)
+            return not self._stop.is_set()
+        finally:
+            self.speaking = False
+            self.on_level(0.0)
+
     def sing(self, lyrics: str, style: str = "pop", delivery: str = "auto", beatbox: bool = False, own_voice: bool = False,
              on_start=lambda: None, like: dict | None = None) -> str:
         """Really sing (or rap, or beatbox): a studio song when the free one is available (hud/studio.py), else Junior's own
