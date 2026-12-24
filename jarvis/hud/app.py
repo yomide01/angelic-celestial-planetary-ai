@@ -58,7 +58,7 @@ TOOL_LABELS = {
     "web_search": "Searching the web", "read_webpage": "Reading a web page", "browser": "Browsing",
     "look_at_screen": "Looking at the screen", "computer": "Using the computer", "eyes": "Looking",
     "remember": "Remembering", "recall": "Checking memory", "forget": "Forgetting", "lesson": "Learning",
-    "self_status": "Checking myself", "create_skill": "Building a new skill", "open_target": "Opening",
+    "self_status": "Checking myself", "create_skill": "Building a new skill", "github_skills": "Looking at skills", "use_skill": "Using a skill", "open_target": "Opening",
     "power": "Power", "updates": "Updates", "pc_settings": "Changing a setting", "clipboard": "Using the clipboard",
     "take_screenshot": "Taking a screenshot", "set_wallpaper": "Changing the wallpaper",
     "make_document": "Writing a document", "windows": "Arranging windows", "ui_tree": "Reading the app",

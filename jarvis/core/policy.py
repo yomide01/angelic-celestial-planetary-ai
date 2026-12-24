@@ -401,6 +401,8 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         if re.search(r"\b(skills?|abilit(y|ies)|learn|teach|yourself|new tool|from now on|always|every time|be able to)\b", said, re.I):
             return Decision("change")
         return Decision("destructive", ask=f"Give myself a new skill, '{a.get('name')}'? {str(a.get('description') or '')[:200]}")
+    if name in ("github_skills", "use_skill"):     # installing and updating always ask: the tool itself builds the full question
+        return Decision("read" if act in ("find", "check", "list", "open", "read", "") else "change")
     if name == "browser":
         # clicks and Enter: the tool itself looks at what is really there just before (tools/browser.py `_hold`) and asks then
         if act in ("upload",) and not local_page():

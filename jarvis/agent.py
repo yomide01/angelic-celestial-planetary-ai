@@ -14,7 +14,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import instant, laptop, lessons
+from . import instant, laptop, lessons, skills
 from . import tools as toolreg
 from .brains import AllBrainsBusy, Brain
 from .core import orchestrator as orch
@@ -31,7 +31,7 @@ BROWSER_ASK = re.compile(r"\b(in|on|with|use|using|open|inside) (your|ur|the|jun
 SMALL_PROMPT = 12000      # a model whose requests must stay below this gets the short prompt and tool list
 SMALL_TOOLS = 2700        # ...and at most this many tokens of tools
 # when a small model can't have every matching set, these go first (the more specific the set, the earlier)
-GROUP_ORDER = ["trading", "blender", "video", "team", "windows", "google", "camera", "media", "pc", "productivity", "coding", "documents", "browser", "files",
+GROUP_ORDER = ["skills", "trading", "blender", "video", "team", "windows", "google", "camera", "media", "pc", "productivity", "coding", "documents", "browser", "files",
                "self", "desktop", "computer"]
 # How finished actions are kept in history. It is moved out of the assistant's own words before a model sees it
 # (models copied it into their answers).
@@ -285,6 +285,7 @@ class Agent:
         self.context = ""                 # background for this one request (e.g. what it corrects)
         self._local_header = ""
 
+    fitting = ""                          # the installed GitHub skill that seems made for this request
     _now: dict = {}                       # what was true when this request began, as told to the models
     _told_screen, _told_time = "", 0.0    # the window and the clock as last told
 
@@ -396,6 +397,9 @@ class Agent:
         learned = lessons.for_prompt(self.groups)
         if learned:
             parts.append(truncate(learned, 700) if small else learned)
+        installed = skills.overview()     # one line for each skill from GitHub; nothing when there are none
+        if installed:
+            parts.append(truncate(installed, 600) if small else installed)
         return "\n\n".join(parts)
 
     @staticmethod
@@ -417,6 +421,8 @@ class Agent:
         parts = []
         if recalled:
             parts.append("Possibly relevant memories:\n" + "\n".join(f"- (#{i}) {t}" for i, _, t in recalled))
+        if self.fitting:
+            parts.append(self.fitting)
         now = datetime.datetime.now().astimezone()
         parts.append(f"Now: {now:%A %d %B %Y, %H:%M %Z}." + ("" if small else f" Laptop: {self.laptop_summary}"))
         owner = self.ctx.extra.get("owner_present")
@@ -467,7 +473,7 @@ class Agent:
         planned = bool(self.task_id and self.db.steps(self.task_id))
         skip = {"plan"} if planned else {"step"}
         small = brain.max_prompt_tokens < SMALL_PROMPT
-        key = (small, frozenset(self.groups), planned)
+        key = (small, frozenset(self.groups), planned, len(toolreg.TOOLS))      # (a skill installed just now is a new tool)
         cached = self._kits.get(key)
         if cached is not None:
             return cached
@@ -812,6 +818,9 @@ class Agent:
         # tool sets this request needs: from its words, plus the previous message (for follow-ups)
         prev = next((h["content"] for h in reversed(history) if h["role"] == "user"), "")
         self.groups = toolreg.groups_for(user_text) | toolreg.groups_for(context)
+        self.fitting = skills.hint(user_text)
+        if self.fitting:
+            self.groups.add("skills")
         if BROWSER_ASK.search(user_text):
             self.groups.add("browser")
         if len(user_text) < 40:

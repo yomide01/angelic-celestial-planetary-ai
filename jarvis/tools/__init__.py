@@ -138,6 +138,8 @@ GROUPS = {
                      r"timers?|wake me|countdown|snooze|in \d+ ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)|"
                      r"battery|charg\w+|plugged|process(es)?|task manager|running|cpu|ram|memory usage|slow|"
                      r"freez\w*|hang(s|ing)?|not responding|end task|kill|o'?clock|\d ?(am|pm))\b"),
+    "skills": ("skills from GitHub: find, check, install and use them",
+               r"\b(skills?|plug-?ins?|add-?ons?|(new|extra) abilit(y|ies)|(from|on|off) github|github (skill|tool|project)s?)\b"),
     "self": ("the user's day (what they did, how long); being quiet; about yourself: status, lessons / rules you follow, new skills, forgetting memories, your ears and "
              "voice learning",
              r"\b(my day|been (doing|working)|did i do|how long (have|did) i|spent|leave me alone|disturb|interrupt\w*|quiet|"
@@ -385,7 +387,7 @@ def load_builtin_tools():
     from . import apps, browser, files, memory_tools, orchestration, power, screen, selftools, shell, system, web  # noqa: F401,E501
     import importlib
     for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "pc_settings", "desktop", "productivity",
-                "computer", "code_agent", "documents", "subagents", "windows_skills", "video", "blender"):  # optional: a missing package mustn't stop Junior
+                "computer", "code_agent", "documents", "subagents", "windows_skills", "video", "blender", "github_skills"):  # optional: a missing package mustn't stop Junior
         try:
             importlib.import_module(f"{__name__}.{mod}")
         except Exception as e:

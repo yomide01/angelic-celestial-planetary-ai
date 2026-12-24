@@ -61,7 +61,7 @@ TEAM: dict[str, tuple[str, str, list[str], str]] = {
                "Look for what is wrong, missing or unproven, and check it yourself in the files, pages or data. Be specific. If it "
                "is good, say so and why.", ["files", "coding"], "verifier"),
 }
-NOT_THEIRS = {"subagents", "plan", "step", "ask_user", "remember", "forget", "lesson", "create_skill", "learn_my_voice", "sing",
+NOT_THEIRS = {"subagents", "plan", "step", "ask_user", "remember", "forget", "lesson", "create_skill", "github_skills", "learn_my_voice", "sing",
               "listening", "voice_status", "trade_execute", "self_status"}
 NO_WORK = {"use_tools"}          # calls that prove nothing
 HANDS = {"open_app", "open_target", "close_app", "browser", "computer", "ui_act", "windows"}

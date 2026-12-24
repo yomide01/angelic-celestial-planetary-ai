@@ -3,10 +3,10 @@ from __future__ import annotations
 
 import datetime
 import json
+import pprint
 import re
 
-from .. import __version__
-from ..config import SKILLS
+from .. import __version__, config
 from . import TOOLS, tool
 
 
@@ -27,9 +27,12 @@ def self_status(ctx):
         lines.append("Recent notices about my brains:")
         lines += [f"  - {w}" for w in warnings]
     builtin = [n for n, t in TOOLS.items() if t.source == "built-in"]
-    skills = [n for n, t in TOOLS.items() if t.source != "built-in"]
+    skills = [n for n, t in TOOLS.items() if t.source.startswith("skill:")]
     lines.append(f"Built-in tools ({len(builtin)}): {', '.join(builtin)}")
     lines.append(f"Skills I wrote ({len(skills)}): {', '.join(skills) or 'none yet'}")
+    from .. import skills as installed
+    names = [n + ("" if n in installed._ready else " (not in use: its files changed)") for n in installed.records()]
+    lines.append(f"Skills from GitHub ({len(names)}): {', '.join(names) or 'none'}")
     st = ctx.memory.stats()
     lines.append(f"Memory: {st['facts']} facts, {st['messages']} messages")
     return "\n".join(lines)
@@ -51,11 +54,13 @@ def _skill_preview(a, ctx):
        "ask_first": {"type": "boolean", "description": "True if running it should need the user's OK each time"}},
       ["name", "description", "code"], confirm=_skill_preview, group="self")
 def create_skill(ctx, name: str, description: str, code: str, parameters: str = "{}", ask_first: bool = False):
-    from ..skills import load_skill
+    from ..skills import approve_own, load_skill
     if not re.fullmatch(r"[a-z][a-z0-9_]{2,40}", name):
         return "Error: name must be snake_case letters/numbers (3-40 chars)."
     if name in TOOLS and TOOLS[name].source == "built-in":
         return "Error: that name is taken by a built-in tool."
+    if name in TOOLS and TOOLS[name].source.startswith("github:"):
+        return "Error: that name is taken by a skill from GitHub; pick another one or remove that skill first."
     try:
         props = json.loads(parameters or "{}")
     except json.JSONDecodeError as e:
@@ -65,14 +70,15 @@ def create_skill(ctx, name: str, description: str, code: str, parameters: str = 
     compile(code, name, "exec")
     spec = {"name": name, "description": description, "ask_first": bool(ask_first),
             "parameters": {"type": "object", "properties": props, "required": []}}
-    path = SKILLS / f"{name}.py"
+    path = config.SKILLS / f"{name}.py"
     path.write_text(f'"""Skill written by Junior on {datetime.date.today()}."""\n'
-                    f"SPEC = {json.dumps(spec, indent=4)}\n\n{code.strip()}\n", encoding="utf-8")
+                    f"SPEC = {pprint.pformat(spec, sort_dicts=False)}\n\n{code.strip()}\n", encoding="utf-8")
     try:
         load_skill(path)
     except Exception as e:
         path.unlink(missing_ok=True)
         return f"Error: the skill didn't load ({e}); nothing was saved."
+    approve_own(path)          # changed by anybody else after this, it isn't loaded
     return f"Skill '{name}' saved to {path} and ready to use."
 
 
