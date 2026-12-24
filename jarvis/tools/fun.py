@@ -50,6 +50,9 @@ def sing(ctx, style: str = "pop", lyrics: str = "", delivery: str = "auto", beat
        "sing_along": {"type": "boolean"}}, [], group="media")
 def play_music(ctx, query: str = "", action: str = "play", sing_along: bool = False):
     from ..browser_pane import get_browser
+    db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
+    if action != "stop" and db is not None and tid and any(a["tool"] == "sing" and a["status"] == "ok" for a in db.actions(tid)):
+        return "Not done: they asked you to sing, you sang, and that was all they asked for. Just answer."
     b = get_browser()
     if action == "stop":
         b.js("document.querySelectorAll('video,audio').forEach(v => v.pause()); 'ok'")

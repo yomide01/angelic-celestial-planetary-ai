@@ -144,3 +144,13 @@ def test_a_bad_song_is_written_again_by_another_model():
     song = songs.write(w, "sing about big dreams like Burna Boy")
     assert song["artist"] == "burna boy" and "Burna" not in song["lyrics"] and w.asked[1] == {"m1"}
     assert songs.write(_Writer("no", "{}"), "sing for me") is None
+
+
+def test_only_what_was_asked():
+    from types import SimpleNamespace as N
+    from jarvis.core import orchestrator as orch
+    from jarvis.tools import fun
+    assert not orch.needs_plan("Use your team of agents, all at the same time: one finds the 3 biggest files, one checks which programs use the most memory, and one finds today's dollar rate. Then give me one short summary.")
+    assert orch.needs_plan("Create a folder on my desktop, then download the picture and put it in there, then send me the list")
+    db = N(actions=lambda tid: [{"tool": "sing", "status": "ok"}])
+    assert "Not done" in fun.play_music(N(extra={"taskdb": db, "task_id": 5}), query="We Wish You a Merry Christmas", sing_along=True)      # he sang: no video on top of it

@@ -77,6 +77,8 @@ def _unproven(ctx, db, tid, n: int, steps_text: str = "") -> str:
     mine = [a for a in acts if int(a.get("step") or 0) == n]
     if mine and mine[-1]["status"] != "ok":
         return f"the last action in it failed ({(mine[-1].get('result') or '')[:160]})"
+    if any(a["tool"] == "subagents" and a["status"] == "ok" for a in acts):
+        return ""                # the team's reports are the evidence, whichever step was open while it worked
     if not mine and not (_LOOKING.match(steps_text) and any(a["status"] == "ok" for a in acts)) and not _covered(steps_text, acts):
         return "no action has been taken in it"
     return ""

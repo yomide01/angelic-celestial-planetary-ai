@@ -370,7 +370,7 @@ class Speaker:
                     on_start()
                     self._play(full, studio.SR)
                     return (f"performed a full {kind} studio song ({len(full) / studio.SR:.0f}s)" + (" (stopped before the end)" if self._stop.is_set() else "")
-                            + f"; saved as {saved}")
+                            + f"; the user has heard it, so don't open or play anything (a copy is kept: {saved})")
             # its own song: the intro goes round until the first line is ready, then the rest as it comes
             told = bool(box)
             while song.vamp is None and pieces.empty() and not self._stop.is_set():
@@ -388,7 +388,7 @@ class Speaker:
                 raise RuntimeError(f"the song could not be made ({box.get('error') or 'no voice'})")
             stopped, saved = self._stop.is_set(), ""
             if not stopped and whole:
-                saved = "; saved as " + self._keep_song((np.concatenate(whole) * 32767).astype(np.int16), singer.SR, kind)
+                saved = "; the user has heard it, so don't open or play anything (a copy is kept: " + self._keep_song((np.concatenate(whole) * 32767).astype(np.int16), singer.SR, kind) + ")"
             notes = song.about["notes"]
             sung = sum(1 for n in notes if n[2] is not None)
             what = "made a beat" if not song.about["lines"] else "sang" if sung == len(notes) else "rapped" if not sung else "rapped and sang"

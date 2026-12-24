@@ -56,12 +56,17 @@ class Verdict:
     checked: bool = False     # False when no verifier could answer (then nothing is claimed either way)
 
 
+TEAM = re.compile(r"\b(?:your|the|a|some|several|\d|two|three|four|five) (?:team|swarm|(?:sub ?-?)?agents?|workers?|helpers?)\b|\bsub-?agents?\b|\bswarm\b", re.I)
+
+
 def needs_plan(text: str, groups: set[str] | frozenset = frozenset()) -> bool:
     """Multi-step requests get a plan; quick commands and questions don't (planning costs a model call)."""
     t = (text or "").strip()
     words = len(t.split())
     if words < 7:
         return False
+    if TEAM.search(t) and not _BUILD.search(t):
+        return False             # you said who does it and how: the jobs are the plan
     if len(_STEPS.findall(t)) >= 2 or _BUILD.search(t) or _RESEARCH.search(t):
         return True
     verbs = {m.lower() for m in _VERBS.findall(t)}
@@ -115,7 +120,9 @@ Reply with ONLY a JSON object, no prose:
 Rules:
 - 2 to 7 steps, in order. Each step is an outcome ("Create the project folder with a virtual environment"),
   not a tool name. done_when must be observable (a file exists, a command printed X, the page shows Y).
-- The last step is always checking the whole result.
+- Only what was asked for. Never add a file, a summary document, a picture on the screen or anything else nobody asked for, not even to have
+  something to check: for a question or a report, done_when is "a tool showed it", and the answer itself goes in the reply.
+- When something was made or changed, the last step is checking the result. After only looking things up there is no checking step.
 - Use sensible defaults for unstated details (file names, locations, styling). Only if a REQUIRED detail is
   missing and can't be reasonably assumed (who to send it to, which of several accounts, a real-money amount),
   put ONE short question in "clarify" and leave "steps" empty. Never ask for permission or a go-ahead: the user has
@@ -352,7 +359,7 @@ def verify(router, request: str, steps: list[dict], actions: list[dict], answer:
     lines = []
     for a in actions[-25:]:
         res = (a.get("result") or "").replace("\n", " ")
-        lines.append(f"- {a['tool']} {a.get('args', '')[:160]} -> {a['status']} -> {res[:300]}")
+        lines.append(f"- {a['tool']} {a.get('args', '')[:160]} -> {a['status']} -> {res[:4000 if a['tool'] == 'subagents' else 300]}")
     prompt = VERIFIER.format(request=request[:1500], plan=plan_text(steps) if steps else "(no plan)",
                              actions="\n".join(lines) or "(none)", answer=answer[:1500],
                              state=facts + "\n" + (final_state(actions) or "(no app windows were used)"))

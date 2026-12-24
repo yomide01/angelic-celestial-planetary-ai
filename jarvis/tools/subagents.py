@@ -354,7 +354,7 @@ def subagents(ctx, action: str, jobs: list | None = None, name: str = "", about:
     bad = [j["name"] for j in todo if (done.get(j["name"]) or {}).get("status") != "done"]
     return ("Error: none of them finished.\n\n" if len(bad) == len(todo) else "") + "\n\n".join(out) + \
         "\n\n[Now put it together yourself: settle contradictions, drop what has no evidence" + \
-        (f", finish or redo what {', '.join(bad)} left" if bad else "") + ", then answer the user.]"
+        (f", finish or redo what {', '.join(bad)} left" if bad else "") + ", then answer the user now, from these reports. Don't look the same things up again, and don't make files or open anything that wasn't asked for.]"
 
 
 def _who(ref: str, todo: list[dict]) -> str | None:

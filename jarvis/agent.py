@@ -194,7 +194,8 @@ GROUP_GUIDES = {
         "hide, never close_app). \"My browser\", Chrome, Edge or Firefox means the user's own. \"The browser\" while "
         "yours is showing means yours. For quick facts web_search is faster."),
     "media": (
-        "You have a voice and speakers: `sing` really sings, raps and beatboxes your own lyrics in any style, `play_music` for real songs. Never say you can't make "
+        "\"Sing\" means your own voice: sing once with `sing`, then stop. Never play or open a song, a video or the saved copy after it; `play_music` is only for when they "
+        "say play, or name a real song. You have a voice and speakers: `sing` really sings, raps and beatboxes your own lyrics in any style, `play_music` for real songs. Never say you can't make "
         "sound. For a real song's lyrics or \"sing <real song>\", play its lyric video (play_music sing_along) and/or "
         "open a lyrics page; never just refuse."),
     "camera": (
