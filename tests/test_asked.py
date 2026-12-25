@@ -336,6 +336,7 @@ def test_a_song_plays_on_its_page_until_it_ends_or_is_stopped(monkeypatch):
 
 
 def test_the_song_is_performed_out_of_sight_and_the_player_goes_away(monkeypatch):
+    monkeypatch.setattr(songs, "_keep", lambda job: None)
     import threading
     from types import SimpleNamespace as N
     from jarvis.hud import acemusic
@@ -467,6 +468,7 @@ def test_a_song_whose_page_loads_slowly_is_tried_once_more(monkeypatch):
     from types import SimpleNamespace as N
     from jarvis.hud import acemusic
     monkeypatch.setattr(acemusic, "load", lambda page: None)
+    monkeypatch.setattr(songs, "_keep", lambda job: None)
     monkeypatch.setattr(threading, "Timer", lambda s, go: N(start=go))
     said, kept = [], []
     sp = N(say=said.append, _stop=N(is_set=lambda: False), play_page=lambda *a: "silent")
@@ -476,3 +478,21 @@ def test_a_song_whose_page_loads_slowly_is_tried_once_more(monkeypatch):
     assert again["second"] and not kept
     songs.perform(hud, again)
     assert hud.jobs.empty() and "didn't play" in kept[0]
+
+
+def test_sing_it_again_is_the_same_song(monkeypatch, tmp_path):
+    import queue
+    from types import SimpleNamespace as N
+    from jarvis import config
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    assert songs.again("sing it again") is None                                 # nothing made yet
+    for title, who, text, style in (("Christmas Joy", "the Bello Family", "a christmas song for the Bello Family", "afrobeats"), ("Hustle Up", "Tunde", "a uk drill song", "drill")):
+        songs._keep({"page": {"page": f"https://acemusic.ai/song/{style}", "seconds": 200.0}, "song": {"title": title, "for": who, "lyrics": "la"}, "text": text, "style": style})
+    for t, style in (("sing it again", "drill"), ("Junior, sing my family's Christmas song again please", "afrobeats"), ("replay the drill song", "drill"), ("play that song one more time", "drill"), ("sing the song for the Bello family once more", "afrobeats")):
+        assert songs.again(t)["style"] == style, t
+        assert instant.find(t)[0] is instant._song_again, t
+    for t in ("sing a new christmas song", "play Essence by Wizkid again", "sing for my sister", "say it again"):
+        assert songs.again(t) is None, t
+    hud = N(jobs=queue.Queue())
+    songs.sing_again(hud, songs.again("sing it again"))
+    assert hud.jobs.get_nowait()["page"]["page"].endswith("/drill")

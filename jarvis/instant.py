@@ -168,6 +168,15 @@ def _accent(run, m):
     return hud.set_accent(which)
 
 
+def _song_again(run, m):
+    from . import songs
+    hud, kept = run.ctx.extra.get("hud"), songs.again(run.text)
+    if hud is None or not kept:
+        return None
+    songs.sing_again(hud, kept)
+    return "Once more, with pleasure."
+
+
 def _song(run, m):
     """"Sing for my sister": the words are written, then really sung (songs.py)."""
     from . import songs
@@ -510,7 +519,7 @@ def find(text: str):
         if m:
             return fn, _Match(m)
     from . import accent, guard, songs
-    for asked, fn in ((guard.wanted, _guard), (accent.parse, _accent), (songs.wanted, _song)):
+    for asked, fn in ((guard.wanted, _guard), (accent.parse, _accent), (songs.again, _song_again), (songs.wanted, _song)):
         if asked(text):
             return fn, _Match(re.match(r"", ""))
     t = re.sub(r"(\d)\s*e\.?\s?m\b\.?", r"\1 am", _clean(text))                  # "251 E.M.": a.m., misheard
@@ -536,7 +545,7 @@ def is_side_request(text: str) -> bool:
 def is_complete(text: str) -> bool:
     """Nothing could sensibly follow ("what's the time", "mute"): no need to wait for more speech."""
     hit = find(text)
-    return hit is not None and not hit[1].m.groupdict() and hit[0] not in (_hello, _song, _guard)       # "hello..." and then the request comes
+    return hit is not None and not hit[1].m.groupdict() and hit[0] not in (_hello, _song, _song_again, _guard)       # "hello..." and then the request comes
 
 
 def several(text: str) -> list[str]:

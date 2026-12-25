@@ -8,6 +8,7 @@ person's voice isn't copied, and he says so once.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 
@@ -346,6 +347,46 @@ def record(hud, text: str, history: str = "", owner: str = "the owner"):
     threading.Thread(target=run, name="recording", daemon=True).start()
 
 
+def _book() -> list[dict]:
+    """The recorded songs he has made, the newest last."""
+    from .config import DATA
+    try:
+        return json.loads((DATA / "songbook.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+def _keep(job: dict):
+    from .config import DATA
+    page, song = job["page"], job["song"]
+    book = [x for x in _book() if x["page"] != page["page"]]
+    book.append({**page, "song": {k: song.get(k) for k in ("title", "for", "lyrics", "style", "artist", "beatbox")}, "text": job.get("text") or "", "style": job["style"]})
+    (DATA / "songbook.json").write_text(json.dumps(book[-60:], ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+_AGAIN = re.compile(_LEAD + r"(?:(?:sing|play|perform|repeat|do|rap)(?: (?:me|us))? (?P<what>(?:it|that|this)(?: (?:song|one|track|rap))?|(?:the|that|my|your|our|this) [^.?!]{0,70}?(?:song|one|track|rap)(?: (?:for|about) [^.?!]{1,40}?)?)(?: (?:for|to) (?:me|us))? "
+                    r"(?:again|once more|one more time|from the (?:start|beginning|top))|replay (?P<what2>it|that|(?:the |that |my |our )?[^.?!]{0,70}?(?:song|one|track|rap)))(?:,? please)?\W*$", re.I)
+
+
+def again(text: str) -> dict | None:
+    """"Sing it again", "sing my family's Christmas song again": that recorded song, not a new one."""
+    m = _AGAIN.match(text.strip())
+    book = _book() if m else []
+    if not book:
+        return None
+    said = {w for w in re.findall(r"[a-z]{3,}", (m["what"] or m["what2"] or "").lower().replace("'s", ""))} - {"the", "that", "this", "song", "one", "track", "rap", "your", "our", "you", "for", "about", "made", "sang"}
+    if not said:
+        return book[-1]
+    fits = [(sum(w in f"{x['song'].get('title')} {x['song'].get('for')} {x['text']} {x['style']}".lower() for w in said), i) for i, x in enumerate(book)]
+    best = max(fits)
+    return book[best[1]] if best[0] else None
+
+
+def sing_again(hud, kept: dict):
+    import threading
+    hud.jobs.put({"kind": "song", "song": kept["song"], "text": kept["text"], "pcm": None, "page": {"page": kept["page"], "seconds": kept["seconds"]}, "style": kept["style"], "quit": threading.Event()})
+
+
 def perform(hud, job: dict):
     """The recorded song (or his own singing, when the studio couldn't) is played now."""
     song, who = job["song"], str(job["song"].get("for") or "").strip()
@@ -372,6 +413,8 @@ def _perform(hud, job: dict, song: dict, who: str, title: str, page: dict | None
     known = feel(song.get("artist") or "")
     moves, pace = "+".join(asked_styles(job.get("text") or "")[:2]) or ("beatbox" if song.get("beatbox") else str(song.get("style") or job["style"])), known[2].get("bpm", 0) if known else 0
     how = hud.speaker.play_page(stage, page["seconds"], re.sub(r"\[[^\]]*\]", "", str(song.get("lyrics") or "")), moves, pace) if page else ""
+    if page:
+        _keep(job)
     if page and how != "silent":
         said = f"[sang the recorded song \"{title}\"" + (f" for {who}" if who else "") + (", all of it" if how == "all" else ", stopped before the end") + f"; it can be heard again at {page['page']}]"
     elif page and not job.get("second"):
