@@ -122,3 +122,30 @@ def test_times(heard, meant):
 
 def test_addressed():
     assert addressed("is it raining?") and not addressed("that food was sweet")
+
+
+def test_talk_in_the_room_does_not_end_a_song_but_stop_does():
+    import queue
+    import threading
+    from types import SimpleNamespace as N
+
+    import numpy as np
+    from jarvis.hud import listen
+
+    def heard(words, singing, score=0.6):
+        cut, ear = [], object.__new__(listen.Listener)
+        ear.barge_q, ear.mode, ear.barging = queue.Queue(), "barge", False
+        ear.vid = N(is_owner=lambda a: (score > 0.4, score, None))
+        ear._trigger = N(transcribe=lambda *a, **k: ([N(text=words)], None))
+        ear.hud = N(singing=singing, now_saying=lambda: "merry christmas to the family", on_barge_in=lambda: cut.append(1))
+        done = threading.Event()
+        ear._reset_barge = done.set
+        ear._continue = lambda *a, **k: done.set()
+        threading.Thread(target=ear._barge_checker, daemon=True).start()
+        ear.barge_q.put((np.zeros(1600, np.int16), 0))
+        assert done.wait(3)
+        ear.mode = "off"
+        return bool(cut)
+    assert heard("did you see the food", singing=False)
+    assert not heard("did you see the food", singing=True) and not heard("no no", singing=True)
+    assert heard("stop", singing=True) and heard("Junior wait", singing=True)

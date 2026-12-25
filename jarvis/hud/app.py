@@ -438,7 +438,8 @@ class Hud:
         self.taskbar = None
         self.character = None                             # Junior's own character, and the figure he can be (character.py)
         self.speaker = Speaker(self.cfg, on_level=self.level)
-        self.speaker.on_song = lambda style, bpm=0: self.him("on_song", style, bpm)
+        self.singing = False                    # then only a word like "stop" or his name ends it, not talk in the room
+        self.speaker.on_song = self._on_song
         from .. import accent
         if self._state_get("accent") in accent.VOICES:
             self.speaker.set_voice(accent.VOICES[self._state_get("accent")])
@@ -960,6 +961,10 @@ class Hud:
     def cancel_listening(self):
         self.listener.cancel()
         self.set_state("asking" if self.permissions else "idle")
+
+    def _on_song(self, style: str, bpm: float = 0):
+        self.singing = bool(style)
+        self.him("on_song", style, bpm)
 
     def now_saying(self) -> str:
         return getattr(self.speaker, "now_saying", "") or ""

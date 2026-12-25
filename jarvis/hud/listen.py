@@ -417,7 +417,8 @@ class Listener:
                 owner, score, _ = self.vid.is_owner(audio)
             except Exception:
                 log.exception("voice ID failed during barge-in")
-            yours = owner is True
+            singing = getattr(self.hud, "singing", False) is True       # people sing along and talk to each other during a song
+            yours = owner is True and not singing
             why = f"voice score {score:.2f}" if score is not None else "voice score n/a"
             if not yours and self._trigger is not None:
                 try:
@@ -430,6 +431,8 @@ class Listener:
                     log.exception("barge-in word check failed")
                     text = ""
                 ctrl = BARGE_WORDS.search(text)
+                if singing and ctrl and ctrl.group(1).lower() in ("no", "enough"):       # words people sing
+                    ctrl = None
                 if ctrl:
                     mine = ctrl.group(1).lower() in (self.hud.now_saying() or "").lower()
                     need = 0.4 if mine else 0.2       # my own voice scores ~0.05
