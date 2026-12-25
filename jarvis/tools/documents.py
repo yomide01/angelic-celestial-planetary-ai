@@ -277,7 +277,7 @@ def _pdf(path: Path, title: str, content: str):
             if s == "m":
                 out += f'<font face="{_fonts()[0]}">{markup(parse(t))}</font>'
             else:
-                t = re.sub(r"(https?://[^\s<>]+?)(?=[.,;)]*(\s|$))", lambda m: f'<link href="{escape(m.group(1), quoted)}" color="#1F4E79">{m.group(1)}</link>', escape(t)) if s != "c" else escape(t)
+                t = re.sub(r"(https?://[^\s<>]+?)(?=[.,;)]*(\s|$))", lambda m: f'<link href="{m.group(1).replace(chr(34), "%22")}" color="#1F4E79">{m.group(1)}</link>', escape(t)) if s != "c" else escape(t)
                 out += wrap[s].format(t)
         return out
     quoted = {'"': "%22"}

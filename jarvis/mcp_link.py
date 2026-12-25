@@ -71,12 +71,30 @@ def signed_in(name: str) -> bool:
     return bool(_all().get(name, {}).get("access"))
 
 
-def _safe(url: str) -> str:
-    """Keys only travel encrypted (or inside this laptop)."""
+def _safe(url: str, allow_local: bool = True) -> str:
+    """Keys only travel encrypted (or inside this laptop when explicitly allowed). Blocks private/LAN SSRF on remote discovery."""
+    import ipaddress
     u = urlparse(url)
-    if u.scheme == "https" or u.scheme == "http" and u.hostname in ("127.0.0.1", "localhost"):
-        return url
-    raise ValueError(f"not a safe address: {url}")
+    host = (u.hostname or "").strip().lower()
+    if u.scheme == "http":
+        if allow_local and host in ("127.0.0.1", "localhost"):
+            return url
+        raise ValueError(f"not a safe address: {url}")
+    if u.scheme != "https" or not host:
+        raise ValueError(f"not a safe address: {url}")
+    if not allow_local:
+        if host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+            raise ValueError(f"refused local address in remote OAuth metadata: {url}")
+        try:
+            ip = ipaddress.ip_address(host.split("%", 1)[0])
+            if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+                raise ValueError(f"refused private IP in remote OAuth metadata: {url}")
+        except ValueError as e:
+            if "refused" in str(e):
+                raise
+    return url
 
 
 def _json(r) -> dict:
@@ -88,13 +106,14 @@ def _json(r) -> dict:
 def discover(c, url: str) -> dict:
     """Where this server wants people to sign in."""
     u = urlparse(_safe(url))
+    is_local_srv = (u.hostname or "").lower() in ("127.0.0.1", "localhost")
     base, meta = f"{u.scheme}://{u.netloc}", {}
     for at in (f"{base}/.well-known/oauth-protected-resource{u.path}", f"{base}/.well-known/oauth-protected-resource"):
         r = c.get(at)
         if r.status_code == 200:
             meta = r.json()
             break
-    issuer = _safe((meta.get("authorization_servers") or [base])[0]).rstrip("/")
+    issuer = _safe((meta.get("authorization_servers") or [base])[0], allow_local=is_local_srv).rstrip("/")
     iu = urlparse(issuer)
     for at in (f"{iu.scheme}://{iu.netloc}/.well-known/oauth-authorization-server{iu.path}", f"{issuer}/.well-known/openid-configuration"):
         r = c.get(at)
@@ -103,7 +122,9 @@ def discover(c, url: str) -> dict:
             if "S256" not in d.get("code_challenge_methods_supported", ["S256"]):
                 raise RuntimeError("this service has no safe sign-in (PKCE)")
             for k in ("authorization_endpoint", "token_endpoint"):
-                _safe(d[k])
+                _safe(d[k], allow_local=is_local_srv)
+            if d.get("registration_endpoint"):
+                _safe(d["registration_endpoint"], allow_local=is_local_srv)
             return {**d, "scopes": meta.get("scopes_supported") or d.get("scopes_supported") or [], "resource": meta.get("resource") or url}
     raise RuntimeError(f"{u.netloc} doesn't say how to sign in")
 
@@ -161,8 +182,15 @@ class Server:
 
     def __init__(self, name: str, timeout: float = 60):
         self.name, self.session, self.n = name, "", 0
+        self._io_lock = threading.Lock()
         self.http = httpx.Client(timeout=timeout, follow_redirects=False)
         self.about: dict = {}
+
+    def close(self):
+        try:
+            self.http.close()
+        except Exception:
+            pass
 
     def _key(self, renew: bool = False) -> dict:
         with _LOCK:
@@ -185,19 +213,33 @@ class Server:
             return e
 
     def _send(self, method: str, params: dict | None = None, note: bool = False, again: bool = True):
+        with self._io_lock:
+            e = self._key()
+            self.n += 1
+            body = {"jsonrpc": "2.0", "method": method, **({"params": params} if params is not None else {}), **({} if note else {"id": self.n})}
+            head = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": VERSION,
+                    **({"Authorization": f"Bearer {e['access']}"} if e.get("access") else {}), **({"Mcp-Session-Id": self.session} if self.session else {})}
+            r = self.http.post(_safe(e["url"]), json=body, headers=head)
+            if r.status_code == 401 and again:
+                self._key(renew=True)
+                return self._send_locked(method, params, note, False)
+            if r.status_code == 404 and self.session and again and method != "initialize":      # the session ran out: start a new one
+                self.session = ""
+                self.about = self._send_locked("initialize", {"protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "desktop-assistant", "version": "1"}}, False, False)
+                self._send_locked("notifications/initialized", None, True, False)
+                return self._send_locked(method, params, note, False)
+            return self._handle_resp(r, body, note)
+
+    def _send_locked(self, method: str, params: dict | None, note: bool, again: bool):
         e = self._key()
         self.n += 1
         body = {"jsonrpc": "2.0", "method": method, **({"params": params} if params is not None else {}), **({} if note else {"id": self.n})}
         head = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": VERSION,
                 **({"Authorization": f"Bearer {e['access']}"} if e.get("access") else {}), **({"Mcp-Session-Id": self.session} if self.session else {})}
         r = self.http.post(_safe(e["url"]), json=body, headers=head)
-        if r.status_code == 401 and again:
-            self._key(renew=True)
-            return self._send(method, params, note, False)
-        if r.status_code == 404 and self.session and again and method != "initialize":      # the session ran out: start a new one
-            self.session = ""
-            self.open()
-            return self._send(method, params, note, False)
+        return self._handle_resp(r, body, note)
+
+    def _handle_resp(self, r, body: dict, note: bool):
         if r.status_code == 401:
             raise NeedsSignIn(self.name)
         if r.status_code >= 400:
@@ -246,14 +288,16 @@ class Program(Server):
 
     def __init__(self, name: str, timeout: float = 60):
         self.name, self.n, self.about, self.timeout = name, 0, {}, timeout
+        self._io_lock = threading.Lock()
         import queue
         import shlex
         import shutil
         import subprocess
+        from .core.redact import without_keys
         args = [a.strip('"') for a in shlex.split((_all().get(name) or {})["command"], posix=False)]
         args[0] = shutil.which(args[0]) or args[0]
-        # (it gets none of Junior's keys)
-        env = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|PASSWORD", k, re.I)}
+        # (it gets none of Junior's keys or credentials)
+        env = {k: v for k, v in without_keys().items() if not re.search(r"KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL", k, re.I)}
         self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, creationflags=0x08000000)
         self.got: "queue.Queue" = queue.Queue()
         threading.Thread(target=self._read, name=f"mcp-{name}", daemon=True).start()
@@ -268,28 +312,29 @@ class Program(Server):
 
     def _send(self, method: str, params: dict | None = None, note: bool = False, again: bool = True):
         import queue
-        self.n += 1
-        body = {"jsonrpc": "2.0", "method": method, **({"params": params} if params is not None else {}), **({} if note else {"id": self.n})}
-        try:
-            self.p.stdin.write((json.dumps(body) + "\n").encode())
-            self.p.stdin.flush()
-        except OSError:
-            raise RuntimeError(f"{self.name} stopped") from None
-        end = time.time() + self.timeout
-        while not note:
+        with self._io_lock:
+            self.n += 1
+            body = {"jsonrpc": "2.0", "method": method, **({"params": params} if params is not None else {}), **({} if note else {"id": self.n})}
             try:
-                m = self.got.get(timeout=max(0.1, end - time.time()))
-            except queue.Empty:
-                raise RuntimeError(f"{self.name} didn't answer in time") from None
-            if m is None:
-                raise RuntimeError(f"{self.name} stopped")
-            if m.get("id") == body["id"] and "method" not in m:
-                if "error" in m:
-                    raise RuntimeError(str(m["error"].get("message") or m["error"])[:300])
-                return m.get("result") or {}
-            if "method" in m and "id" in m:         # it asks something of us: we offer nothing of that kind
-                self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not supported"}}) + "\n").encode())
+                self.p.stdin.write((json.dumps(body) + "\n").encode())
                 self.p.stdin.flush()
+            except OSError:
+                raise RuntimeError(f"{self.name} stopped") from None
+            end = time.time() + self.timeout
+            while not note:
+                try:
+                    m = self.got.get(timeout=max(0.1, end - time.time()))
+                except queue.Empty:
+                    raise RuntimeError(f"{self.name} didn't answer in time") from None
+                if m is None:
+                    raise RuntimeError(f"{self.name} stopped")
+                if m.get("id") == body["id"] and "method" not in m:
+                    if "error" in m:
+                        raise RuntimeError(str(m["error"].get("message") or m["error"])[:300])
+                    return m.get("result") or {}
+                if "method" in m and "id" in m:         # it asks something of us: we offer nothing of that kind
+                    self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not supported"}}) + "\n").encode())
+                    self.p.stdin.flush()
 
     def close(self):
         try:
@@ -303,15 +348,21 @@ _OPEN: dict[str, tuple[Server, list[dict]]] = {}          # connections in use, 
 
 
 def _link(name: str) -> tuple[Server, list[dict]]:
-    if name not in _OPEN:
-        s = (Program if (_all().get(name) or {}).get("command") else Server)(name).open()
-        _OPEN[name] = s, s.tools()
-    return _OPEN[name]
+    with _LOCK:
+        hit = _OPEN.get(name)
+        if hit is not None:
+            return hit
+    s = (Program if (_all().get(name) or {}).get("command") else Server)(name).open()
+    tools = s.tools()
+    with _LOCK:
+        _OPEN[name] = s, tools
+        return _OPEN[name]
 
 
 def close(name: str):
-    s = _OPEN.pop(name, (None,))[0]
-    if isinstance(s, Program):
+    with _LOCK:
+        s = _OPEN.pop(name, (None,))[0]
+    if s is not None:
         s.close()
 
 

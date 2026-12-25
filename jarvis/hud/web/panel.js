@@ -1,9 +1,10 @@
 // Junior's panel: the conversation, the live list of what Junior is doing, questions, the keys setup, and the window itself.
 // The Code view is in code.js; Markdown in markdown.js. Text from models, pages and files is only ever added as text.
 'use strict';
-const LABELS = { idle: '', listening: 'Listening', thinking: 'Working', speaking: 'Speaking', asking: 'Needs your answer', error: 'Something went wrong' };
+const LABELS = { idle: 'Ready', listening: 'Listening', thinking: 'Working', speaking: 'Speaking', asking: 'Needs your answer', error: 'Something went wrong' };
 let info = { name: 'Junior', hotkey: '', wake: false, user: '' };
 let state = 'idle', shown = false, turn = null, lastAsk = '', toastTimer = 0, clock = 0, stick = true;
+const core = new Core($('core'), 40), meters = {};                       // his face in the panel, and the laptop's readings under it
 const cards = new Map();                                             // open cards by id: { el, kind }
 
 const clockTime = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -59,10 +60,25 @@ function welcome() {
   const h = new Date().getHours(), part = h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening';
   const box = el('div', { id: 'empty' }, el('h1', null, `Good ${part}${info.user ? `, ${info.user}` : ''}`),
     el('p', null, info.wake ? 'Type a message, or say \u201CJunior\u201D and what you want. You can do that without opening this panel.' : 'Type a message below, or press the microphone and speak.'));
+  box.append(el('div.tries', null, ...['What is on my schedule today?', 'Check how my laptop is doing', 'Play chess with me', 'Be my home screen'].map((t) => el('button', { type: 'button', onclick: () => ask(t) }, t))));
   if (info.hotkey) box.append(el('p.quiet', null, el('kbd', null, info.hotkey), ' opens and closes this panel.'));
   if (api() && api().history) box.append(el('button.link', { type: 'button', onclick: earlier }, 'Show earlier messages'));
   $('thread').append(box);
 }
+// ── the readings ──
+for (const [id, name, wide] of [['cpu', 'Processor'], ['ram', 'Memory'], ['power', 'Battery'], ['net', 'Internet'], ['brain', 'Brain', 1]]) {
+  const b = el('b', null, '\u2013'), bar = el('i'), box = el(wide ? 'div.wide' : 'div', null, el('span', null, name), b, bar); meters[id] = { b, bar, box }; $('vitals').append(box);
+}
+async function readings() {
+  if (!shown || document.hidden || !api() || !api().vitals) return;
+  let v; try { v = await api().vitals(); } catch (e) { return; }
+  const put = (id, words, part, hot, title) => { const m = meters[id]; m.b.textContent = words; m.bar.style.transform = `scaleX(${Math.max(0, Math.min(1, part || 0))})`; m.box.classList.toggle('hot', !!hot); m.box.title = title || ''; };
+  put('cpu', `${Math.round(v.cpu)}%`, v.cpu / 100, v.cpu > 90, v.heat ? `${v.heat} \u00B0C` : ''); put('ram', `${Math.round(v.ram)}%`, v.ram / 100, v.ram > 90);
+  meters.power.box.hidden = v.battery === null; put('power', `${v.battery}%`, v.battery / 100, !v.plugged && v.battery <= 20, v.plugged ? 'Plugged in' : 'On battery');
+  put('net', v.online === false ? 'Offline' : speedText(v.net), Math.min(1, v.net / 1000), v.online === false); put('brain', v.brain || 'Not used yet', 0, false, v.secs ? `${v.brain}, answers in about ${v.secs} s` : v.brain);
+  core.load(v.cpu);
+}
+setInterval(readings, 3000);
 async function earlier() {
   let rows = []; try { rows = await api().history(); } catch (e) { /* nothing to show then */ }
   const empty = $('empty'); if (empty) empty.remove();
@@ -142,7 +158,7 @@ function reply(e) {
 
 function setState(s, text) {
   const was = state, ears = s === 'thinking' && text === 'Understanding'; state = s;     // ears: still turning your voice into words, no work yet
-  $('status').textContent = ears ? '' : text || LABELS[s] || '';
+  $('status').textContent = ears ? 'Understanding' : text || LABELS[s] || ''; core.set(s);
   if (ears) writing();
   document.body.dataset.state = s;
   $('mic').classList.toggle('on', s === 'listening');
@@ -276,10 +292,11 @@ window.junior = {
   onEvent(e) {
     switch (e.type) {
       case 'show':
-        shown = true; $('panel').classList.remove('hidden'); tickOn(); welcome();
+        shown = true; $('panel').classList.remove('hidden'); tickOn(); welcome(); core.show(true); readings();
         if (e.focus && !typing()) setTimeout(() => { if (inCode() && !document.body.classList.contains('withchat')) Workbench.focus(); else $('input').focus({ preventScroll: true }); }, 50);
         toEnd(true); break;
-      case 'hide': shown = false; $('panel').classList.add('hidden'); break;
+      case 'hide': shown = false; $('panel').classList.add('hidden'); core.show(false); break;
+      case 'level': core.level(e.v); break;
       case 'state': setState(e.state, e.text); break;
       case 'config':
         Object.assign(info, e); if (e.theme) { store.set('theme', e.theme); theme(); } document.body.classList.toggle('opaque', info.transparent === false); placeholder();
@@ -355,7 +372,7 @@ $('latest').onclick = () => toEnd(true);
 $('log').addEventListener('scroll', () => { stick = nearEnd(); $('latest').hidden = stick; }, { passive: true });
 new ResizeObserver(() => toEnd()).observe($('log'));                    // a card or a taller box took some room
 $('head').append(iconButton('code', 'Code', () => code(true)), iconButton('max', 'Bigger / back', () => api() && api().panel_max && api().panel_max()), iconButton('close', 'Hide (Esc)', () => { if (inCode()) chat(); else if (api()) api().hide_panel(); }));
-$('head').children[2].id = 'codebtn'; $('head').children[3].id = 'maxbtn';
+$('head').querySelectorAll('.ib')[0].id = 'codebtn'; $('head').querySelectorAll('.ib')[1].id = 'maxbtn';
 $('dockbar').append(iconButton('max', 'Bigger / smaller', () => api() && api().dock_cycle()), iconButton('popout', 'Pop out into its own window', () => api() && api().dock_pop()), iconButton('close', 'Put the browser away (it keeps its pages)', () => api() && api().dock_close()));
 
 document.addEventListener('keydown', (ev) => {
@@ -387,7 +404,7 @@ document.addEventListener('contextmenu', (ev) => { if (!ev.target.closest('input
 
 // light, dark, or as Windows has it
 const windowsDark = matchMedia('(prefers-color-scheme: dark)');
-function theme() { const want = store.get('theme', 'auto'); document.documentElement.dataset.theme = want === 'auto' ? (windowsDark.matches ? 'dark' : 'light') : want; }
+function theme() { const want = store.get('theme', 'auto'); document.documentElement.dataset.theme = want === 'auto' ? (windowsDark.matches ? 'dark' : 'light') : want; core.colours(); }
 windowsDark.addEventListener('change', theme); theme();
 { const w = store.get('chat', 0); if (w) $('panel').style.setProperty('--chat', `${w}px`); }
 window.addEventListener('pywebviewready', async () => {
@@ -398,4 +415,4 @@ window.addEventListener('pywebviewready', async () => {
   if (now.docked) window.junior.onEvent({ type: 'dock', open: true });
 });
 // Preview in a normal browser
-setTimeout(() => { if (!window.pywebview) { document.body.classList.add('opaque'); shown = true; $('panel').classList.remove('hidden'); welcome(); } }, 300);
+setTimeout(() => { if (!window.pywebview) { document.body.classList.add('opaque'); shown = true; $('panel').classList.remove('hidden'); welcome(); core.show(true); } }, 300);

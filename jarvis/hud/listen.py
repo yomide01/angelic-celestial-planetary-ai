@@ -95,6 +95,12 @@ def voice_part(audio: np.ndarray) -> np.ndarray:
     return audio[a * FRAME:z * FRAME]
 
 
+def loudness(audio: np.ndarray) -> float:
+    """How loud the talking in it is, in dB below the loudest there is."""
+    x = voice_part(audio).astype(np.float32) / 32768.0
+    return 20 * float(np.log10(max(1e-6, np.sqrt((x ** 2).mean())))) if len(x) else -120.0
+
+
 def unloop(text: str) -> str:
     """Given little sound, Whisper sometimes says the same thing over and over: only the first time counts."""
     said = [x.strip(" .!?,").lower() for x in re.split(r"(?<=[.!?])\s+", text)]
@@ -206,6 +212,7 @@ class Listener:
         self.only_my_voice = bool(h.get("only_my_voice", True))
         self.commands_without_name = bool(h.get("commands_without_name", True))
         self.convo_seconds = float(h.get("conversation_seconds", 60))
+        self.usual_db: float | None = None    # how loud you are when you talk to me by name
         self.others_at = 0.0                  # when somebody else was last heard talking in the room
         self.told_at = -1e9                   # when I last said that I heard my name in another voice
         self.convo_until = 0.0                # until then, you can keep talking without saying "Junior"
@@ -723,6 +730,11 @@ class Listener:
                     self.checking = None
                     log.debug("still checking the previous phrase; skipped")
 
+    def _far(self, audio: np.ndarray) -> bool:
+        """Much quieter than when you talk to me: said across the room or in the next one, so without my name it isn't for me."""
+        db = loudness(audio)
+        return db < max(-58.0, (self.usual_db if self.usual_db is not None else -40.0) - 15)
+
     def _guest(self, emb, score: float | None, named: bool) -> tuple[str, float] | None:
         """The guest this is, if any. Less is asked for when they are talking with me already, or said my name."""
         find = getattr(getattr(self.hud, "guests", None), "match", None)
@@ -769,18 +781,15 @@ class Listener:
                     if ended:
                         log.info("a guest spoke while I was busy (score %.2f): not answered", known[1])
                     continue
-                if rest is None and time.time() > self.guest_until:
+                if rest is None and (time.time() > self.guest_until or self._far(audio)):
                     if not ended:
                         continue                            # judged on the whole phrase
                     try:                                    # the small model misses my name in voices it isn't used to: the better one listens too
-                        better = self._local(audio)
-                        rest = find_trigger(better)
-                        meant = rest is not None or addressed(better)
+                        rest = find_trigger(self._local(audio))
                     except Exception:
                         log.exception("couldn't tell whether a guest meant me")
-                        meant = False
-                    if not meant:
-                        log.info("a guest spoke, but not to me (score %.2f)", known[1])
+                    if rest is None:                        # (children talk all day: without my name it isn't for me)
+                        log.info("a guest spoke, but not to me (score %.2f, %.0f dB)", known[1], loudness(audio))
                         continue
                 self.hud.guests.sharpen(known[0], emb, known[1])
                 log.info("a guest is talking to me (score %.2f, yours %s)", known[1], None if score is None else round(score, 2))
@@ -799,8 +808,16 @@ class Listener:
                 continue
             if rest is None and self.name_only and not self.hud.busy:
                 continue
+            if owner is True and rest is not None:
+                db = loudness(audio)
+                self.usual_db = db if self.usual_db is None else 0.8 * self.usual_db + 0.2 * db
+            elif owner is True and self._far(audio) and not re.search(r"\b(?:stop|cancel|wait)\b", text, re.I):
+                if ended:
+                    log.info("you were talking far from me (%.0f dB): not to me", loudness(audio))
+                continue
             talking = time.time() < self.convo_until
-            in_convo = talking and (owner is True or score is None and self.vid is not None and self.vid.enrolled)     # (a word too short to judge: "yes")
+            # a word too short to judge ("yes") counts while we talk; it never allows anything: that needs a voice I can check (_finish) or a click
+            in_convo = talking and (owner is True or score is None and self.vid is not None and self.vid.enrolled)
             command = owner is True and self.commands_without_name and COMMAND.match(text) is not None
             unsure = owner is True and self.commands_without_name and not command and rest is None and len(re.findall(r"\w+", text)) >= 2 \
                 and (not in_convo or time.time() - self.others_at < 20 or self.since() > 60)          # you may be talking to somebody else
@@ -830,8 +847,8 @@ class Listener:
                     log.info("you were talking, but not to me")            # (what was said isn't kept)
             if rest is None and not in_convo and not command:
                 continue
-            if rest is not None and self.vid is not None and (owner is True or not self.vid.enrolled):
-                self.vid.learn(emb)  # every request by name sharpens the voiceprint
+            if rest is not None and self.vid is not None and owner is True:
+                self.vid.learn(emb)  # sharpen an already-enrolled owner's voiceprint (never silently auto-enroll strangers)
             self.mode = "busy"
             if rest is None:
                 # your voice, mid-conversation or clearly a request: no name needed
@@ -937,6 +954,7 @@ class Listener:
             log.exception("transcription failed")
             self.hud.on_heard_error(str(e))
             return
+        whole = text
         if strip_name:
             rest = find_trigger(text)
             text = rest if rest is not None else text
@@ -949,7 +967,25 @@ class Listener:
         if self.how == "guest":
             self.hud.on_guest(self.guest, text)          # never the way your own words go
             return
-        if not self.hud.meant_for_me(text, self.how, self.since(), time.time() - self.others_at):
+        # Security: verify speaker identity for mic / follow-up recordings (especially voice_perm approvals & ask_user!)
+        if self.vid is not None and self.vid.enrolled and self.only_my_voice and self.how in ("mic", "over"):
+            try:
+                owner, score, _ = self.vid.is_owner(voice_part(audio))
+            except Exception:
+                owner, score = None, None
+            if owner is False:
+                log.warning("ignored non-owner voice on %s recording (score %.2f): %r", self.how, score or 0.0, text[:40])
+                self.hud.on_heard_nothing(follow_up)
+                return
+            if owner is None and getattr(self.hud, "voice_perm", None):
+                from .app import yes_or_no
+                if yes_or_no(text) is True:
+                    log.warning("voice_perm approval too short to verify owner voiceprint; asking for panel click or longer phrase")
+                    self.hud.emit(type="reply", text="That was too short to confirm it's your voice — please say \"yes, go ahead\" or click Allow.")
+                    self.hud.on_heard_nothing(follow_up)
+                    return
+        check_for_me = getattr(self.hud, "meant_for_me", None)
+        if check_for_me is not None and not check_for_me(whole, self.how, self.since(), time.time() - self.others_at):
             log.info("you were talking, but not to me (%s)", self.how)          # (what was said isn't kept)
             self.hud.on_not_for_me()
             return

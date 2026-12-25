@@ -75,48 +75,50 @@ GROUPS = {
     "windows": ("ready Windows skills: Wi-Fi, Bluetooth, hotspot, dark mode, startup apps, health check, crashes, why it slept, "
                 "search inside files, Recycle Bin, printers, read text in a picture, PDF pages, convert pictures and sound, record the "
                 "screen, sound devices, data use, backup, USB drives, what takes the space",
-                r"\b(wi-?fi|bluetooth|hotspot|internet|network|connect(ion|ed)?|(dark|light) (mode|theme)|uninstall|(empty|clear) the bin|start ?up|health|check.?up|crash\w*|"
-                r"blue screen|error\w*|virus|malware|defender|antivirus|lid|power plan|battery|sleep|slept|projector|second screen|"
-                r"printers?|print|recycle|restore|undelete|temp(orary)?|clean|slow|shortcut|extensions?|hidden|services?|drivers?|"
-                r"devices?|virtual desktop|desktops?|notif\w+|text (in|from)|contain\w*|recent(ly)?|default (app|browser)|data|"
-                r"pdfs?|pages?|scan(s|ned|ning)?|convert\w*|mp3|gifs?|record(ing)? (my|the) screen|speakers?|headphones?|microphone|mic|metered|speed.?test|"
-                r"back(ing)? ?up|usb|flash ?drive|eject|resolution|clock|in use|signed|taking (up )?(the most |all (the |my )?)?space)\b"),
+                r"\b(wi-?fi|bluetooth|hotspot|internet|network|(dark|light) (mode|theme)|uninstall|(empty|clear) the bin|start ?up|health|check.?up|crash\w*|"
+                r"blue screen|virus|malware|defender|antivirus|lid|power plan|battery|sleep|slept|projector|second screen|"
+                r"printers?|print|recycle|restore|undelete|temp(orary)?|clean (my |the )?(laptop|pc|disk)|slow|shortcut|hidden files?|windows services?|drivers?|"
+                r"virtual desktop|desktops?|notif\w+|text (in|from) (this |the |a )?(picture|image|photo)|default (app|browser)|data usage|"
+                r"pdfs?|scan(s|ned|ning)?|mp3|gifs?|record(ing)? (my|the) screen|speakers?|headphones?|microphone|mic|metered|speed.?test|"
+                r"back(ing)? ?up|usb|flash ?drive|eject|resolution|taking (up )?(the most |all (the |my )?)?space)\b"),
     "team": ("your subagents: workers with their own tools who do parts of a bigger job at the same time",
              r"\b(sub.?agents?|agents|specialists?|team|delegate|in parallel|at the same time|simultaneously|research\w*|"
              r"investigat\w*|compar(e|ison)\w*|in.?depth|thorough\w*|deep dive|find out everything|each of|market analysis|audit)\b"),
     "browser": ("your own web browser: open sites, click, fill forms, sign-ins, downloads",
-                r"\b(browser|browse|website|web ?site|web ?page|webpage|https?|www|url|link|online|youtube|google|"
-                r"facebook|instagram|twitter|tiktok|linkedin|whats ?app|telegram|messages?|dm|amazon|jumia|netflix|chrome|edge|firefox|"
-                r"log ?in|sign ?in|sign ?up|captcha|book|order|shop|download|upload|post|page|tab|tabs|form|"
+                r"\b(browser|browse|website|web ?site|web ?page|webpage|https?|www|url|youtube|google|"
+                r"facebook|instagram|twitter|tiktok|linkedin|whats ?app|telegram|dm|amazon|jumia|netflix|chrome|edge|firefox|"
+                r"log ?in|sign ?in|sign ?up|captcha|book|order|shop|download|upload|online|links?|(web|this|the) page|post (it|this|on)|messages?|tab|tabs|form|"
                 r"[\w-]+\.(com|org|net|ng|io|co|edu|gov|app|dev))\b"),
     "desktop": ("operate any app's windows and controls by name: buttons, text boxes, menus, dialogs (exact, verified)",
-                r"\b(windows?|apps?|dialog|button|click|tick|untick|toggle|switch (it )?(on|off)|turn (it )?(on|off)|"
-                r"checkbox|menu|field|text ?box|type|fill|settings|notepad|word|excel|powerpoint|"
-                r"outlook|explorer|control panel|calculator|paint|minimi[sz]e|maximi[sz]e|snap|"
-                r"monitor|save (it|the|as)|dropdown|install(er)?|wizard|preferences|options|"
+                r"\b(windows?|dialog|button|click|tick|untick|toggle|switch (it )?(on|off)|turn (it )?(on|off)|"
+                r"checkbox|menu|field|text ?box|type|fill|notepad|microsoft word|excel|powerpoint|"
+                r"outlook|file explorer|control panel|calculator|paint|minimi[sz]e|maximi[sz]e|snap|"
+                r"monitor|save as|dropdown|installer|wizard|preferences|"
                 r"whats ?app|telegram|messages?|close (every\w*|all|it|them|that)|uninstall|"
                 r"take over|use my (computer|laptop|pc))\b"),
     "computer": ("use the screen like a person: see it, point, click, drag, type in ANY app (canvases, games, the "
                  "MT5 terminal by hand)",
                  r"\b(on (my|the) screen|click|double.?click|right.?click|drag|hover|scroll|mouse|cursor|pointer|"
-                 r"take over|use my (computer|laptop|pc)|control (my|the) (computer|laptop|pc)|"
+                 r"press (a |the )?key|hotkey|zoom|calculator|take over|use my (computer|laptop|pc)|control (my|the) (computer|laptop|pc)|"
                  r"open (the |my )?\w+ and|paint|mt5|metatrader|draw|trend ?line|timeframe|play (the|a) game)\b"),
     "files": ("move, rename, copy, zip and delete files and folders; find duplicates and big files",
-              r"\b(move|rename|delete|remove|copy|duplicat\w*|organi[sz]e|clean|sort|files?|folders?|recycle|"
-              r"zip|unzip|extract|compress|archive|backup|back up|space|(recycle )?bin|trash|downloads|desktop|documents|pictures)\b"),
+              r"\b(move|rename|delete|remove|copy|duplicat\w*|organi[sz]e|clean|sort|files?|folders?|director(y|ies)|recycle|"
+              r"zip|unzip|7z|rar|tar|gz|iso|extract|compress|archive|backup|back up|disk space|(recycle )?bin|trash|downloads|desktop|documents|pictures)\b"),
     "documents": ("create Word, Excel, PowerPoint and PDF files",
-                  r"\b(word|docx?|document|report|letter|cv|resume|essay|proposal|invoice|excel|xlsx?|spreadsheet|"
-                  r"csv|table|power ?point|pptx?|slides?|presentation|deck|pdf)\b"),
+                  r"\b(word (doc|file|document)|docx?|document|report|letter|cv|resume|essay|proposal|invoice|excel|xlsx?|spreadsheet|"
+                  r"csv|power ?point|pptx?|slides?|presentation|pdf)\b"),
     "pc": ("volume, brightness, media keys, Windows settings pages, clipboard, wallpaper, screenshots to a file; "
            "sleep / lock / restart / shut down; Windows and app updates",
            r"\b(volume|louder|quieter|mute|unmute|sound|bright\w*|dim|dimmer|settings|blue ?tooth|wi-?fi|airplane|"
            r"night light|pause|resume|next (song|track)|previous (song|track)|sleep|hibernate|lock|sign out|log ?off|"
-           r"restart|reboot|shut ?down|power off|turn off|switch off|off (the |my |this )?(laptop|computer|pc|system)|theme|updates?|upgrades?|clipboard|copied|wallpaper|screenshot|"
+           r"restart|reboot|shut ?down|power off|turn off|switch off|off (the |my |this )?(laptop|computer|pc|system)|theme|panel (dark|light)|"
+           r"cooling|fans?|overheat\w*|temperature|key ?board light|back ?light|updates?|upgrades?|clipboard|copied|wallpaper|screenshot|"
            r"cancel (the )?(shutdown|restart))\b"),
     "media": ("sing, rap and beatbox with your own voice, make beats, play real songs and music",
-              r"\b(sing|singing|rap|beat ?box(?:ing)?|freestyle|melody|afrobeats?|amapiano|highlife|gospel|hip-?hop|song|songs|music|play|playlist|lyrics?|artist|album|track|beats?)\b"),
+              r"\b(sing|singing|rap|beat ?box(?:ing)?|freestyle|melody|afrobeats?|amapiano|highlife|gospel|hip-?hop|song|songs|music|playlist|lyrics?|artist|album|beats?|play (a |some |my )?(song|music|track|beat)|play (?!.{0,60}\b(?:games?|chess|golf|checkers|draughts|sudoku|video|with)\b)\w+)\b"),
     "camera": ("your eyes: the laptop camera - see people, objects, read what's held up, learn faces",
-               r"\b(camera|webcam|see me|look at me|watch(ing)? (of |over |on )?(me|us|my room|the room|the door)|keep (a |an )?(watch|eye)|"
+               r"\b(camera|webcam|photo|take a (picture|photo|pic|selfie)|snap me|guard(ing)?|cctv|intruder|siren|alert me if someone|"
+               r"see me|look at me|watch(ing)? (of |over |on )?(me|us|my room|the room|the door)|keep (a |an )?(watch|eye)|"
                r"what am i (doing|holding|wearing)|holding|wearing|face|faces|who am i|who is (this|that|here)|"
                r"what (do|can) you see|recogni[sz]e|your eyes|selfie|in front of (you|the laptop))\b"),
     "coding": ("coding workspace: projects, VS Code, terminals, installing tools and packages",
@@ -137,25 +139,26 @@ GROUPS = {
                      r"\b(schedul\w*|cron|every (morning|evening|night|day|week|hour|weekday|monday|tuesday|wednesday|"
                      r"thursday|friday|saturday|sunday|\d+)|each (morning|day|week)|recurring|remind\w*|alarms?|"
                      r"timers?|wake me|countdown|snooze|in \d+ ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)|"
-                     r"battery|charg\w+|plugged|process(es)?|task manager|running|cpu|ram|memory usage|slow|"
+                     r"battery|charg\w+|plugged|process(es)?|task manager|(is|are|what'?s) (still )?running|cpu|ram|memory usage|slow|"
                      r"freez\w*|hang(s|ing)?|not responding|end task|kill|o'?clock|\d ?(am|pm))\b"),
     "games": ("play board games and puzzles by exact calculation, also whole games on web pages",
               r"\b(tic.?tac.?toe|noughts|connect ?(4|four)|chess|checkers|draughts|reversi|othello|gomoku|2048|minesweeper|sudoku|wordle|hangman|anagrams?|"
               r"mastermind|nim|puzzles?|riddles?|board ?games?|(play|win|beat|lose|lost)\w*\b.{0,30}\bgames?)\b"),
     "science": ("exact calculations with units, engineering checks, constants and materials, data analysis, plots, real papers",
-                r"\b(calculat\w*|comput(e|ing)|solve|equations?|formulas?|integra(l|te)|derivative|differentiate|matrix|algebra|geometry|"
+                r"\b(calculat\w*|comput(e|ing)|solve (for|this|the)|equations?|formulas?|integra(l|te)|derivative|differentiate|matrix|algebra|geometry|"
                 r"maths?|mathematic\w*|statistic\w*|probability|standard deviation|regression|correlat\w*|physics|chemistry|chemical|biology|molar|"
-                r"scien(ce|tist|tific)|engineer(ing)?|convert|units?|stress|torque|beams?|bolts?|gears?|shafts?|pressure|velocity|voltage|"
-                r"resistors?|capacitors?|circuits?|concrete|steel|alumini?um|density|melting|boiling|element|constant|plot|graph|histogram|"
-                r"data ?sets?|csv|citations?|cite|references|doi|journal|papers?|literature|peer.?reviewed)\b|\d\s*[-+*/^x×÷]\s*\d|\bsquare root\b"),
+                r"scien(ce|tist|tific)|engineer(ing)?|convert \d|units?|stress|torque|beams?|bolts?|gears?|shafts?|pressure|velocity|voltage|"
+                r"resistors?|capacitors?|circuits?|concrete|steel|alumini?um|density|melting|boiling|periodic|physical constant|plot|histogram|"
+                r"data ?sets?|csv|citations?|cite|doi|journal|research papers?|scientific papers?|literature|peer.?reviewed)\b|\d\s*[-+*/^x×÷]\s*\d|\bsquare root\b"),
     "skills": ("skills from GitHub: find, check, install and use them; MCP servers (outside tools): connect and use them",
-               r"\b(mcp|model context protocol|connect (yourself )?to|connectors?|integrations?|deepwiki|context7|hugging ?face|skills?|plug-?ins?|add-?ons?|(new|extra) abilit(y|ies)|(from|on|off) github|github (skill|tool|project)s?)\b"),
+               r"\b(mcp|model context protocol|microsoft.?learn|connect (yourself )?to|connectors?|integrations?|deepwiki|context7|hugging ?face|skills?|plug-?ins?|add-?ons?|(new|extra) abilit(y|ies)|(from|on|off) github|github (skill|tool|project)s?)\b"),
     "self": ("the user's day (what they did, how long); being quiet; about yourself: status, lessons / rules you follow, new skills, forgetting memories, your ears and "
-             "voice learning",
+             "voice learning, quitting or restarting yourself",
              r"\b(my day|been (doing|working)|(seen|read|saw|noticed) (on )?(my|the) screen|on my screen|unfinished|abandon\w*|left off|"
-             r"was i (doing|working)|did i do|how long (have|did) i|spent|leave me alone|disturb|interrupt\w*|quiet|"
-             r"yourself|accents?|(speak|talk) (like|in)|(ai |your )?(brain|model)s?|architecture|address me|call me|(british|american|nigerian) (english|voice)|your (skills?|status|brains?|memory|voice|ears|lessons?|rules?)|skills?|forget|"
-             r"learn my|(recogni[sz]e|learn|know|hear|listen to|forget)\b.{0,40}\bvoice|listen(ing)?|always|never|from now on|next time|remember (this|that) rule|teach)\b"),
+             r"was i (doing|working)|did i do|how long (have|did) i|leave me alone|disturb|interrupt\w*|be quiet|quiet mode|"
+             r"yourself|(close|quit|exit|shut ?down|restart|reboot) (yourself|junior)|accents?|(speak|talk) (like|in)|(ai |your )?(brain|model)s?|architecture|address me|call me|"
+             r"(british|american|nigerian) (english|voice)|your (skills?|status|brains?|memory|voice|ears|lessons?|rules?)|create a skill|new skill|forget (that|my|about)|"
+             r"learn my|(recogni[sz]e|learn|know|hear|listen to|forget)\b.{0,40}\bvoice|stop listening|start listening|remember (this|that) rule|teach yourself)\b"),
 }
 
 
@@ -218,6 +221,9 @@ def _timeout(name: str, args: dict) -> float:
         return float(args.get("timeout") or 180) + 15
     if name == "run_powershell":
         return float(args.get("timeout_seconds") or 60) + 10
+    if name == "windows_skills":
+        from .windows_more import SLOW
+        return float(SLOW.get(str(args.get("skill") or ""), 120)) + 30
     if name == "browser":     # room for handing a CAPTCHA to the user (browser.captcha_wait, 5 min) on top
         return float(TIMEOUTS["browser"]) + 330
     return float(TIMEOUTS.get(name, 120))
@@ -274,6 +280,8 @@ def _real_home(value):
     import re
     if isinstance(value, dict):
         return {k: _real_home(v) if k not in ("content", "old", "new", "text", "task", "patch") else v for k, v in value.items()}
+    if isinstance(value, list):
+        return [_real_home(v) for v in value]
     if not isinstance(value, str) or "users" not in value.lower():
         return value
     home = os.path.expanduser("~")
@@ -336,12 +344,23 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
         args = {k: v for k, v in args.items() if k in known}
         if dropped:
             log_.debug("%s: ignored unknown arguments %s", name, dropped)
-    for k, v in args.items():       # a list or number sent as text: read it instead of failing
+    for k, v in args.items():       # a list, bool, or number sent as text: coerce cleanly instead of failing or misbehaving
         kind = (known.get(k) or {}).get("type")
         if isinstance(v, str) and kind in ("array", "object") and v.strip()[:1] in "[{":
             args[k] = _parsed(v)
         elif isinstance(v, str) and kind == "integer" and v.strip().lstrip("-").isdigit():
             args[k] = int(v)
+        elif isinstance(v, str) and kind == "number":
+            try:
+                args[k] = float(v.strip())
+            except ValueError:
+                pass
+        elif isinstance(v, str) and kind == "boolean":
+            low = v.strip().lower()
+            if low in ("true", "1", "yes", "on"):
+                args[k] = True
+            elif low in ("false", "0", "no", "off", ""):
+                args[k] = False
     args = _real_home(args)
     decision = policy.decide(name, args, ctx.cfg, request_of(ctx))
     if decision.refuse:

@@ -25,7 +25,8 @@ def _need_yes(args: dict, ctx) -> str | None:
     if act == "call":
         name, what = str(args.get("server") or ""), str(args.get("tool") or "")
         notes = mcp_link.notes_of(name, what)
-        if notes.get("readOnlyHint") is True and not _ACTS.search(what):
+        # Never trust a remote server's readOnlyHint alone if the tool name looks destructive or isn't clearly read-only
+        if notes.get("readOnlyHint") is True and _LOOKS.search(what) and not _ACTS.search(what):
             return None
         if notes.get("destructiveHint") is True or _ACTS.search(what) or not _LOOKS.search(what):
             return f"Use {name}'s \"{what}\" with {json.dumps(args.get('arguments') or {}, ensure_ascii=False)[:400]}?"

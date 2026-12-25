@@ -197,11 +197,33 @@ print("RESULT", ok)
 '''
 
 
+def _safe_bench_code(code: str) -> bool:
+    import ast
+    bad_calls = {"eval", "exec", "compile", "open", "__import__", "globals", "locals", "vars", "getattr", "setattr", "delattr", "breakpoint", "input"}
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            if any(a.name != "re" for a in node.names):
+                return False
+        elif isinstance(node, ast.ImportFrom):
+            if node.module != "re" or any(a.name in ("sys", "os", "builtins") for a in node.names):
+                return False
+        elif isinstance(node, ast.Attribute):
+            if (node.attr.startswith("__") and node.attr.endswith("__")) or node.attr in ("sys", "os", "builtins", "_parser", "sre_compile"):
+                return False
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in bad_calls:
+            return False
+    return True
+
+
 def job_code(ask):
     text = ask([{"role": "user", "content": CODE}], None, 5500)[0].content or ""
     m = re.search(r"```(?:python)?\s*\n(.*?)```", text, re.S)
     code = m.group(1) if m else text
-    if re.search(r"^\s*(?:import|from)\s+(?!re\b)|\b(?:eval|exec|compile|open|__import__|globals|getattr)\s*\(", code.replace("re.compile(", "re_c("), re.M):
+    if not _safe_bench_code(code):
         return 0.0, "used what it was told not to"
     with tempfile.TemporaryDirectory() as d:
         f = Path(d) / "answer.py"

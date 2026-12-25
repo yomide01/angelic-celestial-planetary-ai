@@ -24,7 +24,8 @@ from .core.redact import redact
 log = logging.getLogger("junior.observer")
 EVERY = 14.0
 ASKS = frozenset({"groq"})
-CHATS = re.compile(r"whats ?app|telegram|messenger|signal\b|\bdiscord|instagram|\bmessages\b|gmail|outlook|\binbox\b|\bmail\b|snapchat|tinder", re.I)
+CHATS = re.compile(r"whats ?app|telegram|messenger|signal\b|\bdiscord|instagram|\bmessages\b|gmail|outlook|\binbox\b|\bmail\b|snapchat|tinder|"
+                   r"\bslack\b|\bmicrosoft teams\b|\bteams\b|proton\s?mail|twitter|\bx\.com\b|reddit|facebook|linkedin|element\b|1password|bitwarden|keepass|lastpass|dashlane|authenticator", re.I)
 TROUBLE = re.compile(r"\b(traceback \(most|(?:syntax|type|value|name|key|index|attribute|import|modulenotfound|reference|runtime|permission|filenotfound)error\b|unhandled exception|fatal error|"
                      r"error:|failed to |cannot find|could not |couldn't |is not recognized as|access is denied|not responding|no such file|connection refused|"
                      r"something went wrong|this site can.t be reached|exit code [1-9]|build failed|compilation error)", re.I)
@@ -71,15 +72,26 @@ class Observer:
 
     # ── looking ──
     @staticmethod
-    def _rect() -> tuple | None:
+    def _live_fg() -> tuple | None:
+        """Read live foreground (hwnd, app, title, rect) directly so TOCTOU window switches can never capture a private window."""
         import os
+        import psutil
         from ctypes import wintypes as wt
         u, rc, pid = ctypes.windll.user32, wt.RECT(), wt.DWORD()
-        h = ctypes.c_void_p(u.GetForegroundWindow())
-        u.GetWindowThreadProcessId(h, ctypes.byref(pid))
-        if pid.value == os.getpid() or not u.GetWindowRect(h, ctypes.byref(rc)) or rc.right - rc.left < 200 or rc.bottom - rc.top < 120:
+        hwnd = u.GetForegroundWindow()
+        if not hwnd:
             return None
-        return rc.left, rc.top, rc.right, rc.bottom
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == os.getpid() or not u.GetWindowRect(hwnd, ctypes.byref(rc)) or rc.right - rc.left < 200 or rc.bottom - rc.top < 120:
+            return None
+        n = u.GetWindowTextLengthW(hwnd)
+        buf = ctypes.create_unicode_buffer(n + 1)
+        u.GetWindowTextW(hwnd, buf, n + 1)
+        try:
+            app = psutil.Process(pid.value).name().removesuffix(".exe")
+        except Exception:
+            app = ""
+        return hwnd, app, buf.value, (rc.left, rc.top, rc.right, rc.bottom)
 
     def look(self) -> bool:
         """One glance. True if he read something new."""
@@ -91,10 +103,18 @@ class Observer:
         if w is None or winutil.idle_seconds() > 150:
             self.thumb = None
             return False
-        rect = self._rect()
-        if rect is None:
+        fg = self._live_fg()
+        if fg is None:
+            return False
+        hwnd, app, title, rect = fg
+        if self.private(app, title):
+            self.thumb = None
             return False
         img, _, _ = ocr.grab(rect)
+        # Verify the EXACT same non-private window stayed in front during grab
+        fg2 = self._live_fg()
+        if fg2 is None or fg2[0] != hwnd or self.private(fg2[1], fg2[2]):
+            return False
         thumb = np.asarray(img.resize((64, 36)).convert("L"), np.int16)
         was, self.thumb = self.thumb, thumb
         settled = was is not None and np.abs(thumb - was).mean() < 2.5
@@ -105,9 +125,10 @@ class Observer:
         lines = [x.text for x in ocr.read_image(img, scale=1.4 if img.width * img.height < 1_100_000 else 1.0)]
         self.cost += time.perf_counter() - t0
         self.read_thumb, self.read_at, self.reads = thumb, now, self.reads + 1
-        if self._window() is not w:                          # another window meanwhile, perhaps a private one
+        fg3 = self._live_fg()
+        if fg3 is None or fg3[0] != hwnd or self.private(fg3[1], fg3[2]):
             return False
-        self.take(w["app"], w["title"], lines)
+        self.take(app or w["app"], title or w["title"], lines)
         return True
 
     def take(self, app: str, title: str, lines: list[str]):

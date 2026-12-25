@@ -169,7 +169,8 @@ class LocalBrain:
                 port = s.getsockname()[1]
             self.cache.mkdir(parents=True, exist_ok=True)
             t0 = time.time()
-            env = {**os.environ, "LLAMA_API_KEY": self.token}
+            from .core.redact import without_keys
+            env = {**without_keys(), "LLAMA_API_KEY": self.token}
             self.proc = subprocess.Popen(
                 [str(self.exe), "-m", str(self.model), "--host", "127.0.0.1", "--port", str(port), "-t", str(self.threads),
                  "-tb", str(self.reading), "-c", str(self.context), "-np", "1", "-ub", "256", "-cram", "0", "--no-repack",

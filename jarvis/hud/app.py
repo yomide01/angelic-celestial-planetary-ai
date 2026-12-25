@@ -233,6 +233,28 @@ def local_link(url) -> str:
     return url if host in ("localhost", "127.0.0.1", "::1") else ""
 
 
+class DotBridge:
+    """Minimal JS bridge for the floating orb (dot.html): never exposes coding, keys, or permissions."""
+
+    def __init__(self, hud: "Hud"):
+        self._hud = hud
+
+    def ready(self):
+        return self._hud.info()
+
+    def toggle_panel(self):
+        self._hud.toggle_panel()
+        return True
+
+
+def _finite(v, lo: float = -10000.0, hi: float = 10000.0) -> float:
+    import math
+    x = float(v)
+    if not math.isfinite(x):
+        raise ValueError("non-finite number")
+    return max(lo, min(hi, x))
+
+
 class Bridge:
     """Functions the dot and panel (JavaScript) can call."""
 
@@ -320,7 +342,11 @@ class Bridge:
         return True
 
     def panel_resize(self, grow_w, grow_h):
-        threading.Thread(target=self._hud.resize_panel, args=(float(grow_w), float(grow_h)), daemon=True).start()
+        try:
+            gw, gh = _finite(grow_w), _finite(grow_h)
+        except (TypeError, ValueError):
+            return False
+        threading.Thread(target=self._hud.resize_panel, args=(gw, gh), daemon=True).start()
         return True
 
     def panel_max(self):
@@ -329,6 +355,10 @@ class Bridge:
 
     def history(self):
         return self._hud.past_messages()
+
+    def vitals(self):
+        from .homescreen import vitals
+        return vitals(self._hud)
 
     hide = hide_panel
 
@@ -351,8 +381,11 @@ class Bridge:
 
     # Junior's browser inside the panel
     def dock_slot(self, x, y, w, h, inner_w):
-        threading.Thread(target=self._hud.set_dock_slot, args=(float(x), float(y), float(w), float(h),
-                                                                float(inner_w)), daemon=True).start()
+        try:
+            args = (_finite(x), _finite(y), _finite(w, 0, 10000), _finite(h, 0, 10000), _finite(inner_w, 1, 10000))
+        except (TypeError, ValueError):
+            return False
+        threading.Thread(target=self._hud.set_dock_slot, args=args, daemon=True).start()
         return True
 
     def dock_resize(self, grow_w, grow_h):
@@ -389,6 +422,8 @@ class Hud:
         a["user_name"] = self._state_get("called") or a.get("user_name") or ""
         self.user = a["user_name"]
         self.dot = self.panel = None
+        from .homescreen import HomeScreen
+        self.home = HomeScreen(self)                      # Junior in place of the Windows desktop, when you ask for it
         self.hwnd_dot = self.hwnd_panel = 0
         self.dot_shown = False
         self.face_big = False
@@ -436,6 +471,11 @@ class Hud:
         from .guests import Guests
         self.guests = Guests()                          # other voices you let me know, and the little they may do
         self._with_guest = False
+        from .butler import Reporter
+        self.butler = Reporter(self.say_progress, lambda: self.title)
+        self._aside = threading.Lock()            # one voice at a time: a remark about the job, then the answer
+        self._aloud_now = False
+        self._keys_lock = threading.Lock()
         from .caption import Caption
         self.caption = Caption()
         self.memory = Memory(DATA / "memory.db")          # (the old open file, moved into the encrypted one the first time)
@@ -472,6 +512,7 @@ class Hud:
         self._unfinished = ""                             # the job the last shutdown cut off, if any
         self.replying = False                             # the work is done; I'm just saying the answer
         self.ctx.extra["hud"] = self
+        self.ctx.extra["say_progress"] = self.say_progress       # a tool that works for minutes tells how it's going
         from ..screen_context import ScreenContext
         self.ctx.extra["screen"] = ScreenContext()          # which app/window you're using (no screenshots)
         self.ctx.extra["on_tool_done"] = self.on_tool_done   # feeds the activity list and the Code view
@@ -541,6 +582,7 @@ class Hud:
         if event["type"] == "reply" and event.get("text") and not event.pop("plain", False):
             event["text"] = self.mannerly(event["text"])
         self._js(self.panel, event)
+        self.home.event(event)
         if event["type"] in ("state", "config", "panel"):
             self._js(self.dot, event)
         elif event["type"] in ("tool", "tool_done"):            # (the orb only needs to know that hands are at work, not on what)
@@ -567,9 +609,16 @@ class Hud:
         if v > 0 and abs(v - self._last_level) < 0.03:
             return
         self._last_level = v
+        if self._jsq.qsize() < 20:
+            ev = {"type": "level", "v": round(float(v), 3)}
+            if self.panel_open:
+                self._js(self.panel, ev)
+            self.home.event(ev)
         if self.is_man():
             self.character.body.level(v)                  # his mouth
             return
+        if self._jsq.qsize() > 40:
+            return                                        # never starve critical events (permission/question/reply)
         self._js(self.dot, {"type": "level", "v": round(float(v), 3)})
 
     def notice(self, text: str):
@@ -1086,28 +1135,38 @@ class Hud:
         """Was that said to me? (forme.py)"""
         from . import forme
         from .listen import COMMAND
-        if self.voice_perm or self.question or self.permissions or self.busy or getattr(self, "alarm_ringing", False):
+        if self.voice_perm or self.permissions or getattr(self, "alarm_ringing", False):
             return True
-        sure = forme.judge(text, how, since, others, lambda t: bool(COMMAND.match(t)))
-        if sure is not None:
-            return sure
+        open_question = self.question
+        if open_question:                             # an answer, or talk in the room while my question is open?
+            choices = [str(c).lower() for c in open_question.get("choices") or []]
+            said = text.lower().strip(" .!?")
+            if how in ("name", "mic", "over") or yes_or_no(text) is not None or STOP_NOW.match(text) or SECRET.search(text) or any(said in c or c in said for c in choices if said):
+                return True
+        else:
+            sure = forme.judge(text, how, since, others, lambda t: bool(COMMAND.match(t)))
+            if sure is not None:
+                return sure
         if SECRET.search(text):
             return False
-        last = next((m["content"] for m in reversed(self.memory.recent_messages(4)) if m["role"] == "assistant"), "")
+        last = str(open_question.get("question") or "") if open_question else \
+            next((m["content"] for m in reversed(self.memory.recent_messages(4)) if m["role"] == "assistant"), "")
         box: dict = {}
 
         def ask():
             try:
-                resp = self.ctx.extra["helpers"].complete(lambda b: forme.question(text, str(last), since, others), max_tokens=700, role="fast")[1]
+                resp = self.ctx.extra["helpers"].complete(lambda b: forme.question(text, str(last), since, others, bool(open_question)), max_tokens=700, role="fast")[1]
                 box["said"] = forme.verdict(resp.choices[0].message.content or "")
             except Exception as e:
                 log.info("couldn't ask whether that was for me: %s", e)
         t = threading.Thread(target=ask, name="for-me", daemon=True)
         t.start()
-        t.join(4)
+        t.join(3)
         said = box.get("said")
         log.info("was that for me? %s", {True: "yes", False: "no", None: "not known"}[said])
-        return said if said is not None else (how == "request" or since < 45) and others > 25
+        if said is None:                              # nobody could say: only when the two of us are clearly talking, or it answers my question
+            return others > 25 and (bool(open_question) or since < 20)
+        return said
 
     def on_not_for_me(self):
         self.emit(type="hearing", text="")
@@ -1143,10 +1202,13 @@ class Hud:
                 return True
         return False
 
-    def _answers_question(self, text: str) -> bool:
+    def _answers_question(self, text: str, remote: bool = False) -> bool:
         """While a clarifying question is open, what you type or say is its answer ("stop" still stops)."""
         if not self.question:
             return False
+        if remote:
+            log.warning("ignored a control-socket answer to an open clarifying question")
+            return True
         said, q = text.strip(" .!").lower(), self.question
         offered = said not in ("stop", "cancel", "abort") and (        # "Delete it or leave it?" - "leave it" is an answer
             said in [str(c).strip(" .!").lower() for c in q.get("choices") or []] or
@@ -1272,6 +1334,40 @@ class Hud:
             return True
         return False
 
+    def _self_exit_cmd(self, text: str, voice: bool) -> bool:
+        """Direct quit / restart commands (works even with trailing clauses like '. I no longer need you for the day',
+        even while busy, and even if the floating figure isn't running)."""
+        t = (text or "").strip()
+        if not t or re.search(r"\b(?:don'?t|do not|never|not)\b[^.?!]{0,20}\b(?:close|quit|exit|shut|turn|restart|reboot)\b", t, re.I):
+            return False
+        first = re.split(r"[.!?\n;]|(?:\s+(?:because|since|i\s+(?:no longer|don'?t)\s+need|for\s+the\s+(?:day|night)|for\s+today|until|thanks|thank you)\b)", t, maxsplit=1, flags=re.I)[0].strip(" ,")
+        pre = r"^\W*(?:(?:hey|hi|ok(?:ay)?|please|abeg|now|so|alright)\W+)*(?:junior\W+)?(?:please\W+)?"
+        post = r"(?:\W+(?:please|now|junior|for me|abeg|for today|for now|for the day|for the night))*\W*$"
+        is_quit = bool(re.match(pre + r"(?:close|shut ?down|turn off|switch off|quit|exit|stop|end)\s+yourself" + post, first, re.I)
+                       or re.match(pre + r"(?:quit|exit|close|shut ?down)\s+(?:junior|aat junior)" + post, first, re.I))
+        is_restart = bool(re.match(pre + r"(?:restart|reboot|relaunch|reload)\s+(?:yourself|junior|aat junior)" + post, first, re.I))
+        if not (is_quit or is_restart):
+            return False
+        if self.agent is not None:
+            self.agent.cancel.set()
+        self.speaker.stop()
+        self.memory.add_message("user", text)
+        if is_quit:
+            msg = "Closing down now. Have a good rest."
+            self.emit(type="reply", text=msg)
+            self.memory.add_message("assistant", msg)
+            if self.aloud(voice):
+                threading.Thread(target=self.speaker.say, args=(msg,), daemon=True).start()
+            threading.Timer(2.2 if self.aloud(voice) else 0.4, self.quit).start()
+        else:
+            msg = "Restarting myself now. I'll be right back."
+            self.emit(type="reply", text=msg)
+            self.memory.add_message("assistant", msg)
+            if self.aloud(voice):
+                threading.Thread(target=self.speaker.say, args=(msg,), daemon=True).start()
+            threading.Timer(2.2 if self.aloud(voice) else 0.4, lambda: self.restart("you asked me to restart")).start()
+        return True
+
     # ── doing the work ──
     def submit(self, text: str, voice: bool = False, remote: bool = False):
         """remote: it came through the control socket, so it can never allow anything."""
@@ -1288,9 +1384,11 @@ class Hud:
             return
         if getattr(self, "alarm_ringing", False) and self._alarm_reply(text, voice):
             return                    # the alarm first: "snooze" isn't the answer to an open question
-        if self._answers_question(text) or self._answers_permission(text, voice, remote):
+        if self._answers_question(text, remote=remote) or self._answers_permission(text, voice, remote):
             return
         if self._alarm_reply(text, voice):
+            return
+        if not remote and self._self_exit_cmd(text, voice):
             return
         if self._who_i_listen_to(text, voice):
             return
@@ -1424,6 +1522,23 @@ class Hud:
     def say(self, text: str):
         self.jobs.put({"kind": "say", "text": text})
 
+    def say_progress(self, text: str):
+        """One short sentence about the job I'm on, while I go on with it. Not while you are talking, and never over my answer."""
+        from ..core import runtime
+        text = str(text or "").strip()
+        if not text or not self.butler.running:
+            return
+        self.butler.heard()
+        self.set_state("thinking", text[:90])
+        if not self._aloud_now or self.listener.mode == "record" or self.speaker.speaking or self.question or self.permissions or runtime.paused():
+            return
+
+        def go(job=self._current):
+            with self._aside:
+                if self.butler.running and self._current is job and self.listener.mode != "record" and not self.agent.cancel.is_set():
+                    self.speaker.say(text)
+        threading.Thread(target=go, name="aside", daemon=True).start()
+
     # ── wait / go on ──
     def pause_task(self):
         """"Wait" / "hold on": the task holds at its next safe point (between steps, inside long waits) until you
@@ -1524,11 +1639,15 @@ class Hud:
         self.set_state("thinking")
         failed, began = False, time.time()
         self.him("feel", "asked", text=text)
+        self._aloud_now = self.aloud(voice) and not text.startswith("[Junior's own idea]")
+        self.butler.begin()
         try:
             reply = self.agent.handle(text, voice=voice, context=context)
         except Exception as e:
             log.exception("agent failed")
             reply, failed = f"Sorry, something went wrong: {e}", True
+        finally:
+            self.butler.done()
         stopped = self.agent.cancel.is_set()
         self.him("job", text, time.time() - began, None if stopped else not failed and self.agent.last_status not in ("failed", "incomplete"))
         self.leave_stealth()
@@ -1549,7 +1668,8 @@ class Hud:
             self.listener.barge()           # my own voice is ignored; yours interrupts me
             self.set_state("speaking")
             self.replying = True
-            self.speaker.say(reply)
+            with self._aside:               # a remark I'm in the middle of is finished first
+                self.speaker.say(reply)
         return voice and not self.agent.cancel.is_set() and not failed
 
     # ── reminders, alarms, timers and battery warnings (core/scheduler.py) ──
@@ -1758,6 +1878,7 @@ class Hud:
             except (TypeError, ValueError):
                 wait = 30
             self.power_until = 0 if args["action"] == "cancel" else time.time() + wait + 3
+        self.butler.on_tool(name, args or {})
         label = TOOL_LABELS.get(name, "Working")
         if name in ("open_app", "close_app") and args.get("name"):
             label = f"{'Opening' if name == 'open_app' else 'Closing'} {args['name']}"
@@ -1869,7 +1990,7 @@ class Hud:
     def request_permission(self, question: str) -> bool:
         from .speak import clean_for_speech
         pid = uuid.uuid4().hex[:10]
-        entry = {"ev": threading.Event(), "ok": False, "question": question}
+        entry = {"ev": threading.Event(), "ok": False, "question": question, "shown_at": time.monotonic()}
         self.permissions[pid] = entry
         was_open = self.panel_open
         if self.stealth:
@@ -1910,7 +2031,7 @@ class Hud:
     def ask_panel(self, question: str) -> bool:
         """The same yes/no card for a command you typed in the Code view's terminal. No voice, and Junior's own work isn't touched."""
         pid = uuid.uuid4().hex[:10]
-        entry = {"ev": threading.Event(), "ok": False, "question": question}
+        entry = {"ev": threading.Event(), "ok": False, "question": question, "shown_at": time.monotonic()}
         self.permissions[pid] = entry
         self.emit_sure(type="permission", id=pid, question=question)
         answered = entry["ev"].wait(180)
@@ -1921,6 +2042,9 @@ class Hud:
     def answer_permission(self, pid: str, ok: bool, by: str = "?"):
         entry = self.permissions.get(pid)
         if entry:
+            if ok and by == "the panel" and time.monotonic() - entry.get("shown_at", 0.0) < 0.75:
+                log.warning("ignored instant panel approval (<750ms) for permission %s", pid)
+                return
             log.info("permission %s in %s: %s", "ALLOWED" if ok else "denied", by, entry["question"][:120].replace("\n", " "))
             entry["ok"] = ok
             entry["ev"].set()
@@ -1950,27 +2074,30 @@ class Hud:
 
     def save_keys(self, keys: dict) -> str:
         from ..brains import build_brains, build_helpers, build_reserves
-        allowed = {b.get("api_key_env") for b in self.cfg["brains"]} | {"FISH_API_KEY"}
+        allowed = {b.get("api_key_env") for b in self.cfg["brains"]} | {"FISH_API_KEY", "HF_TOKEN"}
         env_path = ROOT / ".env"
-        lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
-        changed = 0
-        for k, v in keys.items():
-            if k not in allowed or not isinstance(v, str):
-                continue
-            v = v.strip().strip('"').strip("'")
-            if not v or len(v) > 300 or any(c.isspace() for c in v):
-                continue
-            os.environ[k] = v
-            for i, line in enumerate(lines):
-                if line.split("=", 1)[0].strip() == k:
-                    lines[i] = f"{k}={v}"
-                    break
-            else:
-                lines.append(f"{k}={v}")
-            changed += 1
-        if not changed:
-            return "Those didn't look like keys. Nothing saved."
-        env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        with self._keys_lock:
+            lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
+            changed = 0
+            for k, v in keys.items():
+                if k not in allowed or not isinstance(v, str):
+                    continue
+                v = v.strip().strip('"').strip("'")
+                if not v or len(v) > 300 or any(c.isspace() for c in v):
+                    continue
+                os.environ[k] = v
+                for i, line in enumerate(lines):
+                    if line.split("=", 1)[0].strip() == k:
+                        lines[i] = f"{k}={v}"
+                        break
+                else:
+                    lines.append(f"{k}={v}")
+                changed += 1
+            if not changed:
+                return "Those didn't look like keys. Nothing saved."
+            tmp = env_path.with_suffix(".env.tmp")
+            tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            os.replace(tmp, env_path)
         log.info("saved %d API key(s)", changed)
         from . import fish
         fish.wake()
@@ -2030,17 +2157,22 @@ class Hud:
         except (OSError, ValueError, AttributeError):
             return default
 
-    @staticmethod
-    def _state_set(key, value):
-        try:
+    _state_lock = threading.Lock()
+
+    @classmethod
+    def _state_set(cls, key, value):
+        with cls._state_lock:
             try:
-                state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                state = {}
-            state[key] = value
-            STATE_FILE.write_text(json.dumps(state), encoding="utf-8")
-        except OSError:
-            pass
+                try:
+                    state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    state = {}
+                state[key] = value
+                tmp = STATE_FILE.with_suffix(".tmp")
+                tmp.write_text(json.dumps(state), encoding="utf-8")
+                os.replace(tmp, STATE_FILE)
+            except OSError:
+                pass
 
     def _watch(self):
         from . import winutil
@@ -2073,7 +2205,7 @@ class Hud:
                     self.greet("unlock")
             if self.hcfg.get("hide_in_fullscreen", True) and not self.locked:
                 try:
-                    fs = winutil.fullscreen_app_in_front(ignore=(self.hwnd_dot, self.hwnd_panel))
+                    fs = winutil.fullscreen_app_in_front(ignore=(self.hwnd_dot, self.hwnd_panel, self.home.hwnd))
                 except Exception:
                     fs = False
                 if fs != self.fullscreen:
@@ -2087,7 +2219,7 @@ class Hud:
                     mx, my = winutil.cursor_pos()
                     ax, ay = self.face_anchor
                     near = abs(mx - (ax - DOT // 2)) < 240 and abs(my - (ay - DOT // 2)) < 240
-                    mine = winutil.foreground() in (self.hwnd_dot, self.hwnd_panel)
+                    mine = winutil.foreground() in (self.hwnd_dot, self.hwnd_panel, self.home.hwnd or -1)
                     busy = (idle < float(self.hcfg.get("you_idle_seconds", 10)) and not near and not mine
                             and not self.centered)
                 except Exception:
@@ -2100,7 +2232,7 @@ class Hud:
                 try:
                     clear = not winutil.open_app_windows(ignore=(self.hwnd_dot, self.hwnd_panel))
                     away = winutil.idle_seconds() >= float(self.hcfg.get("center_after_idle_minutes", 3)) * 60
-                    centered = (clear or away) and not self.locked and not self.fullscreen
+                    centered = (clear or away) and not self.locked and not self.fullscreen and not self.home.shown
                 except Exception:
                     centered = False
                 if centered != self.centered:
@@ -2146,9 +2278,59 @@ class Hud:
     def quit(self):
         log.info("quitting")
         self.quitting = True
-        threading.Timer(3.0, lambda: os._exit(0)).start()      # whatever hangs below, it does close
+        threading.Timer(4.0, lambda: os._exit(0)).start()      # whatever hangs below, it does close
+        try:
+            if self.agent is not None:
+                self.agent.cancel.set()
+        except Exception:
+            pass
         self.speaker.stop()
+        try:
+            self.listener.set_wake(False)
+            if hasattr(self.listener, "stop"):
+                self.listener.stop()
+        except Exception:
+            pass
+        try:
+            eyes_live = self.ctx.extra.get("eyes_live")
+            if eyes_live is not None:
+                eyes_live.enabled = False
+        except Exception:
+            pass
+        try:
+            if getattr(self, "scheduler", None) is not None:
+                self.scheduler.close()
+        except Exception:
+            pass
+        try:
+            mind = self.ctx.extra.get("initiative")
+            if mind is not None and hasattr(mind, "day") and hasattr(mind.day, "save"):
+                mind.day.save()
+        except Exception:
+            pass
+        try:
+            from .. import cooling
+            cooling.normal()
+        except Exception:
+            pass
+        try:
+            from ..browser_pane import current_browser
+            b = current_browser()
+            if b is not None:
+                b.close()
+        except Exception:
+            pass
         self.him("save")
+        try:
+            if self.character is not None and getattr(self.character, "body", None) is not None:
+                self.character.body.stop()
+        except Exception:
+            pass
+        try:
+            if self.agent is not None and getattr(self.agent, "db", None) is not None:
+                self.agent.db.close()
+        except Exception:
+            pass
         try:
             self.memory.close()
         except Exception:
@@ -2165,6 +2347,10 @@ class Hud:
             from ..env import computer as pc
             pc.shutdown()             # closes the on-screen overlay process
         except Exception:
+            pass
+        try:
+            (DATA / "control.token").unlink(missing_ok=True)
+        except OSError:
             pass
         try:
             if self.tray:
@@ -2244,6 +2430,13 @@ class Hud:
         self.update_dot()
         threading.Thread(target=self._watch, name="watch", daemon=True).start()
         self.listener.start()
+        if self._state_get("home_screen"):               # you had asked for it: it is there again after a restart
+            def again():
+                try:
+                    self.home.on()
+                except Exception:
+                    log.exception("home screen")
+            threading.Thread(target=again, name="homescreen on", daemon=True).start()
         try:
             from ..initiative import Initiative
             self.initiative = Initiative(self)          # notices things and speaks up by itself
@@ -2420,10 +2613,23 @@ class Hud:
 
 # ── process plumbing ──
 class CleanLog:
-    """A file for crash texts, without keys, passwords or card numbers. Written line by line, so nothing slips through in halves."""
+    """A file for crash texts, without keys, passwords or card numbers. Written line by line, with 1 MB rotation."""
 
-    def __init__(self, path: Path):
-        self._f, self._part, self._lock = open(path, "a", encoding="utf-8"), "", threading.Lock()
+    def __init__(self, path: Path, max_bytes: int = 1_000_000):
+        self._path, self._max = Path(path), max_bytes
+        self._f, self._part, self._lock = open(self._path, "a", encoding="utf-8"), "", threading.Lock()
+
+    def _rotate_if_needed(self):
+        try:
+            if self._f.tell() > self._max:
+                self._f.close()
+                bak = self._path.with_name(self._path.name + ".1")
+                if bak.exists():
+                    bak.unlink(missing_ok=True)
+                os.replace(self._path, bak)
+                self._f = open(self._path, "a", encoding="utf-8")
+        except OSError:
+            pass
 
     def write(self, text: str) -> int:
         from ..core.redact import redact
@@ -2439,6 +2645,7 @@ class CleanLog:
                     clean = "[an error text that couldn't be cleaned: not kept]"
                 self._f.write(clean + "\n")
                 self._f.flush()
+                self._rotate_if_needed()
         return len(text)
 
     def flush(self):
@@ -2512,9 +2719,13 @@ def new_token() -> bytes:
     """The control socket's secret for this run, in a file only this Windows account can read. Any program can reach the port,
     and so can a web page; without this they could give me orders."""
     token = secrets.token_hex(16)
+    p = DATA / "control.token"
     try:
-        (DATA / "control.token").write_text(token, encoding="ascii")
+        tmp = p.with_suffix(".token.tmp")
+        tmp.write_text(token, encoding="ascii")
+        os.replace(tmp, p)
     except OSError:
+        p.unlink(missing_ok=True)
         log.exception("couldn't write control.token: the control socket only answers \"show\" this time")
     return token.encode()
 
@@ -2549,13 +2760,15 @@ def read_command(conn: socket.socket, token: bytes) -> bytes | None:
 
 
 def serve_instance_requests(server: socket.socket, hud: Hud, token: bytes):
-    while True:
+    from concurrent.futures import ThreadPoolExecutor
+    last_show = [0.0]
+
+    def handle(conn: socket.socket):
         try:
-            conn, _ = server.accept()
             with conn:
                 cmd = read_command(conn, token)
                 if cmd is None or not hud.hwnd_panel:
-                    continue
+                    return
                 if cmd.startswith(b"ask "):  # local automation: same as typing in the panel
                     text = cmd[4:].decode("utf-8", "replace").strip()
                     if text:
@@ -2563,8 +2776,9 @@ def serve_instance_requests(server: socket.socket, hud: Hud, token: bytes):
                         hud.emit(type="you", text=text)
                         hud.submit(text, voice=False, remote=True)
                 elif cmd.startswith(b"hear ") and hud.hcfg.get("debug_listen"):
-                    # debug only: play a 16 kHz mono WAV into the ears as if it came from the microphone
-                    threading.Thread(target=_feed_wav, args=(hud, cmd[5:].decode()), daemon=True).start()
+                    wav = Path(cmd[5:].decode("utf-8", "replace").strip()).resolve()
+                    if wav.suffix.lower() == ".wav" and wav.is_file():
+                        threading.Thread(target=_feed_wav, args=(hud, str(wav)), daemon=True).start()
                 elif cmd == b"status":
                     li = hud.listener
                     conn.sendall(json.dumps({
@@ -2598,13 +2812,21 @@ def serve_instance_requests(server: socket.socket, hud: Hud, token: bytes):
                     hud.stop()
                 elif cmd.startswith(b"tasks"):   # recent tasks with their recorded actions (testing)
                     db = hud.ctx.extra.get("taskdb")
+                    parts = cmd.split()
+                    try:
+                        n = max(1, min(50, int(parts[1]))) if len(parts) > 1 else 3
+                    except ValueError:
+                        n = 3
                     rows = []
-                    for t in (db.recent_tasks(int(cmd.split()[1]) if len(cmd.split()) > 1 else 3) if db else []):
+                    for t in (db.recent_tasks(n) if db else []):
                         rows.append({**t, "actions": db.actions(t["id"]), "steps": db.steps(t["id"])})
                     conn.sendall(json.dumps(rows, default=str).encode())
                 elif cmd == b"show":
                     if not hud.quitting:
-                        hud.show_panel(focus=True)
+                        now = time.monotonic()
+                        if now - last_show[0] >= 0.8:
+                            last_show[0] = now
+                            hud.show_panel(focus=True)
                         conn.sendall(b"ok")
                 elif cmd == b"setup":     # same as the tray menu's "Connect / change API keys"
                     hud.open_setup()
@@ -2613,7 +2835,6 @@ def serve_instance_requests(server: socket.socket, hud: Hud, token: bytes):
                 elif cmd == b"listen":
                     hud.start_listening()
                 elif cmd in (b"dock_cycle", b"dock_pop", b"dock_close", b"dock_back") or cmd.startswith(b"dock_resize "):
-                    # the same actions as the panel's browser buttons (for testing)
                     if cmd == b"dock_cycle":
                         hud.cycle_dock_size()
                     elif cmd == b"dock_pop":
@@ -2623,13 +2844,23 @@ def serve_instance_requests(server: socket.socket, hud: Hud, token: bytes):
                     elif cmd == b"dock_back":
                         hud.redock()
                     else:
-                        dw, dh = (float(v) for v in cmd.split()[1:3])
-                        hud.resize_dock(dw, dh)
+                        parts = cmd.split()[1:3]
+                        if len(parts) == 2:
+                            dw, dh = _finite(parts[0]), _finite(parts[1])
+                            hud.resize_dock(dw, dh)
                     conn.sendall(json.dumps({"docked": hud.docked, "size": list(hud._panel_size())}).encode())
                 elif cmd == b"quit":
                     hud.quit()
         except Exception:
-            time.sleep(1)
+            log.debug("control socket request failed", exc_info=True)
+
+    pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="ctrl")
+    while not hud.quitting:
+        try:
+            conn, _ = server.accept()
+            pool.submit(handle, conn)
+        except Exception:
+            time.sleep(0.5)
 
 
 def main():
@@ -2652,14 +2883,15 @@ def main():
     threading.Thread(target=serve_instance_requests, args=(server, hud, new_token()), daemon=True).start()
     icon = winutil.ensure_icon(WEB / "junior.ico")
     bridge = Bridge(hud)
+    dot_bridge = DotBridge(hud)
     wl, wt, wr, wb = winutil.work_area()
-    common = dict(js_api=bridge, frameless=True, on_top=True, transparent=True, hidden=False, resizable=False,
+    common = dict(frameless=True, on_top=True, transparent=True, hidden=False, resizable=False,
                   shadow=False, background_color="#000000", min_size=(40, 40))
     hud.dot = webview.create_window(DOT_TITLE, url=str(WEB / "dot.html"), width=DOT, height=DOT,
-                                    x=wr - DOT - 10, y=wb - DOT - 10, easy_drag=True, focus=False, **common)
+                                    x=wr - DOT - 10, y=wb - DOT - 10, easy_drag=True, focus=False, js_api=dot_bridge, **common)
     hud.panel = webview.create_window(PANEL_TITLE, url=str(WEB / "panel.html"), width=PANEL_W, height=PANEL_H,
                                       x=wr - PANEL_W - 10, y=wb - PANEL_H - DOT - 10, easy_drag=False, focus=True,
-                                      **common)
+                                      js_api=bridge, **common)
     log.info("starting %s", hud.name)
     # the face and panel are local files: drop the web view's HTTP cache so an update always shows up
     # (only cached copies of Junior's own page files; cookies, logins and settings are kept)

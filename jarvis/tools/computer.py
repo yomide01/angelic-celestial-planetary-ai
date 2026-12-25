@@ -97,6 +97,8 @@ def computer(ctx, action: str = "", **a):
     if not action:                  # left out: what else was given says what's meant
         action = ("do" if a.get("steps") else "type" if a.get("text") else "key" if a.get("keys") else
                   "menu" if a.get("path") else "click" if a.get("on") or a.get("mark") else "screenshot")
+    action = {"press": "key", "hotkey": "key", "shortcut": "key", "keypress": "key", "keys": "key",
+              "look": "screenshot", "capture": "screenshot", "tap": "click", "move": "hover"}.get(action.strip().lower(), action.strip().lower())
     a["action"] = action
     raw = a
     hud = ctx.extra.get("hud")

@@ -68,8 +68,7 @@ def my_body(ctx, do: str, for_minutes: float = 0):
 
 
 def _skill_preview(a, ctx):
-    from . import ask_if
-    return ask_if(ctx, "ask_before_new_skills", f"Junior wants to add a new skill '{a.get('name')}': {a.get('description')}\n"
+    return (f"Junior wants to add a new skill '{a.get('name')}': {a.get('description')}\n"
             f"--- code ---\n{a.get('code', '')}\n--- end ---\nSave and enable this skill?")
 
 
@@ -84,6 +83,7 @@ def _skill_preview(a, ctx):
       ["name", "description", "code"], confirm=_skill_preview, group="self")
 def create_skill(ctx, name: str, description: str, code: str, parameters: str = "{}", ask_first: bool = False):
     from ..skills import approve_own, load_skill
+    from .skill_scan import BAD, Report, scan_python
     if not re.fullmatch(r"[a-z][a-z0-9_]{2,40}", name):
         return "Error: name must be snake_case letters/numbers (3-40 chars)."
     if name in TOOLS and TOOLS[name].source == "built-in":
@@ -96,7 +96,17 @@ def create_skill(ctx, name: str, description: str, code: str, parameters: str = 
         return f"Error: parameters is not valid JSON: {e}"
     if "def run" not in code:
         return "Error: code must define a run(...) function."
-    compile(code, name, "exec")
+    try:
+        compile(code, name, "exec")
+    except SyntaxError as e:
+        return f"Error: syntax error in skill code: {e}"
+    # Security scan every self-authored skill before writing or loading it
+    rep = Report()
+    scan_python(code, f"{name}.py", rep)
+    bad = [f for f in rep.findings if f.level == BAD]
+    if bad:
+        reasons = "; ".join(f.say for f in bad[:4])
+        return f"Refused: skill code failed security scan ({reasons})."
     spec = {"name": name, "description": description, "ask_first": bool(ask_first),
             "parameters": {"type": "object", "properties": props, "required": []}}
     path = config.SKILLS / f"{name}.py"
@@ -163,3 +173,19 @@ def my_manner(ctx, accent: str = "", call_them: str = "", brain: str = "", show:
     if show:
         said.append(mind.answer(hud, ctx.router, "show me your architecture", instant._model_name) or "Error: the map didn't open.")
     return " ".join(said) or "Error: say what to change."
+
+
+@tool("self_control", "Close (quit) or restart yourself (AAT Junior) when the user explicitly asks you to close, quit, exit, shut down, or restart yourself.",
+      {"action": {"type": "string", "enum": ["quit", "restart"]}}, ["action"], group="self")
+def self_control(ctx, action: str):
+    import threading
+    hud = ctx.extra.get("hud")
+    if hud is None:
+        return "I am running without the HUD window here, so there is no background assistant window to close."
+    if action == "quit":
+        threading.Timer(2.0, hud.quit).start()
+        return "Closing myself down now. Have a good rest."
+    if action == "restart":
+        threading.Timer(2.0, lambda: hud.restart("you asked me to restart")).start()
+        return "Restarting myself now. I'll be right back."
+    return "Error: action must be 'quit' or 'restart'."

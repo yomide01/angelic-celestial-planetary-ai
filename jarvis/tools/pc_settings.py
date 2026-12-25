@@ -3,8 +3,10 @@ Windows Settings page, Wi-Fi / Bluetooth / airplane / night light pages, and med
 from __future__ import annotations
 
 import os
+import queue
 import re
 import subprocess
+import threading
 
 from . import tool
 
@@ -28,19 +30,74 @@ KEYS_LIGHT = ("The light under the keys can't be switched by a program on this H
               "I didn't change anything.")
 
 
-def _volume():
-    import comtypes
-    comtypes.CoInitialize()          # every tool call runs on a thread of its own
+class _VolThread:
+    """Dedicated STA COM thread for pycaw EndpointVolume: eliminates cross-thread comtypes Release() access violations."""
+
+    def __init__(self):
+        self._q: queue.Queue = queue.Queue()
+        self._started = False
+        self._lock = threading.Lock()
+
+    def _run(self):
+        import comtypes
+        comtypes.CoInitialize()
+        ev = None
+        try:
+            while True:
+                fn, done, box = self._q.get()
+                try:
+                    if ev is None:
+                        ev = _open_volume()
+                    box["v"] = fn(ev)
+                except Exception:
+                    ev = None       # device may have changed; re-open next call
+                    try:
+                        ev = _open_volume()
+                        box["v"] = fn(ev)
+                    except Exception as e2:
+                        box["e"] = e2
+                finally:
+                    done.set()
+        finally:
+            ev = None
+            comtypes.CoUninitialize()
+
+    def call(self, fn):
+        with self._lock:
+            if not self._started:
+                self._started = True
+                threading.Thread(target=self._run, name="com-volume", daemon=True).start()
+        done, box = threading.Event(), {}
+        self._q.put((fn, done, box))
+        done.wait(10.0)
+        if "e" in box:
+            raise box["e"]
+        if "v" not in box:
+            raise TimeoutError("volume COM call timed out")
+        return box["v"]
+
+
+_VOL = _VolThread()
+
+
+def _open_volume():
     from pycaw.pycaw import AudioUtilities
     dev = AudioUtilities.GetSpeakers()
     ev = getattr(dev, "EndpointVolume", None)
     if ev is None:
         from ctypes import POINTER, cast
-
         from comtypes import CLSCTX_ALL
         from pycaw.pycaw import IAudioEndpointVolume
         ev = cast(dev.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None), POINTER(IAudioEndpointVolume))
     return ev
+
+
+def volume_call(fn):
+    return _VOL.call(fn)
+
+
+def _volume():
+    return _open_volume()
 
 
 def _ps(cmd: str) -> str:
@@ -75,9 +132,10 @@ def _key(vk: int):
       "bluetooth, wifi, network, airplane, night light, battery, power, apps, storage, update, privacy, camera, "
       "microphone, notifications, focus, background, themes, mouse, keyboard, printers, time, language, startup "
       "apps, about...). media: play_pause / next / previous. my_panel: Junior's own chat panel, action dark / light / auto. "
+      "home_screen: Junior himself in place of the Windows desktop, action on / off (nothing in Windows is changed). "
       "cooling: on (fan first, slower processor) / off (as before) / get (how hot it is). keyboard_light: the light under the keys, which is NOT the screen's brightness. "
       "motion: is the laptop on a desk, held or carried (looks through the camera for 3 seconds). Use this instead of clicking for these.",
-      {"what": {"type": "string", "enum": ["volume", "brightness", "open_settings", "media", "my_panel", "cooling", "keyboard_light", "motion"]},
+      {"what": {"type": "string", "enum": ["volume", "brightness", "open_settings", "media", "my_panel", "home_screen", "cooling", "keyboard_light", "motion"]},
        "action": {"type": "string", "description": "get, set, up, down, mute, unmute; media: play_pause/next/previous"},
        "level": {"type": "integer", "description": "0-100 for set"},
        "step": {"type": "integer", "description": "for up/down, default 10"},
@@ -113,6 +171,19 @@ def pc_settings(ctx, what: str, action: str = "get", level: int | None = None, s
     if what == "motion":
         from .. import motion
         return motion.look()[1]
+    if what == "home_screen":
+        hud = ctx.extra.get("hud")
+        home = getattr(hud, "home", None)
+        if home is None:
+            return "Error: my window isn't open here."
+        if action in ("get", "status", "check"):
+            return "I'm your home screen now." if home.shown else "The normal Windows desktop is showing."
+        if action in ("off", "stop", "leave", "close", "normal", "restore", "windows"):
+            return "Your normal desktop is back." if home.off() else "The normal desktop was showing already."
+        if action not in ("on", "set", "start", "open", "show", "replace"):
+            return "Error: action must be on or off."
+        return ("I'm your home screen now. Your files and shortcuts are along the bottom, and the taskbar is where it was. Say \"bring back my normal home screen\" to undo it."
+                if home.on() else "I'm your home screen already.")
     if what == "my_panel":
         hud = ctx.extra.get("hud")
         look = "dark" if "dark" in action or "black" in action else "light" if "light" in action or "white" in action else \
@@ -124,19 +195,20 @@ def pc_settings(ctx, what: str, action: str = "get", level: int | None = None, s
         hud.set_theme(look)
         return "My panel now follows Windows (light or dark)." if look == "auto" else f"My panel is {look} now."
     if what == "volume":
-        ev = _volume()
-        now = round(ev.GetMasterVolumeLevelScalar() * 100)
-        if action in ("mute", "unmute"):
-            ev.SetMute(1 if action == "mute" else 0, None)
-            return f"Sound {'muted' if action == 'mute' else 'unmuted'} (volume {now}%)."
-        if action in ("set", "up", "down"):
-            new = level if action == "set" and level is not None else now + (step if action == "up" else -step)
-            new = max(0, min(100, int(new)))
-            ev.SetMasterVolumeLevelScalar(new / 100, None)
-            if new > 0 and ev.GetMute():
-                ev.SetMute(0, None)
-            return f"Volume {now}% -> {new}%."
-        return f"Volume is {now}%{' (muted)' if ev.GetMute() else ''}."
+        def _do_vol(ev):
+            now = round(ev.GetMasterVolumeLevelScalar() * 100)
+            if action in ("mute", "unmute"):
+                ev.SetMute(1 if action == "mute" else 0, None)
+                return f"Sound {'muted' if action == 'mute' else 'unmuted'} (volume {now}%)."
+            if action in ("set", "up", "down"):
+                new = level if action == "set" and level is not None else now + (step if action == "up" else -step)
+                new = max(0, min(100, int(new)))
+                ev.SetMasterVolumeLevelScalar(new / 100, None)
+                if new > 0 and ev.GetMute():
+                    ev.SetMute(0, None)
+                return f"Volume {now}% -> {new}%."
+            return f"Volume is {now}%{' (muted)' if ev.GetMute() else ''}."
+        return volume_call(_do_vol)
     if what == "brightness":
         now = _brightness()
         if now is None:

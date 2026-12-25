@@ -586,6 +586,7 @@ class BrainRouter:
         # Junior's usage, since a thinking model often takes 5-10 s).
         self.hedge_after = 12.0
         self.max_hedges = 1
+        self.free_hedge = 1.5   # a second model WITHOUT a daily limit costs nothing: it is asked this soon
         self.band = 0.5         # models within this score of the best share the work (spreads the free quotas)
         self.slow_rest = 45.0   # a brain that lost a race: just that model, briefly
         self.min_hedge = 6.0    # a model that normally answers in 2 s gets company after 6 s, not 15
@@ -707,6 +708,35 @@ class BrainRouter:
             return self.hedge_after
         return min(self.hedge_after, max(self.min_hedge, 2.5 * usual))
 
+    def _sister(self, brain: Brain, role: str | None, skip: set[str], prefer_not: frozenset, need_vision: bool) -> Brain | None:
+        """Another good model that has no daily limit: asking it as well costs nothing but the asking."""
+        from .core import models
+        now = time.time()
+        best = [b for b in self.brains if b is not brain and b.model != brain.model and b.name not in skip and not b.reserve and not b.scarce and not b.local and b.limits == {}
+                and b.ready(now) and b.allowance(now) is None and b.provider == "nvidia" and b.model not in prefer_not and (b.vision or not need_vision)
+                and (not role or models.score(b, role) >= 6)]
+        return max(best, key=lambda b: self._worth(b, role, now) if role else 0) if best else None
+
+    def _quickest(self, role: str | None, need_vision: bool, skip: set[str], prefer_not: frozenset) -> Brain | None:
+        """For the first step of a short everyday request: a good model that answers within about a second, while it has plenty left today."""
+        from .core import models
+        now, got = time.time(), []
+        for b in self.brains:
+            a = b.allowance(now)
+            secs = self._seconds(b, now)
+            if (not b.reserve and not b.local and b.name not in skip and b.ready(now) and b.model not in prefer_not and (b.vision or not need_vision)
+                    and a is not None and a[0] > 0.25 and a[0] >= a[2] - 0.15 and 0 < secs <= 1.6 and models.score(b, role or "executor") >= 8):
+                got.append((round(a[0], 1), models.score(b, role or "executor"), b))
+        return max(got, key=lambda g: g[:2])[2] if got else None
+
+    @staticmethod
+    def _seconds(b: Brain, now: float) -> float:
+        """How long it takes at the moment: as seen lately (a very slow one is remembered longer), else as in the tests."""
+        from .core import models
+        if b.avg_seconds and now - b.timed_at < (7200 if b.avg_seconds > 8 else 1800):
+            return b.avg_seconds
+        return models.seconds(b)
+
     # ── remembering used-up quotas across restarts ──
     def _load_rests(self):
         try:
@@ -786,7 +816,8 @@ class BrainRouter:
         if spent_last:
             ranked = sorted(ranked, key=lambda b: b.cooldown_reason in DAILY)     # (sorting keeps the order otherwise)
         # reserve (helper) models come after every main brain, whatever their role score
-        for b in [x for x in ranked if not x.reserve] + [x for x in ranked if x.reserve]:
+        # (but for looking they are as good as the big ones and answer in a second or two, where those are often overloaded)
+        for b in ranked if role == "vision" or need_vision else [x for x in ranked if not x.reserve] + [x for x in ranked if x.reserve]:
             if b.name in skip or not b.ready(now):
                 continue
             if need_vision and not b.vision:
@@ -796,7 +827,7 @@ class BrainRouter:
             if b.group in avoid_groups or b.model in prefer_not:
                 fallback = fallback or b   # same provider / same model: only if no other is free
                 continue
-            if b.reserve and fallback is not None:
+            if b.reserve and fallback is not None and not need_vision:
                 return fallback            # a main brain (even a less ideal one) beats a helper
             return b
         return fallback
@@ -806,8 +837,9 @@ class BrainRouter:
         than the day. Everyday steps save the strongest models sooner than the hard parts (planning, code, checking, seeing)."""
         from .core import models
         skill, a = models.score(b, role), b.allowance(now)
-        if skill > 0 and b.avg_seconds > 5 and now - b.timed_at < 1800:      # seconds count too: every step of a job waits for it
-            skill = max(0.1, skill - min(2.0, 0.15 * (b.avg_seconds - 5)) * (1.0 if role in ("executor", "fast", "vision") else 0.5))
+        secs = self._seconds(b, now)
+        if skill > 0 and secs:                           # seconds count too: every step of a job waits for it
+            skill = max(0.1, skill - (min(5.0, 0.4 * max(0.0, secs - 2)) if role in ("executor", "fast", "vision") else min(3.0, 0.15 * max(0.0, secs - 5))))
         if skill <= 0 or a is None:
             return skill
         left, limit, ahead = a
@@ -823,13 +855,16 @@ class BrainRouter:
         from .core import models
         worth = {id(b): self._worth(b, role, now) for b in ranked}
         ranked = sorted(ranked, key=lambda b: -worth[id(b)])           # (sorting keeps the order otherwise)
-        ready = [b for b in ranked if b.ready(now) and not b.reserve and models.score(b, role) > 0]
+        ready = [b for b in ranked if b.ready(now) and (not b.reserve or role == "vision") and models.score(b, role) > 0]
         if len(ready) < 2:
             return ranked
         # the main model in config.yaml won the test of all of them, reliability included: with no daily limit to save, it is taken
         # when it is about as good (a model with a slightly better mark kept Junior waiting 20 s a step on 2026-12-24)
+        # (it or its sister, also without a limit: whichever is quicker at the moment)
         home = next((b for b in self.brains if not b.reserve), None)
-        if home in ready and home.allowance(now) is None and worth[id(home)] >= worth[id(ready[0])] - 1.0:
+        homes = [b for b in ready if home is not None and b.group == home.group and b.allowance(now) is None and worth[id(b)] >= worth[id(ready[0])] - 1.0]
+        if home is not None and home.allowance(now) is None and homes:
+            home = homes[0]
             return [home] + [b for b in ranked if b is not home]
         band = [b for b in ready if worth[id(b)] >= worth[id(ready[0])] - self.band]
 
@@ -882,7 +917,7 @@ class BrainRouter:
             if caps.get("itpm", need) < need:
                 raise TooLarge(f"needs about {need} tokens; {brain.name} reads {int(caps['itpm'])} a minute")
             # Groq sets aside the longest reply it is allowed, not the real one: ask for less rather than not at all
-            room = min(caps.get("otpm", out_tokens), max(600, (brain.tpm_limit or caps.get("tpm", 1e9)) - need))
+            room = min(caps.get("otpm", out_tokens), max(200, (brain.tpm_limit or caps.get("tpm", 1e9)) - need))
             out_tokens = kwargs["max_tokens"] = int(min(out_tokens, room))
             fits = not brain.tpm_limit or need + out_tokens <= brain.tpm_limit
             wait, day = pool.wait(need, out_tokens, t0) if fits else (0.0, False)
@@ -917,8 +952,9 @@ class BrainRouter:
         real = getattr(usage, "prompt_tokens", None) if usage is not None else None
         if isinstance(real, int) and real > 0:
             cached = getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", None) or 0
-            slip[1] = real - (cached if brain.provider == "groq" else 0)      # (Groq doesn't count what it had cached)
-            slip[2] = getattr(usage, "completion_tokens", None) or 0
+            with LEDGER.lock:
+                slip[1] = real - (cached if brain.provider == "groq" else 0)      # (Groq doesn't count what it had cached)
+                slip[2] = getattr(usage, "completion_tokens", None) or 0
         if headers is not None:
             self._read_limits(brain, headers)
         LEDGER.save(soon=True)
@@ -937,14 +973,15 @@ class BrainRouter:
     def complete(self, build_messages: Callable[[Brain], list], tools: list | Callable | None = None,
                  need_vision: bool = False, max_tokens: int | None = None, cancel: threading.Event | None = None,
                  stick: bool = False, role: str | None = None, prefer_not: frozenset = frozenset(),
-                 background: bool | None = None, only: frozenset = frozenset(), effort: str | None = None):
+                 background: bool | None = None, only: frozenset = frozenset(), effort: str | None = None, quick: bool = False):
         """Send a chat request to the best available brain. Returns (brain, response).
 
         `tools` is a list, or a function of the brain (small models get a shorter list that fits them).
 
         Speed: the best brain gets the first `hedge_after` seconds. If it hasn't answered by then, the next
         brain from another provider is asked too, and whichever answers first wins. The slower one then
-        rests a couple of minutes, so the rest of the task stays on the fast one.
+        rests a couple of minutes, so the rest of the task stays on the fast one. A model without a daily limit is asked
+        as well after 1.5 s already. `quick`: the first step of a short request, for the model that answers in a second.
 
         `background`: a thought nobody asked for (known by its thread when not said). It gets one quick try with what the user
         doesn't need: no second model, no waiting, never the last part of a daily allowance."""
@@ -966,6 +1003,8 @@ class BrainRouter:
         began: dict[str, float] = {}
         hedge_at = float("inf")
         hedges, fails, rushed = 0, 0, False
+        raced, asked_at = False, time.time()
+        first = self._quickest(role, need_vision, skip, prefer_not) if quick and not (background or only or self.pinned or self.pretend_spent) else None
         spent_seen = False                     # a model that ran out earlier today still says so: its sisters go last
         failed_groups: dict[str, int] = {}     # provider slot -> overloads seen during this request
 
@@ -999,9 +1038,9 @@ class BrainRouter:
                     if got is None:             # the internet came back while the offline brain was thinking
                         continue
                     return got
-                brain = None if self.pretend_spent else self._next(
+                brain, first = first or (None if self.pretend_spent else self._next(
                     need_vision, skip, avoid_groups=congested(), stick=stick, role=role, prefer_not=prefer_not,
-                    spent_last=spent_seen, background=background, only=only)
+                    spent_last=spent_seen, background=background, only=only)), None
                 if brain is None and (background or only):
                     raise AllBrainsBusy("Nothing to spare for a thought of my own right now.")
                 if brain is None and self.local is not None and self.spent_today():
@@ -1020,6 +1059,10 @@ class BrainRouter:
                 pending[ask(brain)] = brain
                 delay = min(5.0, self._hedge_delay(brain)) if rushed else self._hedge_delay(brain)
                 hedge_at = time.time() + (delay if hedges < self.max_hedges and not background else float("inf"))
+                late = hedge_at
+                sister = None if raced or background or only else self._sister(brain, role, skip, prefer_not, need_vision)
+                if sister is not None:
+                    hedge_at = min(hedge_at, time.time() + self.free_hedge)
             while True:   # wait for an answer, the time to ask a second brain, or you stopping me
                 timeout = None if hedge_at == float("inf") else max(0.0, hedge_at - time.time())
                 if cancel is not None:
@@ -1032,6 +1075,12 @@ class BrainRouter:
             if not done:
                 if not net.online():        # not slow: the internet is gone (or the data bundle is finished)
                     pending.clear()
+                    continue
+                if not raced and sister is not None and time.time() < late:
+                    raced, hedge_at = True, late
+                    if sister.ready() and sister.name not in {b.name for b in pending.values()}:
+                        log.info("%s hasn't answered yet; %s may be quicker", ", ".join(b.name for b in pending.values()), sister.name)
+                        pending[ask(sister)] = sister
                     continue
                 # the current brain is slow: ask another provider at the same time
                 busy = {b.name for b in pending.values()} | {b.group for b in pending.values()}
@@ -1072,7 +1121,7 @@ class BrainRouter:
                     if kind == "network":
                         net.online(max_age=2)       # the whole internet, or just this provider?
                     if pending and hedges < 5:      # another model is still thinking: ask the next one right away
-                        hedges -= 1
+                        hedges = max(0, hedges - 1)
                         fails += 1
                         hedge_at = time.time() if fails < 6 else float("inf")
                     elif kind in ("server", "slow"):
@@ -1081,12 +1130,15 @@ class BrainRouter:
                 for loser in pending.values():  # still thinking after a faster brain answered: only that
                     if time.time() - began.get(loser.name, 0) < 5:
                         continue                                   # asked a moment ago: nothing was learned about it
+                    took = time.time() - began.get(loser.name, time.time())        # ...it isn't the first choice next time
+                    loser.avg_seconds, loser.timed_at = max(loser.avg_seconds, took), time.time()
+                    if raced and took < 8 and loser.group == brain.group:
+                        continue                                   # two sisters, one a little quicker: no reason to rest
                     loser.strikes += 1                             # (longer each time it happens again: 45 s, 90 s ... 15 minutes)
                     rest = min(self.slow_rest * 2 ** (loser.strikes - 1), 900.0)
                     self._rest(loser, rest, "slow right now")      # model rests, briefly
-                    took = time.time() - began.get(loser.name, time.time())        # ...and isn't the first choice next time
-                    loser.avg_seconds, loser.timed_at = max(loser.avg_seconds, took), time.time()
                     log.info("%s answered first; %s rests %ds", brain.name, loser.name, rest)
+                log.info("answer from %s after %.1f s%s", brain.name, time.time() - asked_at, f" ({role})" if role else "")
                 # planner / verifier / vision calls don't take the task over: the working model keeps it
                 self._after_success(brain, resp, problems, track=role in (None, "executor", "coder"))
                 if same and resp.choices[0].finish_reason != "length":
@@ -1166,6 +1218,8 @@ class BrainRouter:
 
     def _handle_failure(self, brain, kind, wait, detail, skip, repicks, exact: bool = False):
         reason = FRIENDLY.get(kind, kind)
+        if kind in ("server", "slow"):                 # overloaded: for the next two hours not the first choice (it kept him waiting again and again)
+            brain.avg_seconds, brain.timed_at = max(brain.avg_seconds, 12.0), time.time()
         if kind == "auth":
             brain.disabled = "API key rejected: check it in .env"
             self.notify(f"{brain.name}: the provider rejected the API key.")
@@ -1258,8 +1312,11 @@ def _same_model(asked: str | None, served: str) -> bool:
         return True
 
     def norm(s: str) -> str:
-        s = s.lower().removeprefix("models/").split(":")[0]
+        s = s.lower().removeprefix("models/").removeprefix("private/").split(":")[0]
         return s.split("/")[-1]
 
     a, s = norm(asked), norm(served)
-    return s.startswith(a) or a.startswith(s)
+    if s.startswith(a) or a.startswith(s):
+        return True
+    # Provider internal aliases (e.g. NVIDIA strips '-vl' in 'private/nvidia/nemotron-3.5-super-120b-a12b')
+    return a.replace("-vl-", "-") == s.replace("-vl-", "-") or a.removesuffix("-vl") == s.removesuffix("-vl")

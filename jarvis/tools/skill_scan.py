@@ -786,7 +786,7 @@ def scan_folder(folder: Path) -> Report:
             rep.add(BAD, where, f"is {real or 'a program or system file (' + ext + ')'}: nobody can read what it does")
             continue
         if ext in ARCHIVES:
-            rep.add(CAREFUL, where, "is a packed archive I haven't looked inside")
+            rep.add(BAD, where, "is a packed archive I haven't looked inside (refused for safety)")
             continue
         if ext in (".docm", ".xlsm", ".pptm", ".xlam", ".dotm"):
             rep.add(CAREFUL, where, "is an Office file with macros")
@@ -800,7 +800,7 @@ def scan_folder(folder: Path) -> Report:
         if kind:
             rep.code_bytes += len(raw)
             if rep.code_bytes > MAX_CODE:
-                rep.add(CAREFUL, "the whole", "has more code than I can read through")
+                rep.add(BAD, "the whole", "has more code than I can safely scan through")
                 break
         if kind == "python":
             scan_python(source, where, rep, local)

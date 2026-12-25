@@ -17,10 +17,29 @@ const path = require('path');
 const DIR = path.join(os.homedir(), '.junior', 'vscode');
 let server = null;
 let infoFile = null;
+let serverToken = null;
 let status = null;
 
 function folders() {
   return (vscode.workspace.workspaceFolders || []).map(f => f.uri.fsPath);
+}
+
+function insideWorkspace(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const low = resolved.toLowerCase();
+  // Never edit system folders or Junior's own secrets/config via VS Code bridge
+  if (/[\\/]\.env($|\.)/i.test(low) || /[\\/]config\.ya?ml$/i.test(low)) return false;
+  return folders().some(root => {
+    const r = path.resolve(root);
+    return low === r.toLowerCase() || low.startsWith(r.toLowerCase() + path.sep);
+  });
+}
+
+function tokenMatches(given, expected) {
+  if (typeof given !== 'string' || typeof expected !== 'string') return false;
+  const a = Buffer.from(given, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 function writeInfo(port, token) {
@@ -80,6 +99,7 @@ const handlers = {
     return { problems: found, trusted: vscode.workspace.isTrusted };
   },
   async edit({ file, find, replace, start_line, end_line, text }) {
+    if (!file || !insideWorkspace(file)) throw new Error('refused: file is outside the open workspace or protected');
     const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(file));
     const we = new vscode.WorkspaceEdit();
     if (typeof find === 'string' && find.length) {
@@ -104,6 +124,7 @@ const handlers = {
     return { saved: await vscode.workspace.saveAll(false) };
   },
   async terminal({ command, cwd }) {
+    if (!vscode.workspace.isTrusted) throw new Error('refused: terminal commands are disabled in untrusted workspaces');
     let t = vscode.window.terminals.find(x => x.name === 'Junior');
     if (!t) t = vscode.window.createTerminal({ name: 'Junior', cwd: cwd || folders()[0] });
     t.show(true);
@@ -118,18 +139,24 @@ const handlers = {
 
 function serve() {
   const token = crypto.randomBytes(24).toString('hex');
+  serverToken = token;
   server = http.createServer((req, res) => {
     const reply = (code, obj) => {
       res.writeHead(code, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(obj));
     };
-    if (req.method !== 'POST' || req.headers['x-junior-token'] !== token) return reply(403, { error: 'forbidden' });
+    if (req.method !== 'POST' || !tokenMatches(req.headers['x-junior-token'], token)) return reply(403, { error: 'forbidden' });
     const name = (req.url || '/').replace(/^\//, '');
     const fn = handlers[name];
     if (!fn) return reply(404, { error: `unknown action ${name}` });
     let body = '';
-    req.on('data', c => { body += c; if (body.length > 5e6) req.destroy(); });
+    let aborted = false;
+    req.on('data', c => {
+      body += c;
+      if (body.length > 5e6) { aborted = true; req.destroy(); }
+    });
     req.on('end', async () => {
+      if (aborted) return;
       try {
         reply(200, { ok: true, result: await fn(body ? JSON.parse(body) : {}) });
       } catch (e) {
@@ -150,11 +177,13 @@ function activate(context) {
   status.command = 'junior.status';
   context.subscriptions.push(status);
   context.subscriptions.push(vscode.commands.registerCommand('junior.status', () => {
-    vscode.window.showInformationMessage(server ? `Junior is connected (port ${server.address().port}).`
-                                                : 'Junior is not connected.');
+    const addr = server && server.address();
+    vscode.window.showInformationMessage(addr ? `Junior is connected (port ${addr.port}).`
+                                              : 'Junior is not connected.');
   }));
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => {
-    if (server && server.address()) writeInfo(server.address().port, JSON.parse(fs.readFileSync(infoFile)).token);
+    const addr = server && server.address();
+    if (addr && serverToken) writeInfo(addr.port, serverToken);
   }));
   serve();
 }

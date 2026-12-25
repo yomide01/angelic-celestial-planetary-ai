@@ -18,7 +18,8 @@ _start_apps: list[dict] | None = None
 _start_apps_at = 0.0
 PROTECTED = {"system", "csrss.exe", "winlogon.exe", "lsass.exe", "services.exe", "svchost.exe", "smss.exe",
              "wininit.exe", "dwm.exe", "fontdrvhost.exe", "registry", "memcompression"}
-RISKY_EXT = {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".js", ".jar", ".scr", ".com", ".reg"}
+RISKY_EXT = {".exe", ".bat", ".cmd", ".ps1", ".vbs", ".msi", ".js", ".jar", ".scr", ".com", ".reg",
+             ".lnk", ".url", ".hta", ".wsf", ".wsh", ".pif", ".cpl", ".msc", ".inf", ".py", ".pyw", ".docm", ".xlsm", ".pptm"}
 
 
 def start_apps() -> list[dict]:
@@ -107,10 +108,23 @@ def open_app(ctx, name: str, new_window: bool | None = None):
 
 
 def _confirm_target(a, ctx):
-    t = a.get("target", "")
-    if os.path.splitext(t.split("?")[0])[1].lower() in RISKY_EXT and not t.lower().startswith("http"):
+    t = str(a.get("target") or "").strip().strip('"')
+    ext = os.path.splitext(t.split("?")[0])[1].lower()
+    if ext in RISKY_EXT and not t.lower().startswith(("http://", "https://", "mailto:")):
         return ask_if(ctx, "ask_before_shell_commands", f"Run the program/script {t}?")
     return None
+
+
+def _explorer_hwnds_for(p) -> set[int]:
+    import win32com.client
+    from urllib.parse import unquote, urlparse
+    hwnds = set()
+    shell = win32com.client.Dispatch("Shell.Application")
+    for w in shell.Windows():
+        at = unquote(urlparse(str(w.LocationURL or "")).path).lstrip("/").replace("/", "\\")
+        if at and os.path.normcase(at) == os.path.normcase(str(p)):
+            hwnds.add(int(w.HWND))
+    return hwnds
 
 
 def _already_showing(p) -> str:
@@ -120,13 +134,11 @@ def _already_showing(p) -> str:
         hwnds = set()
         if p.is_dir():
             import pythoncom
-            import win32com.client
-            from urllib.parse import unquote, urlparse
             pythoncom.CoInitialize()
-            for w in win32com.client.Dispatch("Shell.Application").Windows():
-                at = unquote(urlparse(str(w.LocationURL or "")).path).lstrip("/").replace("/", "\\")
-                if at and os.path.normcase(at) == os.path.normcase(str(p)):
-                    hwnds.add(int(w.HWND))
+            try:
+                hwnds = _explorer_hwnds_for(p)
+            finally:
+                pythoncom.CoUninitialize()
         for w in desktop.windows():
             same = w.hwnd in hwnds if p.is_dir() else p.name.casefold() in w.title.casefold()
             # a file changed since that program started may be shown out of date there: open it afresh

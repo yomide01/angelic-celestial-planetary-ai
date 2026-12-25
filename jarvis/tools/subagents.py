@@ -109,8 +109,8 @@ class Worker(Agent):
         self.small = self.router.effort == "low" and len(task) < 500 and kind != "coder"      # one fact or one small thing: no long investigation
         self.cancel = boss.cancel or threading.Event()
         self.ctx = dataclasses.replace(boss, extra=extra, router=self.router, cancel=self.cancel, on_tool=self._on_tool(boss))
-        self.db, self.task_id = extra["taskdb"], extra.get("task_id")
-        self.groups = set(groups) | (groups_for(task) - {"team", "trading", "media", "camera", "self", "schedule"})
+        self.db, self.task_id = extra.get("taskdb"), extra.get("task_id")
+        self.groups = set(groups) | (groups_for(task) - {"team", "trading", "media", "camera", "self", "productivity"})
         self.role = "coder" if role == "coder" or "coding" in groups and role == "executor" else role
         self._kits, self._seen_calls, self._local_header = {}, {}, ""
         self.voice, self.context, self.laptop_summary = False, "", ""

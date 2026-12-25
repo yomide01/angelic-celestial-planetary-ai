@@ -125,7 +125,8 @@ if kind != "pdf":
 print(f"Made {out}: {im.width}x{im.height} (was {was[0]}x{was[1]}), {out.stat().st_size // 1024} KB (was {f.stat().st_size // 1024} KB).")""")),
     "page_to_pdf": ("save a web page or an .html file as a PDF (signed out: not for pages behind a sign-in)", {"target": "web address or .html file", "folder": "where, default Documents", "name": "name for the PDF"}, r"""
 $e = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe","$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1; if (-not $e) { 'Error: Microsoft Edge is not on this laptop.'; exit }
-$u = [string]$o.target; if ($u -notmatch '^https?://') { if (-not (Test-Path -LiteralPath $u -PathType Leaf)) { "Error: not found: $u"; exit }; $u = ([Uri]$u).AbsoluteUri }
+$u = [string]$o.target; if ($u -match '["`\r\n\s]') { "Error: invalid target URL/path."; exit }
+if ($u -match '^https?://') { $h = ([Uri]$u).Host.ToLower(); if ($h -match '^(localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|::1|0\.0\.0\.0|\[::1\])$') { "Error: private or local URLs are not allowed for page_to_pdf."; exit } } else { if (-not (Test-Path -LiteralPath $u -PathType Leaf)) { "Error: not found: $u"; exit }; $u = ([Uri]$u).AbsoluteUri }
 $d = if ($o.folder) { [string]$o.folder } else { [Environment]::GetFolderPath('MyDocuments') }; if (-not (Test-Path -LiteralPath $d -PathType Container)) { "Error: there is no folder $d."; exit }
 if ("$($o.name)" -match '[<>:"/\\|?*]') { "Error: a name can't contain < > : / \ | ? *"; exit }; $to = Join-Path $d "$("$($o.name)" -replace '\.pdf$').pdf"; if (Test-Path -LiteralPath $to) { "Error: there is already $to. Pick another name."; exit }
 $tmp = Join-Path $env:TEMP "junior_edge_$PID"; $a = '--headless','--disable-gpu','--no-first-run','--disable-extensions','--no-pdf-header-footer','--timeout=30000',"--user-data-dir=`"$tmp`"","--print-to-pdf=`"$to`"","`"$u`""

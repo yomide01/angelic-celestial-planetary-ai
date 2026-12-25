@@ -22,14 +22,21 @@ def redact(text) -> str:
     return _redact(text).encode("utf-8", "replace").decode("utf-8")
 
 
+_TASK_COLS = ("id", "created", "updated", "request", "kind", "status", "goal", "result", "voice", "verified")
+_UPDATABLE_TASK_COLS = frozenset({"updated", "request", "kind", "status", "goal", "result", "voice", "verified"})
+
+
 class TaskDB:
     def __init__(self, path=None):
         self.path = path or DATA / "tasks.db"
         self.lock = threading.Lock()
-        self.db = sqlite3.connect(str(self.path), check_same_thread=False)
+        self.db = sqlite3.connect(str(self.path), check_same_thread=False, timeout=5.0)
         self.db.executescript("""
+            PRAGMA busy_timeout=5000;
             PRAGMA journal_mode=WAL;       -- every step and action is saved: 0.1 ms instead of 20-400 ms on this disk
             PRAGMA synchronous=NORMAL;
+            PRAGMA wal_autocheckpoint=200;
+            PRAGMA journal_size_limit=1048576;
             CREATE TABLE IF NOT EXISTS tasks(
                 id INTEGER PRIMARY KEY, created REAL, updated REAL, request TEXT, kind TEXT,
                 status TEXT, goal TEXT, result TEXT, voice INTEGER DEFAULT 0);
@@ -46,6 +53,24 @@ class TaskDB:
         if "verified" not in cols:   # added in Phase 1: the verifier's verdict ("" = not checked)
             self.db.execute("ALTER TABLE tasks ADD COLUMN verified TEXT DEFAULT ''")
         self.db.commit()
+        try:
+            self.db.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        except sqlite3.Error:
+            pass
+
+    def close(self):
+        with self.lock:
+            if self.db is None:
+                return
+            try:
+                self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
+            try:
+                self.db.close()
+            except sqlite3.Error:
+                pass
+            self.db = None
 
     def mark_interrupted(self) -> list[dict]:
         """At start-up: tasks that were running when Junior stopped become 'interrupted' (resumable)."""
@@ -77,6 +102,9 @@ class TaskDB:
     def set_task(self, task_id: int, **fields):
         if not task_id or not fields:
             return
+        fields = {k: v for k, v in fields.items() if k in _UPDATABLE_TASK_COLS}
+        if not fields:
+            return
         fields["updated"] = time.time()
         for k in ("goal", "result", "request"):
             if k in fields:
@@ -88,25 +116,21 @@ class TaskDB:
 
     def task(self, task_id: int) -> dict | None:
         with self.lock:
-            row = self.db.execute("SELECT id, created, updated, request, kind, status, goal, result, voice, verified "
-                                  "FROM tasks WHERE id=?", (task_id,)).fetchone()
-        if not row:
-            return None
-        keys = ("id", "created", "updated", "request", "kind", "status", "goal", "result", "voice", "verified")
-        return dict(zip(keys, row))
+            row = self.db.execute(f"SELECT {', '.join(_TASK_COLS)} FROM tasks WHERE id=?", (task_id,)).fetchone()
+        return dict(zip(_TASK_COLS, row)) if row else None
 
     def unfinished(self, max_age_hours: float = 12) -> list[dict]:
         cutoff = time.time() - max_age_hours * 3600
         with self.lock:
-            ids = [r[0] for r in self.db.execute(
-                f"SELECT id FROM tasks WHERE status IN ({','.join('?' * len(ACTIVE))}) AND updated > ? "
-                "ORDER BY id DESC", (*ACTIVE, cutoff))]
-        return [self.task(i) for i in ids]
+            rows = self.db.execute(
+                f"SELECT {', '.join(_TASK_COLS)} FROM tasks WHERE status IN ({','.join('?' * len(ACTIVE))}) AND updated > ? "
+                "ORDER BY id DESC", (*ACTIVE, cutoff)).fetchall()
+        return [dict(zip(_TASK_COLS, r)) for r in rows]
 
     def recent_tasks(self, n: int = 10) -> list[dict]:
         with self.lock:
-            ids = [r[0] for r in self.db.execute("SELECT id FROM tasks ORDER BY id DESC LIMIT ?", (n,))]
-        return [self.task(i) for i in ids]
+            rows = self.db.execute(f"SELECT {', '.join(_TASK_COLS)} FROM tasks ORDER BY id DESC LIMIT ?", (n,)).fetchall()
+        return [dict(zip(_TASK_COLS, r)) for r in rows]
 
     # ── plan steps ──
     def set_plan(self, task_id: int, steps: list[dict]):

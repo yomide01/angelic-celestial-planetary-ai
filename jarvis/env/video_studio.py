@@ -6,7 +6,6 @@ FFmpeg does the heavy lifting (imageio-ffmpeg brings it along), at low priority 
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -175,18 +174,20 @@ def fetch(url: str, start: float = 0, end: float = 0, height: int = 720) -> tupl
 # ── hearing it ──
 def captions_of(info: dict) -> list[tuple[float, float, str]]:
     """The subtitles a site already has for a video: [(start, end, words)]."""
-    import urllib.request
+    import httpx
     for kind in ("subtitles", "automatic_captions"):
         subs = info.get(kind) or {}
         lang = next((k for k in ("en", "en-orig", "en-US", "en-GB") if k in subs), None) or (
             next(iter(subs), None) if kind == "subtitles" else None)
         url = next((f["url"] for f in subs.get(lang) or [] if f.get("ext") == "json3"), None)
-        if not url:
+        if not url or not str(url).lower().startswith(("http://", "https://")):
             continue
         try:
-            with urllib.request.urlopen(url, timeout=30) as r:
-                ev = json.loads(r.read().decode("utf-8")).get("events") or []
-        except (OSError, ValueError):
+            r = httpx.get(url, timeout=30, follow_redirects=True)
+            if r.status_code != 200 or len(r.content) > 10 * 1024 * 1024:
+                continue
+            ev = r.json().get("events") or []
+        except (OSError, ValueError, httpx.HTTPError):
             continue
         out = []
         for e in ev:
@@ -201,7 +202,7 @@ def captions_of(info: dict) -> list[tuple[float, float, str]]:
 
 def words_of(path, start: float = 0, end: float = 0) -> list[tuple[float, float, str]]:
     """Every spoken word with its time. Groq's free Whisper first (fast), the laptop's own when it's not available."""
-    import httpx2
+    import httpx
     if not probe(path)["sound"]:
         return []
     out: list[tuple[float, float, str]] = []
@@ -216,11 +217,11 @@ def words_of(path, start: float = 0, end: float = 0) -> list[tuple[float, float,
             got = None
             if os.getenv("GROQ_API_KEY"):
                 try:
-                    r = httpx2.post("https://api.groq.com/openai/v1/audio/transcriptions", timeout=120,
-                                    headers={"Authorization": f"Bearer {os.environ['GROQ_API_KEY']}"},
-                                    files={"file": ("a.mp3", snd.read_bytes(), "audio/mpeg")},
-                                    data={"model": "whisper-large-v3-turbo", "response_format": "verbose_json",
-                                          "timestamp_granularities[]": ["word", "segment"]})
+                    r = httpx.post("https://api.groq.com/openai/v1/audio/transcriptions", timeout=120,
+                                   headers={"Authorization": f"Bearer {os.environ['GROQ_API_KEY']}"},
+                                   files={"file": ("a.mp3", snd.read_bytes(), "audio/mpeg")},
+                                   data={"model": "whisper-large-v3-turbo", "response_format": "verbose_json",
+                                         "timestamp_granularities[]": ["word", "segment"]})
                     if r.status_code == 200:
                         said = r.json()         # in music and silence it "hears" a word or two, and is unsure of them itself
                         empty = [(s["start"], s["end"]) for s in said.get("segments") or []
@@ -246,6 +247,8 @@ def _hear_here(snd: Path) -> list[tuple[float, float, str]]:
         res = av.AudioResampler(format="s16", layout="mono", rate=16000)
         for fr in box.decode(audio=0):
             pcm += [f.to_ndarray().ravel() for f in res.resample(fr)]
+    if not pcm:
+        return []
     model = WhisperModel("base.en", device="cpu", compute_type="int8", cpu_threads=2, download_root=str(DATA / "models"))
     segs, _ = model.transcribe(np.concatenate(pcm).astype(np.float32) / 32768, beam_size=1, vad_filter=True, word_timestamps=True)
     return [(w.start, w.end, w.word.strip()) for s in segs for w in s.words or []]

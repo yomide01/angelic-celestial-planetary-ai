@@ -41,21 +41,28 @@ def files(root: Path = ROOT) -> dict[str, tuple]:
     return out
 
 
+def _shell_folder(hwnd: int) -> str:
+    import win32com.client
+    shell = win32com.client.Dispatch("Shell.Application")
+    wins = shell.Windows()
+    for w in wins:
+        try:
+            if int(w.HWND) == hwnd and str(w.LocationURL).startswith("file:"):
+                return os.path.normpath(unquote(urlparse(w.LocationURL).path).lstrip("/"))
+        except Exception:
+            continue
+    return ""
+
+
 def folder_in_front(hwnd: int) -> str:
     """The folder an Explorer window shows, or ""."""
     import pythoncom
-    import win32com.client
     pythoncom.CoInitialize()
     try:
-        for w in win32com.client.Dispatch("Shell.Application").Windows():
-            try:
-                if int(w.HWND) == hwnd and str(w.LocationURL).startswith("file:"):
-                    return os.path.normpath(unquote(urlparse(w.LocationURL).path).lstrip("/"))
-            except Exception:
-                continue
+        return _shell_folder(hwnd)
     finally:
+        # All COM wrappers inside _shell_folder are out of scope before CoUninitialize
         pythoncom.CoUninitialize()
-    return ""
 
 
 def inside(path: str, root: Path = ROOT) -> bool:

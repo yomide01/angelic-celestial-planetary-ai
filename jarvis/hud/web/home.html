@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>AAT Junior Home</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="panel.css">
+<link rel="stylesheet" href="home.css">
+</head>
+<body class="opaque">
+<div id="home">
+  <section id="left">
+    <div id="clock" aria-label="Time"><span id="hm"></span><span id="sec"></span></div>
+    <div id="date"></div>
+    <h2>Coming up</h2>
+    <ul id="agenda"></ul>
+  </section>
+  <main id="mid">
+    <canvas id="core" aria-hidden="true"></canvas>
+    <div id="state" role="status"></div>
+    <div id="talk"><p id="said"></p><p id="answer"></p></div>
+    <form id="cmd" autocomplete="off">
+      <button id="mic" class="ib" type="button" title="Speak" aria-label="Speak"></button>
+      <input id="input" type="text" placeholder="Tell Junior what to do" aria-label="Tell Junior what to do" maxlength="4000">
+      <button id="stop" class="ib" type="button" title="Stop" aria-label="Stop" hidden></button>
+      <button id="send" type="submit" title="Send (Enter)" aria-label="Send"></button>
+    </form>
+  </main>
+  <section id="right">
+    <div id="acts"></div>
+    <h2>This laptop</h2>
+    <div id="gauges"></div>
+    <dl id="facts"></dl>
+  </section>
+  <section id="shelf" aria-label="Desktop"><div id="items"></div></section>
+  <section id="drawer" aria-label="All apps" hidden>
+    <div id="find"><input id="appfind" type="text" placeholder="Find an app" aria-label="Find an app"></div>
+    <div id="apps"></div>
+  </section>
+</div>
+<script src="icons.js"></script>
+<script src="core.js"></script>
+<script src="home.js"></script>
+</body>
+</html>

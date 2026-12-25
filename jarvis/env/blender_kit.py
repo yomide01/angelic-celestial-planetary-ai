@@ -589,14 +589,63 @@ def setup(width, height, samples):
     sc.render.image_settings.file_format = "PNG"
 
 
+_BLENDER_SAFE_IMPORTS = frozenset({"bpy", "bmesh", "math", "mathutils", "random", "colorsys", "itertools", "functools", "collections"})
+_BLENDER_BAD_CALLS = frozenset({"open", "exec", "eval", "compile", "__import__", "getattr", "setattr", "delattr", "globals", "locals", "vars", "breakpoint", "input"})
+
+
+def _check_blender_ast(script: str) -> str | None:
+    import ast
+    tree = ast.parse(script, "scene.py")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                if top not in _BLENDER_SAFE_IMPORTS:
+                    return f"disallowed import '{alias.name}' in Blender scene script"
+        elif isinstance(node, ast.ImportFrom):
+            top = (node.module or "").split(".")[0]
+            if top not in _BLENDER_SAFE_IMPORTS:
+                return f"disallowed import from '{node.module}' in Blender scene script"
+        elif isinstance(node, ast.Attribute) and node.attr.startswith("__") and node.attr.endswith("__"):
+            return f"disallowed dunder attribute '{node.attr}' in Blender scene script"
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _BLENDER_BAD_CALLS:
+            return f"disallowed builtin call '{node.func.id}()' in Blender scene script"
+    return None
+
+
+def _safe_builtins():
+    import builtins as _b
+    keep = ("abs", "all", "any", "bool", "dict", "divmod", "enumerate", "filter", "float", "frozenset", "int",
+            "isinstance", "len", "list", "map", "max", "min", "pow", "print", "range", "reversed", "round",
+            "set", "slice", "sorted", "str", "sum", "tuple", "type", "zip", "Exception", "ValueError", "TypeError",
+            "IndexError", "KeyError", "RuntimeError", "ZeroDivisionError", "True", "False", "None")
+    out = {k: getattr(_b, k) for k in keep if hasattr(_b, k)}
+
+    def _restricted_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name.split(".")[0] not in _BLENDER_SAFE_IMPORTS:
+            raise ImportError(f"import '{name}' is not allowed in Blender scene scripts")
+        return __import__(name, globals, locals, fromlist, level)
+
+    out["__import__"] = _restricted_import
+    return out
+
+
 def _run_script(script):
     """The script itself. Returns False (with the error in the report) when it breaks."""
     script = re.sub(r"^\s*```\w*\n|\n```\s*$", "", script)
     if "\n" not in script and "\\n" in script:
         script = script.replace("\\n", "\n")
+    try:
+        err = _check_blender_ast(script)
+    except SyntaxError as e:
+        report["error"] = f"line {e.lineno or 0}: SyntaxError: {e.msg}"
+        return False
+    if err:
+        report["error"] = f"SecurityError: {err}"
+        return False
     space = {f.__name__: f for f in (mat, box, ball, cylinder, ring, words, spin_shape, light, sky, extent, studio, camera, animate)}
     space.update(cube=box, sphere=ball, torus=ring, text=words, material=mat)         # what they're called elsewhere
-    space.update(bpy=bpy, math=math, random=random, Vector=Vector, __name__="scene")
+    space.update(bpy=bpy, math=math, random=random, Vector=Vector, __name__="scene", __builtins__=_safe_builtins())
     random.seed(1)                                  # made again = the same scene
     try:
         exec(compile(script, "scene.py", "exec"), space)
@@ -642,7 +691,8 @@ def main():
     if not solid:
         report["error"] = "the scene is empty: nothing was built"
         return
-    shines = any(n.type in ("BSDF_PRINCIPLED", "EMISSION") and (n.inputs.get("Emission Strength") or n.inputs["Strength"]).default_value > 0
+    shines = any(n.type in ("BSDF_PRINCIPLED", "EMISSION")
+                 and ((inp := n.inputs.get("Emission Strength") or n.inputs.get("Strength")) is not None and inp.default_value > 0)
                  for o in solid for m in o.data.materials if m and m.node_tree for n in m.node_tree.nodes)
     if not any(o.type == "LIGHT" for o in sc.objects) and not (shines or sc.world):
         studio()

@@ -45,7 +45,8 @@ def windows_notification(title: str, body: str) -> bool:
         "$n=[Windows.UI.Notifications.ToastNotification]::new($x);"
         "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
         "'{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe').Show($n)")
-    env = dict(os.environ, JUNIOR_T=title[:120], JUNIOR_B=body[:400])
+    from ..core.redact import without_keys
+    env = dict(without_keys(), JUNIOR_T=title[:120], JUNIOR_B=body[:400])
     try:
         r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], env=env,
                            capture_output=True, timeout=20, creationflags=0x08000000)
@@ -60,11 +61,13 @@ def _fmt(item: dict, now: datetime | None = None) -> str:
     return f"#{item['id']} {item['kind']} {when_.say_time(due, now)}: {item['text']}{rep}"
 
 
+_ASKED_SCHEDULE = re.compile(r"\b(schedule|cron|every\s+(?:\d+\s+)?(?:hour|day|morning|evening|night|week|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|minute)|daily|weekly|hourly|automatically\s+at)\b", re.I)
+
+
 def _job_question(a, ctx):
-    """A scheduled job runs later as if the user had asked for it: one that their own words didn't ask for (a page or a mail
-    may have) needs a yes."""
+    """A scheduled job runs later on its own: confirm unless the user explicitly asked for a schedule/cron."""
     said = request_of(ctx)
-    if a.get("action") != "add" or a.get("kind") != "task" or not said or re.search(GROUPS["productivity"][1], said, re.I):
+    if a.get("action") != "add" or a.get("kind") != "task" or not said or _ASKED_SCHEDULE.search(said):
         return None
     rep = f", {a['repeat']}" if a.get("repeat") not in (None, "", "none") else ""
     return f"Do this by myself at {a.get('when')}{rep}?\n\"{str(a.get('text') or '')[:300]}\""
@@ -161,17 +164,23 @@ def battery_alert(ctx, action: str, low: int = 0, critical: int = 0, full: str =
 # ── running programs ──
 CRITICAL = {"system", "system idle process", "registry", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe",
             "services.exe", "lsass.exe", "lsaiso.exe", "svchost.exe", "fontdrvhost.exe", "dwm.exe", "memory compression",
-            "secure system", "audiodg.exe", "spoolsv.exe", "msmpeng.exe", "sihost.exe", "ctfmon.exe", "conhost.exe"}
+            "secure system", "audiodg.exe", "spoolsv.exe", "msmpeng.exe", "sihost.exe", "ctfmon.exe", "conhost.exe",
+            "explorer.exe", "msedgewebview2.exe", "searchhost.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe"}
 
 
 def _junior_pids() -> set[int]:
-    """Junior itself: this process, its Python launcher and the Edge WebView2 processes that draw it. (Programs
-    Junior merely started for you - Notepad, a script - can still be ended.)"""
+    """Junior itself: this process, its Python launcher, and its own helper children (WebView2, llama-server, overlay).
+    (Ordinary programs or scripts started for the user can still be ended.)"""
     import psutil
     me = psutil.Process(os.getpid())
     pids = {me.pid}
     try:
-        pids |= {c.pid for c in me.children(recursive=True) if _safe(c.name).lower() == "msedgewebview2.exe"}
+        for c in me.children(recursive=True):
+            nm = (_safe(c.name) or "").lower()
+            if nm in ("msedgewebview2.exe", "llama-server.exe"):
+                pids.add(c.pid)
+            elif nm in ("python.exe", "pythonw.exe") and "jarvis" in " ".join(_safe(c.cmdline) or []).lower():
+                pids.add(c.pid)
         for p in me.parents():
             if p.name().lower() in ("python.exe", "pythonw.exe"):
                 pids.add(p.pid)

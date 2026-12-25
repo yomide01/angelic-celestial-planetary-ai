@@ -48,12 +48,13 @@ class VoiceID:
             x /= 32768.0
         if len(x) < SR * 0.8:
             return None
-        s = self.ex.create_stream()
-        s.accept_waveform(sample_rate=SR, waveform=x)
-        s.input_finished()
-        if not self.ex.is_ready(s):
-            return None
-        e = np.asarray(self.ex.compute(s), dtype=np.float32)
+        with self._lock:
+            s = self.ex.create_stream()
+            s.accept_waveform(sample_rate=SR, waveform=x)
+            s.input_finished()
+            if not self.ex.is_ready(s):
+                return None
+            e = np.asarray(self.ex.compute(s), dtype=np.float32)
         n = float(np.linalg.norm(e))
         return e / n if n else None
 

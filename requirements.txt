@@ -59,3 +59,4 @@ winrt-Windows.Storage.Streams
 # video: watch links, cut and edit (free, open source; brings its own FFmpeg)
 yt-dlp[default]        # with yt-dlp-ejs: full YouTube support
 imageio-ffmpeg
+av                     # PyAV for audio/video decoding and MP4 muxing

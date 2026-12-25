@@ -299,9 +299,9 @@ def _last_look(actions: list[dict]) -> bytes | None:
         return None
 
 
-_HAND = {"right-click": (r"\bright[- ]?click", ("right_click",)),
-         "click": (r"\bclick", ("click", "double_click", "right_click")),
-         "drag": (r"\bdrag", ("drag",)), "hover": (r"\bhover", ("hover", "move"))}
+_HAND = {"right-click": (r"\bright[- ]?click(?:ing|ed|s)?\b", ("right_click",)),
+         "click": (r"\bclick(?:ing|ed|s)?\b", ("click", "double_click", "right_click")),
+         "drag": (r"\bdrag(?:ging|ged|s)?\b", ("drag",)), "hover": (r"\bhover(?:ing|ed|s)?\b", ("hover", "move"))}
 
 
 def _hand_moves(actions: list[dict]) -> set[str]:

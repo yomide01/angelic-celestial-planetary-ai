@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 from ..core.redact import without_keys
+from ..util import run_process
 from . import ask_if, gate, tool
 
 log = logging.getLogger("junior.code")
@@ -56,7 +57,6 @@ def _python() -> str:
 
 
 def _run(cmd: str, cwd: Path | None = None, timeout: int = 180, env: dict | None = None) -> tuple[int, str]:
-    from ..util import run_process
     code, out, err = run_process([*SHELL, "-NonInteractive", "-Command", UTF8 + cmd + EXIT + "exit $junior"],
                                  timeout=timeout, cwd=cwd, env=env)
     text = (out + ("\n" + err if err.strip() else "")).strip()
@@ -142,6 +142,9 @@ def code_project(ctx, action: str, name: str = "", kind: str = "python"):
     if not name:
         return "Error: give the project a name."
     p = _project(name)
+    from ..core.policy import protected
+    if action == "create" and protected(p):
+        return f"Error: {p} is a protected location; create projects inside Documents\\Code."
     ctx.extra["last_project"] = str(p)   # later installs/runs without a project name go here
     if action == "create":
         p.mkdir(parents=True, exist_ok=True)
@@ -224,6 +227,9 @@ def code_project(ctx, action: str, name: str = "", kind: str = "python"):
       ["project", "command"], group="coding",
       confirm=lambda a, ctx: ask_if(ctx, "ask_before_shell_commands", f"Run in {a.get('project')}: {a.get('command')}"))
 def code_run(ctx, project: str, command: str, timeout: int = 180, background: bool = False):
+    from .shell import kills_junior
+    if kills_junior(command):
+        return "Not run: that command would stop me (Junior)."
     p = _project(project)
     if not p.exists():
         return f"Error: no project at {p}."
@@ -232,6 +238,9 @@ def code_run(ctx, project: str, command: str, timeout: int = 180, background: bo
         return _start(p, command)
     code, out = _run(command, p, max(5, min(int(timeout), 1800)), _env_for(p))
     return f"{'Error: ' if code else ''}exit code {code}\n{_middle(out, 7000) or '(no output)'}"
+
+
+_SAFE_PKG = re.compile(r"^[A-Za-z0-9@][A-Za-z0-9@._/+:\[\],=<>!~ \-]{0,119}$")
 
 
 @tool("install",
@@ -248,6 +257,8 @@ def code_run(ctx, project: str, command: str, timeout: int = 180, background: bo
                                         f"{a.get('manager')}?"))
 def install(ctx, manager: str, package: str, action: str = "install", project: str = ""):
     pkg = package.replace('"', "").replace("'", "").strip()
+    if not pkg or pkg.startswith("-") or not _SAFE_PKG.fullmatch(pkg) or re.search(r"[;&|`$\n\r()]", pkg):
+        return f"Error: invalid package name {package!r}."
     if not project and manager in ("pip", "npm") and ctx.extra.get("last_project"):
         project = ctx.extra["last_project"]   # the project being worked on, not Junior's own environment
     cwd = _project(project) if project else None
@@ -257,36 +268,47 @@ def install(ctx, manager: str, package: str, action: str = "install", project: s
     if cwd is not None and not cwd.exists():
         return f"Error: no project at {cwd}. Create it first with code_project."
     env = _env_for(cwd) if cwd else None
+
+    def _exec(argv: list[str], timeout_s: int, env_map=None) -> tuple[int, str]:
+        c, o, e = run_process(argv, timeout=timeout_s, cwd=cwd, env=env_map)
+        return c, (f"{o}\n{e}".strip() if e else o)
+
     if manager == "winget":
-        flags = "--accept-source-agreements"
+        winget = shutil.which("winget") or "winget"
+        flags = ["--accept-source-agreements"]
         if action == "search":
-            cmd = f'winget search "{pkg}" {flags}'
+            code, out = _exec([winget, "search", pkg, *flags], 900)
         elif action == "uninstall":
-            cmd = f'winget uninstall "{pkg}" --silent {flags}'
+            code, out = _exec([winget, "uninstall", pkg, "--silent", *flags], 900)
         else:
-            cmd = (f'winget install "{pkg}" --silent --accept-package-agreements {flags}; '
-                   f'if ($LASTEXITCODE -ne 0) {{ winget install --id "{pkg}" -e --silent --accept-package-agreements {flags} }}')
-        code, out = _run(cmd, cwd, 900)
+            code, out = _exec([winget, "install", pkg, "--silent", "--accept-package-agreements", *flags], 900)
+            if code != 0:
+                code, out = _exec([winget, "install", "--id", pkg, "-e", "--silent", "--accept-package-agreements", *flags], 900)
     elif manager == "pip":
         if action != "search" and not (cwd / ".venv").exists():      # without its own it would land in mine
-            code, out = _run(f'& "{_python()}" -m venv .venv', cwd, 240)
+            code, out = _exec([_python(), "-m", "venv", ".venv"], 240)
             if code:
                 return f"Error: the project has no Python environment and I couldn't make one: {out[-300:]}"
             env = _env_for(cwd)
         py = str(cwd / ".venv" / "Scripts" / "python.exe") if cwd and (cwd / ".venv").exists() else sys.executable.replace("pythonw", "python")
         if action == "search":
-            code, out = _run(f'& "{py}" -m pip index versions {pkg}', cwd, 60)
+            code, out = _exec([py, "-m", "pip", "index", "versions", pkg], 60)
         else:
-            verb = "uninstall -y" if action == "uninstall" else "install"
-            code, out = _run(f'& "{py}" -m pip {verb} {pkg}', cwd, 900, env)
+            verb = ["uninstall", "-y"] if action == "uninstall" else ["install"]
+            code, out = _exec([py, "-m", "pip", *verb, *pkg.split()], 900, env)
             if code == 0 and cwd and action == "install":
-                _run(f'& "{py}" -m pip freeze > requirements.txt', cwd, 60, env)
+                fc, fout = _exec([py, "-m", "pip", "freeze"], 60, env)
+                if fc == 0:
+                    (cwd / "requirements.txt").write_text(fout + ("\n" if fout else ""), encoding="utf-8")
     else:
+        npm = shutil.which("npm.cmd") or shutil.which("npm") or "npm"
         if action == "search":
-            code, out = _run(f"npm search {pkg} --parseable | Select-Object -First 10", cwd, 60)
+            code, out = _exec([npm, "search", pkg, "--parseable"], 60)
+            out = "\n".join(out.splitlines()[:10])
         else:
             verb = "uninstall" if action == "uninstall" else "install"
-            code, out = _run(f"npm {verb} {'' if cwd else '-g '}{pkg}", cwd, 900, env)
+            argv = [npm, verb] + ([] if cwd else ["-g"]) + pkg.split()
+            code, out = _exec(argv, 900, env)
     out = "\n".join(ln for ln in out.splitlines()   # drop winget's spinner and progress-bar lines
                     if ln.strip() and not re.fullmatch(r"\s*[-\\|/]\s*", ln) and "█" not in ln and "▒" not in ln)
     tail = _middle(out, 3500)

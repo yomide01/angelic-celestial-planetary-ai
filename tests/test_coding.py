@@ -45,7 +45,7 @@ toolreg.load_builtin_tools()
 coding.CODE = Path(tempfile.mkdtemp(prefix="junior_Code_"))
 cfg = load_config()
 cfg["orchestrator"] = {"plan": False, "verify": False}
-cfg["policy"] = {"ask_for": ["destructive", "external", "financial"], "workspace": str(coding.CODE)}
+cfg["policy"] = {"ask_for": ["destructive", "external", "financial"], "workspace": str(coding.CODE), "approve_coding_plans": True}
 mem = Memory(DATA / "code_mem.db")
 answers = []
 

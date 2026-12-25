@@ -128,7 +128,24 @@ def fence(job: dict):
     CONTROLS = frozenset({"os.kill", "msvcrt.open_osfhandle", "_winapi.OpenProcess", "_winapi.TerminateProcess"})
     PEEKS = frozenset({"gc.get_objects", "gc.get_referrers", "gc.get_referents", "sys._current_frames", "sqlite3.enable_load_extension",
                        "sqlite3.load_extension", "cpython.PyInterpreterState_New"})
-    LOOKS = frozenset({"os.listdir", "os.scandir", "os.chdir"})
+    import ipaddress
+    _parse_ip = ipaddress.ip_address
+    _ipv6_cls = ipaddress.IPv6Address
+
+    def _is_private_or_local(addr: str) -> bool:
+        low = addr.strip().lower()
+        if low in ("", "::", "localhost", "localhost.localdomain") or low.endswith(".local"):
+            return True
+        raw = low.split("%", 1)[0]
+        try:
+            ip = _parse_ip(raw)
+            if is_a(ip, _ipv6_cls) and ip.ipv4_mapped is not None:
+                ip = ip.ipv4_mapped
+            return bool(ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+        except ValueError:
+            return raw.startswith(("127.", "::1", "::ffff:127.", "0.", "10.", "192.168.", "169.254."))
+
+    LOOKS = frozenset({"os.listdir", "os.scandir", "os.chdir", "os.stat", "os.lstat"})
     NAMES = frozenset({"socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"})
     TALKS = frozenset({"socket.connect", "socket.sendto", "socket.sendmsg", "socket.bind"})
 
@@ -156,7 +173,7 @@ def fence(job: dict):
                 if not is_a(p, number) and p is not None and not inside(p, work):
                     no(f"change {p}")
         elif event in LOOKS:
-            if args[0] is not None and not inside(args[0], reads):
+            if args[0] is not None and not is_a(args[0], number) and not inside(args[0], reads) and not inside(args[0], windows):
                 no(f"look in {args[0]}")
         elif event == "sqlite3.connect":
             if frame(1).f_code is not by_connect or not inside(args[0], work):
@@ -195,14 +212,14 @@ def fence(job: dict):
             ip = plain(to[0]) if is_a(to, pair) and to and is_a(to[0], text_type) else None
             if ip is None:
                 no("talk to that address")
-            local = ip.startswith(("127.", "::1", "::ffff:127.", "0.")) or ip.lower() in ("", "::", "localhost")
+            local = _is_private_or_local(ip)
             if event == "socket.bind" and ip in ("127.0.0.1", "::1") and to[1] == 0 and is_a(args[0], sock_type):
                 listening[:] = [args[0]]          # Python's own wake-up pipe: one end listens, the other connects to it
                 return
-            if event == "socket.connect" and local and listening and own_name(listening[0])[:2] == (ip, to[1]):
+            if event == "socket.connect" and ip in ("127.0.0.1", "::1") and listening and own_name(listening[0])[:2] == (ip, to[1]):
                 return
             if event == "socket.bind" or local:
-                no("talk to programs on this laptop")
+                no("talk to programs on this laptop or private network")
             if not anywhere and ip not in addresses and not granted(ip):
                 no(f"go online to {ip}")
 

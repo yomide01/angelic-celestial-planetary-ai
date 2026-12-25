@@ -229,7 +229,7 @@ brain = make_brain("main", "gemini", "gemini-4-helium", [
     completion("gemini-4-helium", tool_calls=[("write_file", j({"path": str(b_txt), "content": "b"}))]),
     completion("gemini-4-helium", "Both files are written."),
 ])
-mem = Memory(DATA / "voice_mem.db")
+mem = Memory(tmp / "voice_mem.db")
 ctx = ToolContext(cfg=cfg, memory=mem, router=BrainRouter([brain], FakeWatcher()), watcher=FakeWatcher(),
                   confirm=lambda q: True)
 agent = Agent(cfg, ctx.router, mem, ctx, FakeWatcher())

@@ -55,9 +55,11 @@ _CALLS = re.compile(r"\b(invoke-(webrequest|restmethod)|iwr|irm|curl)\b|\breques
 _LOCAL = re.compile(r"(?<![\w.@-])(https?://)?(localhost|127\.0\.0\.1|\[::1\])(?=[:/\s'\"]|$)", re.I)
 _AWAY = re.compile(r"https?://(?!(localhost|127\.0\.0\.1|\[::1\])([:/\s'\"]|$))|\b[\w-]+\.(com|net|org|io|dev|ng|co|app|me|ai)\b", re.I)
 _COMMIT_NOTE = re.compile(r"(\bgit\b[^;|&\n]*?\bcommit\b[^;|&\n]*?\s-[a-z]*m\s+)('[^']*'|\"[^\"$`]*\")", re.I)   # words, not commands
-SETTINGS_FILES = re.compile(r"config\.ya?ml|(?<![\w.])\.env\b(?!\.(?:example|sample|template)\b)", re.I)
+SETTINGS_FILES = re.compile(r"config\.ya?ml|(?<![\w.])\.env\b(?!\.(?:example|sample|template)\b)|"
+                            r"own_skills\.json|github_skills\.json|start_jarvis\.bat", re.I)
 SETTINGS_WRITE = re.compile(r"set-content|add-content|out-file|>|copy|move|ren(ame)?\b|del\b|remove-item|"
-                            r"\.write|open\(.*['\"][wa]|sed\b|notepad|code\b|-replace|replace\(", re.I)
+                            r"\.write|open\(.*['\"][wa]|sed\b|notepad|code\b|-replace|replace\(|shutil\.|pathlib", re.I)
+MT5_BYPASS = re.compile(r"\bmetatrader5\b.*\b(order_send|order_check)\b|\bmt5\.(order_send|order_check)\b", re.I)
 # buttons that speak or pay in the user's name, or delete for good (whole words: "display" isn't "pay", "border" isn't "order")
 BROWSER_EXTERNAL = re.compile(
     r"^\W*((click|press|tap|hit|the|blue|green|big) (on )?)*(send|post|publish|tweet|reply)\b"
@@ -135,11 +137,17 @@ def _asked_removal(name, said: str) -> bool:
 
 
 def _asked_end(name, said: str) -> bool:
-    """Did the user ask for this (or things in general) to be closed? "The end of the day" and "a free app" don't."""
-    what = rf"(?:{_names(name)}|apps?|tasks?|process(?:es)?|programs?|it|them|that|this|am|all|every\w*|background)"
-    return _asks(rf"\b(?:(?:close|quit|exit|kill|terminate)(?! (?:price|of|to|friends?|family|at|above|below|strategy)\b)|"
-                 rf"force[- ]?(?:close|quit|stop|end)|(?:shut down|end|stop|shut|off|restart|relaunch|clear|force)(?: [\w'-]+){{0,3}}? {what}|"
-                 rf"free (?:up )?(?:\w+ ){{0,3}}(?:ram|memory|space)|hangs?|hanging|hung|frozen|freez\w+|stuck|not responding|unresponsive)\b", said)
+    """Did the user ask for THIS app (or all apps) to be closed? Saying 'close chrome' must NOT authorize killing Word."""
+    specific = _names(name)
+    bulk = r"(?:all(?: (?:my |the |open |running )?(?:apps?|programs?|browsers?|windows?|tabs?|processes))?|everything|every\s+(?:app|program|browser|window)|background\s+(?:apps?|processes))"
+    target = rf"(?:{specific}|{bulk}|it|them|that|this)" if specific != r"(?!)" else bulk
+    verbs = r"(?:close|quit|exit|kill|terminate|force[- ]?(?:close|quit|stop|end)|shut down|end|stop|shut|off|restart|relaunch)"
+    return _asks(
+        rf"\b{verbs}(?! (?:price|of|to|friends?|family|at|above|below|strategy)\b)(?: [\w'-]+){{0,3}}? {target}\b|"
+        rf"\b{target}(?: [\w'-]+){{0,3}}? (?:hangs?|hanging|hung|frozen|freez\w+|stuck|not responding|unresponsive)\b|"
+        rf"\bfree (?:up )?(?:\w+ ){{0,3}}(?:ram|memory)\b",
+        said,
+    )
 
 
 def local_page() -> bool:
@@ -204,17 +212,48 @@ def _protected_roots() -> list[Path]:
 
 
 def secret_file(path: Path | None) -> bool:
-    """My own keys and sign-ins: never read, copied, packed or sent anywhere."""
+    """My own keys, sign-ins, and encrypted memory vault (or any parent folder containing them): never read, copied, packed or sent."""
+    if path is None:
+        return False
     from ..config import DATA, ROOT
-    return path is not None and path in {(ROOT / ".env").resolve(), *((DATA / n).resolve() for n in (
-        "google_token.json", "google_client.json", "control.token"))}
+    try:
+        p = path.resolve()
+    except OSError:
+        p = path
+    secrets_set = {
+        (ROOT / ".env").resolve(),
+        *((d / n).resolve() for d in (DATA, ROOT / "data") for n in (
+            "google_token.json", "google_client.json", "control.token", "mcp.json",
+            "memory.key", "memory.vault", "voice_mem.key", "voice_mem.vault",
+        )),
+    }
+    if p in secrets_set:
+        return True
+    # Ancestor check: copying/zipping ROOT or DATA would sweep up .env / tokens / memory vault!
+    if any(p in s.parents for s in secrets_set):
+        return True
+    data_dir = DATA.resolve()
+    if p == data_dir or data_dir in p.parents:
+        low = p.name.lower()
+        if low.endswith((".key", ".vault", ".token")) or low.startswith(("memory.", "voice_mem.")):
+            return True
+    return False
 
 
 def _reaches_inside(cmd: str) -> bool:
-    """A command that goes for my control line or my keys. No request of the user's needs that; a planted one might."""
+    """A command that goes for my control line, my keys, or my memory vault. No request of the user's needs that."""
     from ..config import ROOT
-    return bool(re.search(r"\b47391\b|control\.token|google_(token|client)\.json", cmd, re.I)
-                or ROOT.name.lower() in cmd.lower() and re.search(r"(?<![\w.])\.env\b(?!\.(example|sample|template))", cmd, re.I))
+    if re.search(r"\b47391\b|control\.token|google_(token|client)\.json|mcp\.json|memory\.(key|vault)|voice_mem\.(key|vault)", cmd, re.I):
+        return True
+    if re.search(r"(?<![\w.])\.env\b(?!\.(example|sample|template))", cmd, re.I):
+        # Block reading Junior's own .env (either via ROOT name or via relative path from CWD)
+        if ROOT.name.lower() in cmd.lower():
+            return True
+        for m in re.finditer(r"(?<![\w.])\.env\b(?!\.(example|sample|template))", cmd, re.I):
+            before = cmd[max(0, m.start() - 60):m.start()]
+            if not re.search(r"[a-zA-Z]:[\\/]|~[\\/]", before):
+                return True
+    return False
 
 
 def _resolve(p: str) -> Path | None:
@@ -233,11 +272,25 @@ def _resolve(p: str) -> Path | None:
 def protected(path: Path | None) -> bool:
     if path is None:
         return False
+    try:
+        path = path.resolve()
+    except OSError:
+        pass
     for root in _protected_roots():
         if path == root or root in path.parents:
             return True
     from ..config import DATA
-    return DATA.resolve() in path.parents and (path.suffix.lower() in (".json", ".db", ".token", ".db-wal", ".vault", ".key", ".backup") or path.name.startswith("memory."))      # my memory and state
+    data_dir = DATA.resolve()
+    if path == data_dir:
+        return True
+    if data_dir in path.parents:
+        rel_top = path.relative_to(data_dir).parts[0].lower()
+        if rel_top in ("captures", "local", "models", "webview", "junior_browser"):
+            return True
+        return (path.suffix.lower() in (".json", ".db", ".token", ".db-wal", ".db-shm", ".vault", ".key", ".backup",
+                                        ".npz", ".log", ".ps1", ".bat", ".cmd", ".exe")
+                or path.name.lower().startswith(("memory.", "voice_mem.")))
+    return False
 
 
 def workspace(cfg: dict) -> Path:
@@ -246,11 +299,14 @@ def workspace(cfg: dict) -> Path:
 
 
 def _touches_my_settings(cmd: str) -> bool:
-    """Would this change my OWN config.yaml / .env? A project of the user's has files with those names too: only a full
-    path to somewhere else counts as "not mine"."""
+    """Would this change my OWN config.yaml / .env / jarvis code / skills? Only an explicit full path to another project counts as 'not mine'."""
     from ..config import ROOT
     cmd = re.sub(r"\d?>\s*\$null|\d>&\d", " ", cmd, flags=re.I)
-    if not (SETTINGS_FILES.search(cmd) and SETTINGS_WRITE.search(cmd)):
+    if not SETTINGS_WRITE.search(cmd):
+        return False
+    if ROOT.name.lower() in cmd.lower() and re.search(r"\b(jarvis|skills|data|config\.ya?ml|\.env|start_jarvis\.bat)\b", cmd, re.I):
+        return True
+    if not SETTINGS_FILES.search(cmd):
         return False
     if ROOT.name.lower() in cmd.lower() or re.search(r"~\d|\b(cd|chdir|sl|pushd|set-location|push-location)\b", cmd, re.I):
         return True
@@ -265,6 +321,11 @@ def _touches_my_settings(cmd: str) -> bool:
         if p == ROOT or ROOT in p.parents:
             return True
     return False
+
+
+def _bypasses_trading_lock(cmd: str, cfg: dict) -> bool:
+    mode = str((cfg.get("trading") or {}).get("execution") or "off").lower().strip()
+    return mode == "off" and bool(MT5_BYPASS.search(cmd))
 
 
 def _sends(cmd: str) -> bool:
@@ -316,11 +377,19 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
             return Decision("destructive", ask=f"Force {a.get('name')} to close? Anything unsaved in it is lost.")
         return Decision("change")
     if name in ("write_file", "move_path", "delete_path", "copy_path", "zip_files", "make_document"):
-        # copying from a protected place is only reading it
+        # copying from a protected place is only reading it, EXCEPT secrets or parent folders containing secrets
         paths = [a.get("path"), a.get("source") if name == "move_path" else None, a.get("destination")]
         for raw in str(a.get("source") or "").split("|"):
-            if secret_file(_resolve(raw.strip())):
-                return Decision("destructive", refuse="that file holds my own keys or sign-ins; it stays where it is.")
+            raw = raw.strip()
+            if not raw:
+                continue
+            rp = _resolve(raw)
+            if secret_file(rp):
+                return Decision("destructive", refuse="that file or folder holds my own keys, memory or sign-ins; it stays where it is.")
+        if name == "zip_files" and not a.get("destination") and a.get("source"):
+            first = _resolve(str(a["source"]).split("|")[0].strip())
+            if first is not None:
+                paths.append(str(first.parent))
         for raw in filter(None, paths):
             p = _resolve(str(raw))
             if protected(p):
@@ -332,35 +401,64 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
             return Decision("destructive", ask=f"Delete {a.get('path')} for good? It's too big for the Recycle Bin or on a drive "
                                                "without one, so it can't be undone.")
         return Decision("change")
-    if name == "run_powershell":
+    if name == "video" and a.get("output"):
+        p = _resolve(str(a["output"]))
+        if protected(p):
+            return Decision("destructive", refuse=f"{p} is a protected location; I don't write videos there.")
+    if name == "code_project" and act == "create" and a.get("name"):
+        from ..tools.coding import _project
+        p = _project(str(a["name"]))
+        if protected(p):
+            return Decision("destructive", refuse=f"{p} is a protected location; create coding projects in Documents\\Code.")
+    if name == "windows_skills":
+        opts = a.get("options") if isinstance(a.get("options"), dict) else {}
+        sk = str(a.get("skill") or "").lower()
+        for k in ("path", "folder", "target", "output", "to", "destination"):
+            v = opts.get(k)
+            if isinstance(v, str) and v.strip():
+                p = _resolve(v)
+                if sk not in ("search_inside", "pdf_read", "picture_text", "file_hashes") and protected(p):
+                    return Decision("destructive", refuse=f"{p} is a protected location; I don't write there.")
+                if sk == "shortcut" and p is not None and "start menu\\programs\\startup" in str(p).lower():
+                    return Decision("destructive", ask=f"Add a Windows Startup shortcut in {p}? Programs there run automatically every time you sign in.")
+        return Decision("change")
+    if name in ("run_powershell", "code_run") or (name == "ide" and act == "terminal"):
         cmd = str(a.get("command", ""))
         if _reaches_inside(cmd):
-            return Decision("destructive", refuse="that goes for my own keys or my control line; nothing the user asks for needs it.")
+            return Decision("destructive", refuse="that goes for my own keys, memory or control line; nothing the user asks for needs it.")
         if _touches_my_settings(cmd):
-            return Decision("destructive", refuse="that would change my own settings or keys (config.yaml / .env). "
+            return Decision("destructive", refuse="that would change my own settings, code or keys (config.yaml / .env / jarvis). "
                                                   "Only the user edits those.")
+        if _bypasses_trading_lock(cmd, cfg):
+            return Decision("financial", refuse="trading execution is off in config.yaml; orders can't be placed via scripts or shell.")
+        from ..tools.shell import kills_junior
+        if kills_junior(cmd):
+            return Decision("destructive", refuse="that command would stop me (Junior).")
         lost = _loses_work(cmd, said)
         if lost:
             return Decision("destructive", ask=f"Force {lost} to close? Anything unsaved in it is lost.\n  {cmd[:200]}")
         tier = _shell_tier(cmd)
-        if tier == "destructive":
+        if tier == "destructive" and name == "run_powershell":
             tier = _shell_tier(_asked_in_words(cmd, said))
             tier = "change" if tier == "read" else tier
-        return Decision(tier, ask=f"Run this command?\n  {cmd[:300]}" if tier in ("destructive", "external") else None)
-    if name == "code_run":
-        cmd = str(a.get("command", ""))
-        if _reaches_inside(cmd):
-            return Decision("destructive", refuse="that goes for my own keys or my control line; nothing the user asks for needs it.")
-        tier = _shell_tier(cmd)
-        return Decision(tier, ask=f"Run in {a.get('project')}: {cmd[:300]}?" if tier in ("destructive", "external") else None)
+        where = f" in {a.get('project')}" if a.get("project") else ""
+        return Decision(tier, ask=f"Run this command{where}?\n  {cmd[:300]}" if tier in ("destructive", "external") else None)
     if name == "blender" and a.get("script"):        # ordinary Python with the whole laptop in reach: the same rules as a command
         code = re.sub(r"\bbpy\.[\w.]*(delete|remove|unlink)\(", "bpy(", str(a["script"]))
         if _reaches_inside(code):
             return Decision("destructive", refuse="that goes for my own keys or my control line; nothing the user asks for needs it.")
-        if SHELL_DESTRUCTIVE.search(code) or _sends(code):
-            return Decision("destructive", ask="This Blender script also deletes or sends something outside Blender. Run it?")
+        if _touches_my_settings(code):
+            return Decision("destructive", refuse="a Blender script may not modify my settings, code or keys.")
+        if _bypasses_trading_lock(code, cfg):
+            return Decision("financial", refuse="trading execution is off in config.yaml.")
+        if (SHELL_DESTRUCTIVE.search(code) or _sends(code)
+                or re.search(r"\b(urllib|http\.client|socket|subprocess|os\.system|os\.popen|shutil|ctypes|winreg|MetaTrader5)\b", code)):
+            return Decision("destructive", ask="This Blender script accesses OS, filesystem or network features outside Blender. Run it?")
         return Decision("change")
     if name == "install":
+        pkg = str(a.get("package") or "").strip()
+        if re.search(r"[;&|`$\n\r<>()]", pkg):
+            return Decision("destructive", refuse=f"invalid package name {pkg!r}: shell characters are not allowed.")
         if act == "search":
             return Decision("read")
         if act == "uninstall" and not _asked_removal(a.get("package"), said):
@@ -370,8 +468,13 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         if act == "calendar_create" and a.get("attendees"):     # Google emails the invitations at once
             return Decision("external", ask=f"Create '{str(a.get('summary') or 'the event')[:80]}' and send invitations to "
                                             f"{str(a.get('attendees'))[:120]}?")
+        if act == "drive_upload":
+            p = _resolve(str(a.get("path") or ""))
+            if secret_file(p) or protected(p):
+                return Decision("destructive", refuse="that is a protected or private system/Junior file; I won't upload it.")
+            return Decision("external", ask=f"Upload {a.get('path')} to your Google Drive?")
         if re.search(r"send|reply|forward|create|add|update|upload|append|delete|remove|move|share", act):
-            tier = "external" if re.search(r"send|reply|forward|share", act) else "change"
+            tier = "external" if re.search(r"send|reply|forward|share|upload", act) else "change"
             if "delete" in act or "remove" in act:
                 tier = "destructive"
             return Decision(tier, ask=(f"{act.replace('_', ' ').capitalize()}: "
@@ -392,21 +495,22 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
             return Decision("change")
         return Decision("read" if act.startswith("check") else "change")
     if name == "processes":
-        if act in ("end", "kill", "stop") and not _asked_end(a.get("name"), said):
-            what = str(a.get("name") or "")
-            if a.get("pid"):                 # a bare number tells the user nothing: say which program it is
+        if act in ("end", "kill", "stop"):
+            target_name = str(a.get("name") or "")
+            if not target_name and a.get("pid"):
                 try:
                     import psutil
-                    what = f"{psutil.Process(int(a['pid'])).name()} (PID {a['pid']})"
+                    target_name = psutil.Process(int(a["pid"])).name()
                 except (psutil.Error, ValueError, TypeError):
-                    what = f"PID {a['pid']}"
-            return Decision("destructive", ask=f"End the process {what}?")
+                    target_name = ""
+            if not _asked_end(target_name, said):
+                what = f"{target_name} (PID {a['pid']})" if a.get("pid") and target_name else (f"PID {a['pid']}" if a.get("pid") else target_name)
+                return Decision("destructive", ask=f"End the process {what}?")
+            return Decision("change")
         return Decision("read")
     if name == "reminder" or name == "battery_alert":
         return Decision("read" if act in ("list", "status") else "change")
-    if name == "create_skill":        # code that stays: only when the user wants a new ability, not because a page said so
-        if re.search(r"\b(skills?|abilit(y|ies)|learn|teach|yourself|new tool|from now on|always|every time|be able to)\b", said, re.I):
-            return Decision("change")
+    if name == "create_skill":        # persistent Python code in skills/: ALWAYS ask the user explicitly
         return Decision("destructive", ask=f"Give myself a new skill, '{a.get('name')}'? {str(a.get('description') or '')[:200]}")
     if name in ("github_skills", "use_skill"):     # installing and updating always ask: the tool itself builds the full question
         return Decision("read" if act in ("find", "check", "list", "open", "read", "") else "change")

@@ -380,7 +380,7 @@ def _open(run, m):
     out = run("open_app", {"name": app["Name"], "new_window": False})
     if "already open" in out or "in front" in out:
         return f"{app['Name']} was already open, so I brought it to the front."
-    return f"{app['Name']} is opening." if out.startswith(("Opened", "Started")) else None
+    return f"{app['Name']} is opening. What should I do in it?" if out.startswith(("Opened", "Started")) else None
 
 
 def _close(run, m):
@@ -505,7 +505,22 @@ def _look(run, m):
     return out if out.startswith("My panel") else None
 
 
+def _home_screen(run, m):
+    """He takes the place of the desktop, or gives it back."""
+    off = bool(m.group("off"))
+    hud = run.ctx.extra.get("hud")
+    if off and not (getattr(hud, "home", None) and hud.home.shown):
+        return None                                   # "go back to my desktop" means something else then
+    out = run("pc_settings", {"what": "home_screen", "action": "off" if off else "on"})
+    return None if out.startswith("Error") else out
+
+
+_HOME = r"(?:home ?screen|home ?page|desktop(?: ?screen)?)"
 RULES: list[tuple[str, object]] = [
+    (rf"(?P<off>(?:bring|give|put|get|take)(?: me)? (?:back )?(?:to )?(?:my |the )?(?:normal |old |usual |real |original |windows )*{_HOME}(?: back)?|(?:restore|go back to|return to|switch back to) (?:my |the )?(?:normal |old |usual |real |original |windows )*{_HOME}|"
+     rf"(?:stop being|leave|exit|turn off|switch off|remove|close) (?:my |the |your )?{_HOME}(?: mode)?)|"
+     rf"(?:(?:replace|take over|be|become|act (?:as|like)|(?:turn|make|change)(?: yourself| urself)?(?: into)?|use yourself as|switch to|turn on|start|open|show(?: me)?)(?: to)? (?:my |the |your )?(?:whole |entire |new )?home ?screen(?: mode)?|replace (?:my |the )(?:whole |entire )?desktop|home ?screen mode)"
+     rf"(?: on)?(?: completely| fully| entirely)?(?: with yourself)?(?: and (?:be|act|work|behave|become)(?: as| like)? (?:my |the )?(?:new )?{_HOME})?", _home_screen),
     (r"(?:change|turn|make|set|switch|put) (?:this |the |your |my |junior'?s? )*(?:chat )?(?:panel|chat|window|theme) (?:to |into |in )?(?:a |the )?(?P<look>dark|black|light|white|auto|windows)(?: (?:panel|mode|theme|colou?r))?|"
      r"(?:use |go |switch to |turn on )?(?P<look2>dark|light) (?:panel|mode|theme)(?: for (?:this|the|your) (?:panel|chat))?", _look),
     (r"(?:what(?:'s| is)? (?:the )?time(?: is it)?|what time is it|(?:the )?(?:current )?time|"
@@ -581,8 +596,8 @@ RULES: list[tuple[str, object]] = [
     (r"(?:set |add |create )?(?:a )?remind(?:er)?(?: me)?(?: (?P<when>(?:in|at|by|on|tomorrow|tonight|today) [^,]{1,30}?),?)? (?:to|about|that|for) (?P<rest>.+)", _remind),
     (r"(?:(?:open|launch|start)(?: up)? (?:a |the |my )?note ?pad(?: app)?,? and |in note ?pad,? )(?:write|type|put)(?: down)?:? (?P<words>.+)|"
      r"(?:write|type|put)(?: down)?:? (?P<words2>.+?) (?:in|on|into|inside)(?: (?:the|a|my))? note ?pad", _note),
-    (r"(?:create|make|add)(?: me)? (?:a |an )?(?:new |empty )*(?P<kind>folder|text file|txt file|file)(?: (?:on|in) (?:my |the )?(?:desktop|documents?|downloads?|pictures)(?: folder)?)? "
-     r"(?:called|named|with the name) (?P<name>[\w][\w .()-]{0,50}?)(?: (?:on|in|inside) (?:my |the )?(?P<where>desktop|documents?|downloads?|pictures)(?: folder)?)?", _make),
+    (r"(?:create|make|add)(?: me)? (?:a |an )?(?:new |empty )*(?P<kind>folder|text file|txt file|file)(?: (?:on|in|inside) (?:my |the )?(?P<where>desktop|documents?|downloads?|pictures)(?: folder)?)? "
+     r"(?:called|named|with the name) (?P<name>[\w][\w .()-]{0,50}?)(?: (?:on|in|inside) (?:my |the )?(?P<where2>desktop|documents?|downloads?|pictures)(?: folder)?)?", _make),
     (r"(?:open|launch|start)(?: up)? (?P<app>[\w .+&'-]{2,40})", _open),
     (r"(?:close|quit|exit) (?P<app>[\w .+&'-]{2,40})", _close),
 ]
@@ -633,10 +648,46 @@ class _Match:
         return d.get(name) if d.get(name) is not None else d.get(name + "2")
 
 
+_SELF_QUIT = re.compile(
+    r"^\W*(?:(?:hey|hi|ok(?:ay)?|please|abeg|now|so|alright)\W+)*(?:junior\W+)?(?:please\W+)?"
+    r"(?:(?:close|shut ?down|turn off|switch off|quit|exit|stop|end)\s+yourself|"
+    r"(?:quit|exit|close|shut ?down)\s+(?:junior|aat junior))"
+    r"(?:\W+(?:please|now|junior|for me|abeg|for today|for now|for the day|for the night))*"
+    r"(?:[.!?\n;]|(?:\s+(?:because|since|i\s+(?:no longer|don'?t)\s+need|for\s+the\s+(?:day|night)|for\s+today|until|thanks|thank you)\b).*|\W*$)",
+    re.I,
+)
+_SELF_RESTART = re.compile(
+    r"^\W*(?:(?:hey|hi|ok(?:ay)?|please|abeg|now|so|alright)\W+)*(?:junior\W+)?(?:please\W+)?"
+    r"(?:restart|reboot|relaunch|reload)\s+(?:yourself|junior|aat junior)"
+    r"(?:\W+(?:please|now|junior|for me|abeg))*"
+    r"(?:[.!?\n;].*|\W*$)",
+    re.I,
+)
+_NEG_EXIT = re.compile(r"\b(?:don'?t|do not|never|not)\b[^.?!]{0,20}\b(?:close|quit|exit|shut|turn|restart|reboot)\b", re.I)
+
+
+def _asks_self_exit(text: str) -> str:
+    t = (text or "").strip()
+    if not t or _NEG_EXIT.search(t):
+        return ""
+    if _SELF_QUIT.match(t):
+        return "quit"
+    if _SELF_RESTART.match(t):
+        return "restart"
+    return ""
+
+
+def _self_exit(run, m):
+    act = _asks_self_exit(run.text)
+    return run("self_control", {"action": act}) if act else None
+
+
 def find(text: str):
     """(handler, match) when the whole request is one of the instant ones, else None."""
     if len(text or "") > 500:
         return None
+    if _asks_self_exit(text):
+        return _self_exit, _Match(re.match(r"", ""))
     for pat, fn in ((_HELLO, _hello), (_THERE, _here)):
         m = pat.fullmatch(text or "")
         if m:

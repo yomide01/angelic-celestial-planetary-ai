@@ -80,6 +80,7 @@ class Cipher:
                 dll.BCryptOpenAlgorithmProvider.argtypes = [p, ctypes.c_wchar_p, ctypes.c_wchar_p, u]
                 dll.BCryptSetProperty.argtypes = [p, ctypes.c_wchar_p, p, u, u]
                 dll.BCryptGenerateSymmetricKey.argtypes = [p, p, p, u, ctypes.c_char_p, u, u]
+                dll.BCryptDestroyKey.argtypes = [p]
                 for f in (dll.BCryptEncrypt, dll.BCryptDecrypt):
                     f.argtypes = [p, ctypes.c_char_p, u, p, p, u, p, u, p, u]
                 alg, mode = p(), ctypes.create_unicode_buffer("ChainingModeGCM")
@@ -88,6 +89,21 @@ class Cipher:
                 Cipher._alg, Cipher._dll = alg, dll
         self._key, self._lock = ctypes.c_void_p(), threading.Lock()
         self._ok(self._dll.BCryptGenerateSymmetricKey(self._alg, ctypes.byref(self._key), None, 0, key, 32, 0))
+
+    def close(self):
+        with self._lock:
+            if self._key and self._key.value and self._dll:
+                try:
+                    self._dll.BCryptDestroyKey(self._key)
+                except Exception:
+                    pass
+                self._key = ctypes.c_void_p()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
 
     @staticmethod
     def _ok(status: int):
@@ -229,7 +245,7 @@ class Block:
 
 
 _open_here: dict[str, "Vault"] = {}          # one file is opened once in this program, and shared
-_open_lock = threading.Lock()
+_open_lock = threading.RLock()       # (opening may fail and close again: the same thread comes here twice)
 
 
 class Vault:
@@ -269,6 +285,8 @@ class Vault:
                     time.sleep(0.1)
                     self._empty()
             if write and self.problem:                # what was hurt is kept as it is; clean files go on with all that could be read
+                if not self.facts and not self.msgs and not self.blocks:
+                    raise VaultError(self.problem)
                 stamp = f"{self.path.stem}.damaged-{time.strftime('%Y%m%d-%H%M%S')}"
                 for p in self.files():
                     p.with_name(stamp + p.name[len(self.path.stem):]).write_bytes(p.read_bytes())
@@ -277,9 +295,13 @@ class Vault:
                 self.wait()
                 self.fold()
             elif write:
-                self.f = open(self._tail(self.gen), "ab", buffering=0)
-                if self.tail_n >= 16:
-                    self._nudge()
+                if getattr(self, "_legacy_upgrade", False):
+                    self.wait()
+                    self.fold()
+                else:
+                    self.f = open(self._tail(self.gen), "ab", buffering=0)
+                    if self.tail_n >= 16:
+                        self._nudge()
         except BaseException:
             self.close()
             raise
@@ -337,7 +359,7 @@ class Vault:
         body = self.cipher.encrypt(data, self._about(kind, at, gen))
         return FRAME.pack(kind, at, len(body)) + body
 
-    def _part(self, data: bytes, pos: int, gen: int = 0):
+    def _part(self, data: bytes, pos: int, gen: int = 0, legacy: bool = False):
         """(kind, place, content or None, where the next begins) of what stands at `pos`; None = there is no whole part here."""
         if pos + FRAME.size > len(data):
             return None
@@ -345,10 +367,12 @@ class Vault:
         end = pos + FRAME.size + n
         if kind not in (b"F", b"M", b"T") or end > len(data):
             return None
-        return kind, at, self.cipher.decrypt(data[pos + FRAME.size:end], self._about(kind, at, gen)), end
+        aad = (self.head + kind + struct.pack("<I", at)) if legacy else self._about(kind, at, gen)
+        return kind, at, self.cipher.decrypt(data[pos + FRAME.size:end], aad), end
 
     def _load(self, data: bytes, passphrase: str | None, strict: bool):
         wrong: list[str] = []
+        legacy = False
         copy = self.path.with_suffix(".key")
         try:
             self.head, self.cipher = _open_header(data, passphrase)
@@ -359,6 +383,11 @@ class Vault:
             self.head, self.cipher = _open_header(spare, None)
             wrong.append("its first lines")
         first = self._part(data, len(self.head))
+        if (not first or first[2] is None):
+            # Support older JUNIORV1 files written with 4-byte AAD + inline T frames (migrated cleanly on next fold)
+            old_first = self._part(data, len(self.head), legacy=True)
+            if old_first and old_first[0] == b"F" and old_first[1] == 0 and old_first[2] is not None:
+                first, legacy = old_first, True
         if (not first or first[2] is None) and passphrase is None and copy.exists():      # (a hurt header may still open its key)
             mine = self.head, self.cipher
             try:
@@ -366,6 +395,10 @@ class Vault:
             except VaultError:
                 pass
             second = self._part(data, len(self.head))
+            if (not second or second[2] is None):
+                old_second = self._part(data, len(self.head), legacy=True)
+                if old_second and old_second[0] == b"F" and old_second[1] == 0 and old_second[2] is not None:
+                    second, legacy = old_second, True
             if second and second[2] is not None:
                 first = second
                 wrong.append("its first lines")
@@ -380,35 +413,45 @@ class Vault:
             wrong.append("the saved facts")
             pos = first[3] if first else len(data)
         good: list[tuple[Block, bytes]] = []
+        ops = []
         if known:
             self.facts = {f[0]: tuple(f) for f in known["facts"]}
             self.meta, (self.next_msg, self.next_fact) = known["meta"], known["next"]
             for k, (n, a, b, size, length) in enumerate(known["blocks"], 1):      # where each block must be is known: one hurt block doesn't take the others along
-                p = self._part(data[pos:pos + length], 0)
+                p = self._part(data[pos:pos + length], 0, legacy=legacy)
                 pos += length
                 if p and p[0] == b"M" and p[1] == k and p[2] is not None:
-                    good.append((Block(a, b, n, size, data[pos - length:pos]), p[2]))
+                    sealed_blk = self._seal(b"M", k, p[2]) if legacy else data[pos - length:pos]
+                    good.append((Block(a, b, n, size, sealed_blk), p[2]))
                 else:
                     wrong.append(f"{n} messages")
+            if legacy:
+                # Legacy JUNIORV1 stored inline T frames right after the M blocks in the same vault file
+                while pos < len(data):
+                    p = self._part(data, pos, legacy=True)
+                    if p is None or p[0] != b"T" or p[2] is None:
+                        break
+                    ops.append(_unjs(p[2]))
+                    pos = p[3]
         else:
-            while (p := self._part(data, pos)) and p[0] == b"M":
+            while (p := self._part(data, pos, legacy=legacy)) and p[0] == b"M":
                 if p[2] is None:
                     wrong.append("a block of messages")
                 else:
                     ms = unpack_messages(p[2])
                     good.append((Block(ms[0][0], ms[-1][0], len(ms), sum(len(m[3]) for m in ms), data[pos:p[3]]), p[2]))
                 pos = p[3]
-        if passphrase is not None:           # a backup is one file
+        if passphrase is not None or legacy:           # a backup or legacy inline file has no .tail-N files
             tails = []
+            self.gen = int(known.get("gen", 0)) if known else 0
         else:
-            tails, self.gen = self._tails(), known["gen"] if known else 0
+            tails, self.gen = self._tails(), known.get("gen", 0) if known else 0
             if known and self.gen not in tails:
                 wrong.append("the newest records: their file is gone")
             for old in [g for g in tails if g < self.gen]:       # already in the blocks: a fold was cut short just before this
                 tails.remove(old)
                 if self.write:
                     self._tail(old).unlink(missing_ok=True)
-        ops = []
         for self.gen in tails:
             new, pos, self.tail_n = self._tail(self.gen).read_bytes(), 0, 0
             while pos < len(new):
@@ -422,6 +465,11 @@ class Vault:
                     ops.append(_unjs(p[2]))
                 pos, self.tail_n = p[3], self.tail_n + 1
             self.tail_bytes = pos
+        if legacy and self.write and not wrong:
+            log.info("memory: upgraded legacy vault %s cleanly (%d facts, %d inline ops)", self.path.name, len(self.facts), len(ops))
+            self._legacy_upgrade = True
+        else:
+            self._legacy_upgrade = False
         if wrong:
             self.problem = "My memory file was damaged or changed from outside; I couldn't read " + ", ".join(dict.fromkeys(wrong)) + "."
             if strict:
@@ -533,6 +581,7 @@ class Vault:
 
     def fold(self):
         """The newest records go into the last block (or a new one when that is full)."""
+        self.wait()
         self._rewrite(functools.partial(self._from, None))
 
     def _from(self, changed) -> tuple[list, list]:
@@ -571,11 +620,19 @@ class Vault:
         """A whole new vault beside the old one, then in its place in one step. plan() gives the blocks that stay and the messages
         after them; what is said from that moment on goes into a new tail."""
         with self.folding:
-            tail = open(self._tail(self.gen + 1), "wb", buffering=0)
+            if self.closing:
+                return
+            next_gen = self.gen + 1
+            tail_path = self._tail(next_gen)
+            tail = open(tail_path, "wb", buffering=0)
             with self.lock:
+                if self.closing:
+                    tail.close()
+                    tail_path.unlink(missing_ok=True)
+                    return
                 keep, new = plan()
                 facts, meta, nexts = [list(f) for f in self.facts.values()], dict(self.meta), [self.next_msg, self.next_fact]
-                old, self.f, self.gen, self.tail_n, self.tail_bytes = self.f, tail, self.gen + 1, 0, 0
+                old, self.f, self.gen, self.tail_n, self.tail_bytes = self.f, tail, next_gen, 0, 0
                 gen, waiting, self.unsaved = self.gen, self.unsaved, []
             tmp = self.path.with_suffix(".tmp")
             try:
@@ -598,7 +655,7 @@ class Vault:
                     os.fsync(f.fileno())
                 self._swap(tmp)
             except BaseException:            # the old vault and all tails are still there: nothing is lost
-                with self.lock:
+                with self.lock:              # (the new tail stays and is written on: it holds what was said during this rewrite)
                     self.unsaved[:0] = waiting
                 raise
             finally:
@@ -720,6 +777,9 @@ class Vault:
     def close(self):
         self.closing = True
         self.wake.set()
+        th = self._thread
+        if th is not None and th.is_alive() and th is not threading.current_thread():
+            th.join(timeout=5.0)
         with self.folding, self.lock:
             if self.f:
                 self._write()
@@ -729,6 +789,8 @@ class Vault:
                     pass
                 self.f.close()
                 self.f = None
+        if getattr(self, "cipher", None) is not None:
+            self.cipher.close()
         if self._mutex:
             ctypes.WinDLL("kernel32").CloseHandle(ctypes.c_void_p(self._mutex))
             self._mutex = None
@@ -764,41 +826,40 @@ def open_shared(path: Path) -> Vault:
     where = str(path.resolve()).lower()
     with _open_lock:
         v = _open_here.get(where)
-    if v is not None:
-        return v
-    stamp, why = time.strftime("%Y%m%d-%H%M%S"), ""
-    try:
-        v = Vault(path)
-    except VaultBusy:
-        why = "Another Junior has my memory open. What we say now is kept beside it and joined at my next start."
-        v = Vault(path.with_name(f"{path.stem}.aside-{stamp}-{os.getpid()}{path.suffix}"))
-    except VaultError as e:
-        why = f"I can't open my memory: {e}. I kept it safe and began a new one; `python -m jarvis.memory restore <your backup>` brings everything back."
-        for p in [path, path.with_suffix(".key"), *path.parent.glob(f"{path.stem}.tail-*")]:
-            if p.exists():
-                os.replace(p, path.with_name(f"{path.stem}.aside-{stamp}{p.name[len(path.stem):]}"))
-        v = Vault(path)
-    if why:
-        v.problem = why
-        log.error("memory: %s", why)
-    if v.path == path:
-        for p in sorted(path.parent.glob(f"{path.stem}.aside-*{path.suffix}")):      # set aside earlier: can it be opened now?
-            try:
-                other = Vault(p)
-                other.wait()
-                hurt, msgs, facts, meta = other.problem, other.msgs, list(other.facts.values()), other.meta
-                other.close()
-                got = v.merge(msgs, facts, meta)
-                if not hurt:
-                    recycle(other.files())
-                    log.info("memory: joined %d messages and %d facts that had been set aside", *got)
-            except VaultError:
-                continue
-            except Exception:
-                log.exception("memory: couldn't join %s", p.name)
-    with _open_lock:
+        if v is not None:
+            return v
+        stamp, why = time.strftime("%Y%m%d-%H%M%S"), ""
+        try:
+            v = Vault(path)
+        except VaultBusy:
+            why = "Another Junior has my memory open. What we say now is kept beside it and joined at my next start."
+            v = Vault(path.with_name(f"{path.stem}.aside-{stamp}-{os.getpid()}{path.suffix}"))
+        except VaultError as e:
+            why = f"I can't open my memory: {e}. I kept it safe and began a new one; `python -m jarvis.memory restore <your backup>` brings everything back."
+            for p in [path, path.with_suffix(".key"), *path.parent.glob(f"{path.stem}.tail-*")]:
+                if p.exists():
+                    os.replace(p, path.with_name(f"{path.stem}.aside-{stamp}{p.name[len(path.stem):]}"))
+            v = Vault(path)
+        if why:
+            v.problem = why
+            log.error("memory: %s", why)
+        if v.path == path:
+            for p in sorted(path.parent.glob(f"{path.stem}.aside-*{path.suffix}")):      # set aside earlier: can it be opened now?
+                try:
+                    other = Vault(p)
+                    other.wait()
+                    hurt, msgs, facts, meta = other.problem, other.msgs, list(other.facts.values()), other.meta
+                    other.close()
+                    got = v.merge(msgs, facts, meta)
+                    if not hurt:
+                        recycle(other.files())
+                        log.info("memory: joined %d messages and %d facts that had been set aside", *got)
+                except VaultError:
+                    continue
+                except Exception:
+                    log.exception("memory: couldn't join %s", p.name)
         _open_here[where] = v
-    return v
+        return v
 
 
 def migrate(old: Path, v: Vault) -> dict:

@@ -20,22 +20,43 @@ NAME_ONLY = re.compile(r"^\W*(?:(?:junior|please|abeg|from now on|ok(?:ay)?)\W+)
 NAME_FREE = re.compile(r"^\W*(?:(?:junior|please|abeg|ok(?:ay)?)\W+)*(?:you (?:can|may|should)|i want you to)?\W*(?:listen|answer|respond|reply|talk)(?: to me| back)? (?:even )?without (?:me |my )?(?:saying |calling |using |hearing )?(?:your name|the name|junior|my saying your name)\b.*$", re.I)
 
 
+_ABOUT = re.compile(r"\b(?:tell|told|ask|asked|with|to|for|about|from|that|this|my|the|call(?:ed)?|named|like|and|use|using|show|make|made|build|built) junior\b|"
+                    r"\bjunior(?:'s| is| was| has| had| does| did| doesn'?t| didn'?t| can'?t| will| won'?t| just| said| says| keeps| never| always)\b", re.I)
+
+
+def called(text: str) -> bool | None:
+    """Is he being called by his name? True: it comes first or last, as one calls somebody. None: his name is only mentioned, or it stands in the
+    middle of other talk. False: no name."""
+    words = re.findall(r"[\w']+", (text or "").lower())
+    at = [i for i, w in enumerate(words) if w in ("junior", "junior's")]
+    if not at:
+        return False
+    if at[0] > 0 and _ABOUT.search(text) or re.match(r"\W*junior(?:'s| is| was| has| does| did| doesn'?t| didn'?t| can'?t| won'?t| said| says| keeps| never| always)\b(?!.*\?\W*$)", text, re.I):
+        return None
+    greeting = all(re.fullmatch(r"hey|hi|hello|ok|okay|yo|oh|um+|uh+|please|abeg|oya|so|now|and|but|well|good|morning|afternoon|evening|night|thanks|thank|you|stop|wait|no|yes|listen|look|my|friend", w)
+                   for w in words[:at[0]])
+    return True if greeting or at[0] <= 1 or at[-1] == len(words) - 1 else None
+
+
 def judge(text: str, how: str, since: float, others: float, command) -> bool | None:
     """True = said to him, False = not, None = can't tell from here.
 
     how: "name", "mic" (you pressed the button or answered him), "over" (you talked over him), "talk" (you two are talking) or "request".
     since: seconds since the two of you last spoke; others: seconds since another voice was heard; command: does it start like a request?"""
     t = (text or "").strip()
-    if how in ("name", "mic", "over") or re.search(r"\bjunior\b", t, re.I):
+    by_name = called(t)
+    if how in ("mic", "over") or by_name or how == "name" and by_name is False:        # (heard as his name, then written down differently)
         return True
     if NOT_YOU.match(t) or NAME_ONLY.match(t) or NAME_FREE.match(t):
         return True                                                    # (said to him: it is about him)
     if _OTHERS.match(t + " ") or _PHONE.match(t):
         return False
+    if by_name is None:
+        return None                                                    # talked about, perhaps to somebody else
     crowd = others < 25
     words = len(re.findall(r"[\w']+", t))
     if command(t):
-        return None if crowd or words > 45 else True
+        return None if crowd or words > 45 or since > 300 else True    # (out of nowhere: "open the door" is an order too)
     if _YOU.search(t) or t.endswith("?"):
         return True if since < 45 and not crowd and words <= 40 else None
     if words <= 4 and since < 25 and not crowd:
@@ -43,14 +64,16 @@ def judge(text: str, how: str, since: float, others: float, command) -> bool | N
     return None
 
 
-def question(text: str, last: str, since: float, others: float) -> list[dict]:
+def question(text: str, last: str, since: float, others: float, asked: bool = False) -> list[dict]:
     """The unclear ones, for a small model."""
     return [{"role": "user", "content":
              "Junior is a voice assistant on a laptop. Its microphone is always open and also picks up its owner talking to other people, on the phone, or to nobody, and speech that was misheard into nonsense.\n"
-             f"Junior last said ({since:.0f} seconds ago): \"{last[-300:]}\"\n"
+             + (f"Junior is waiting for the answer to its question: \"{last[-300:]}\"\n" if asked else
+                f"Junior last said ({since:.0f} seconds ago): \"{last[-300:]}\"\n" if since < 900 else "The two haven't spoken for a long while.\n")
              + (f"Another person's voice was heard {others:.0f} seconds ago.\n" if others < 60 else "")
              + f"Now the owner said: \"{text[:400]}\"\n"
-             "Was that meant for Junior: a request, a question, an answer or a remark to it that makes sense? Text that makes no sense was not. Reply with one word: JUNIOR or OTHER."}]
+             "Was that meant for Junior: a request a laptop assistant can do, a question to it, an answer or a remark to it that makes sense? Talk about Junior to somebody else, orders for a "
+             "person in the room (food, doors, children, phones) and text that makes no sense were not. Reply with one word: JUNIOR or OTHER."}]
 
 
 def verdict(answer: str) -> bool | None:

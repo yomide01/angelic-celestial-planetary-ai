@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 
 import numpy as np
 
 log = logging.getLogger("jarvis.speak")
+_lock = threading.Lock()
 URL, MODEL, SR = "https://api.fish.audio/v1/tts", "s3-pro-free", 24000
 # a composed British butler of the machine age; a clear Nigerian assistant; a clear American one. Then a second choice for each.
 VOICES = {"british": ("ddd4f7603e9b47ccb4c3cb22ec0e88bd", "264f4b16b61a4d63b00c5959ed55dbb9"),
@@ -23,10 +25,11 @@ _line: list = []                    # one open line to the service: a new one fo
 
 
 def _client():
-    if not _line:
-        import httpx
-        _line.append(httpx.Client(timeout=9, limits=httpx.Limits(keepalive_expiry=120)))
-    return _line[0]
+    with _lock:
+        if not _line:
+            import httpx
+            _line.append(httpx.Client(timeout=9, limits=httpx.Limits(keepalive_expiry=120)))
+        return _line[0]
 
 
 def key() -> str:

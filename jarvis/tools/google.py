@@ -227,9 +227,17 @@ def google(ctx, action: str, query: str = "", id: str = "", to: str = "", cc: st
             return "\n".join(f"{(e['start'].get('dateTime') or e['start'].get('date'))[:16]} {e.get('summary', '(no title)')}"
                              f"{' @ ' + e['location'] if e.get('location') else ''}" for e in ev.get("items", [])) \
                 or f"Nothing in the next {days} days."
-        if not end and start and len(start) > 10:
-            end = (datetime.datetime.fromisoformat(start) + datetime.timedelta(hours=1)).isoformat()
-        e = {"summary": summary, "description": description, "start": _when(start), "end": _when(end or start)}
+        if not start:
+            return "Error: calendar_create needs a start date/time (e.g. '2026-12-26T09:00:00')."
+        if not end and len(start) > 10:
+            try:
+                end = (datetime.datetime.fromisoformat(start) + datetime.timedelta(hours=1)).isoformat()
+            except ValueError as e:
+                return f"Error: invalid start time {start!r}: {e}"
+        try:
+            e = {"summary": summary, "description": description, "start": _when(start), "end": _when(end or start)}
+        except ValueError as e:
+            return f"Error: invalid calendar date/time: {e}"
         if attendees:
             e["attendees"] = [{"email": a.strip()} for a in attendees.split(",") if a.strip()]
         made = cal.events().insert(calendarId="primary", body=e, sendUpdates="all" if attendees else "none").execute()
@@ -237,7 +245,7 @@ def google(ctx, action: str, query: str = "", id: str = "", to: str = "", cc: st
     if action.startswith("drive"):
         d = svc("drive", "v3")
         if action == "drive_search":
-            q = query.replace("'", "\\'")
+            q = query.replace("\\", "\\\\").replace("'", "\\'")
             res = d.files().list(q=f"(name contains '{q}' or fullText contains '{q}') and trashed=false",
                                  pageSize=min(max or 15, 30), fields="files(id,name,mimeType,modifiedTime,webViewLink)",
                                  orderBy="modifiedTime desc").execute()
@@ -271,13 +279,14 @@ def google(ctx, action: str, query: str = "", id: str = "", to: str = "", cc: st
             return f"Downloaded to {target}"
         if action == "drive_upload":
             from googleapiclient.http import MediaFileUpload
-            from ..config import ROOT
+            from ..core.policy import protected, secret_file
             from .files import resolve
             p = resolve(path)
             if not p.is_file():
                 return f"Error: there is no file at {p}."
-            if DATA.resolve() in p.parents or p == (ROOT / ".env").resolve():
-                return "Not run: that is one of my own private files (keys, memory); it stays on this laptop."
+            low = str(p).lower()
+            if secret_file(p) or protected(p) or any(s in low for s in ("\\.ssh\\", "\\.aws\\", "\\.gnupg\\", "\\login data", "\\cookies")):
+                return "Not run: that is a private/protected system or credential file; it stays on this laptop."
             f = d.files().create(body={"name": p.name}, media_body=MediaFileUpload(str(p), resumable=True),
                                  fields="id,webViewLink").execute()
             return f"Uploaded {p.name} to Drive: {f.get('webViewLink')}"
@@ -302,7 +311,10 @@ def google(ctx, action: str, query: str = "", id: str = "", to: str = "", cc: st
             v = sh.values().get(spreadsheetId=id, range=range).execute().get("values", [])
             return "\n".join(" | ".join(map(str, r)) for r in v[:200]) or "Empty."
         import json
-        vals = json.loads(rows) if isinstance(rows, str) else rows
+        try:
+            vals = json.loads(rows) if isinstance(rows, str) else rows
+        except json.JSONDecodeError as e:
+            return f"Error: rows must be valid JSON (e.g. [[\"a\", \"b\"]]): {e}"
         r = sh.values().append(spreadsheetId=id, range=range, valueInputOption="USER_ENTERED",
                                body={"values": vals}).execute()
         return f"Added {r.get('updates', {}).get('updatedRows', 0)} rows."

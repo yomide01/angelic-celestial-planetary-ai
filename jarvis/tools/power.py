@@ -127,9 +127,11 @@ def updates(ctx, action: str):
     if action == "install_windows":
         log = DATA / "windows_update.log"
         script = DATA / "install_windows_updates.ps1"
-        script.write_text(WINDOWS_INSTALL_SCRIPT.replace("{log}", str(log)), encoding="utf-8")
+        safe_log = str(log).replace("'", "''")
+        script.write_text(WINDOWS_INSTALL_SCRIPT.replace("{log}", safe_log), encoding="utf-8")
+        safe_script = str(script).replace("'", "''")
         run_powershell(f"Start-Process powershell -Verb RunAs -ArgumentList "
-                       f"'-NoProfile -ExecutionPolicy Bypass -File \"{script}\"'", timeout=60)
+                       f"@('-NoProfile','-ExecutionPolicy','Bypass','-File','{safe_script}')", timeout=60)
         return (f"Started the Windows update installer in its own window (approve the admin prompt if it appears). "
                 f"Progress is logged to {log}. Updates can take a while; a restart may be needed.")
     winget = shutil.which("winget")

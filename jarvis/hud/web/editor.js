@@ -295,7 +295,7 @@ class Editor {
     this.ta.focus({ preventScroll: true }); this.ta.setSelectionRange(0, v.length); this.insert(out); this.ta.setSelectionRange(0, 0);
     this.search(false); this.count.textContent = `${n} replaced`; this.ri.focus();
   }
-  destroy() { this.resizer.disconnect(); this.root.remove(); }
+  destroy() { if (this.frame) cancelAnimationFrame(this.frame); this.resizer.disconnect(); this.root.remove(); }
 }
 
 // put marks (found words, errors, brackets) over coloured pieces: [[class, text]] + [[from, to, mark]] -> [[class, text, mark]]
@@ -310,7 +310,7 @@ function cut(list, marks) {
   }
   return out;
 }
-document.addEventListener('selectionchange', () => { const a = document.activeElement; if (a && a.classList.contains('ed-ta') && Workbench.current()) Workbench.current().moved(); });
+document.addEventListener('selectionchange', () => { const a = document.activeElement; if (a && a.classList.contains('ed-ta') && typeof Workbench !== 'undefined' && Workbench.current()) Workbench.current().moved(); });
 
 // ── what is different between two texts (Myers' way, on lines) ──
 // -> [[kind, oldLine, newLine], ...] with kind ' ', '-' or '+', line numbers from 0

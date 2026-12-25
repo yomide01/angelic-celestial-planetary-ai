@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -16,6 +17,8 @@ import httpx
 import openai
 
 from .brains import LEDGER, Brain, classify, is_free
+
+_DUMMY_LOCK = threading.RLock()
 
 CHECK_EVERY = 24 * 3600
 BAD_FOR = 24 * 3600
@@ -41,6 +44,7 @@ class ModelWatcher:
         self.cache: dict = _load(self.cache_file, {})
         self.notices: list = _load(self.notice_file, [])
         self.notify = notify
+        self._lock = threading.RLock()
         self._redirects_seen: set[tuple[str, str]] = set()
         self._asked_left = 0.0
 
@@ -57,8 +61,12 @@ class ModelWatcher:
         return [x["text"] for x in self.notices if x["level"] == "warn" and x["ts"] >= cutoff][-n:]
 
     def _save(self):
-        self.cache_file.write_text(json.dumps(self.cache, indent=2), encoding="utf-8")
-        self.notice_file.write_text(json.dumps(self.notices, indent=2), encoding="utf-8")
+        import os
+        with getattr(self, "_lock", None) or _DUMMY_LOCK:
+            for p, obj in ((self.cache_file, self.cache), (self.notice_file, self.notices)):
+                tmp = p.with_suffix(".tmp")
+                tmp.write_text(json.dumps(obj, indent=2), encoding="utf-8")
+                os.replace(tmp, p)
 
     # ── model listing per provider ──
     def list_models(self, brain: Brain) -> list[dict]:
@@ -81,11 +89,13 @@ class ModelWatcher:
             for m in data.get("models", []):
                 if "generateContent" not in m.get("supportedGenerationMethods", []):
                     continue
-                text = f"{m.get('description', '')} {m.get('displayName', '')}".lower()
+                desc = str(m.get("description") or "").lower()
+                name_l = str(m.get("displayName") or "").lower()
+                is_dep = bool(re.search(r"\b(deprecated|discontinued|shut ?down|will be retired|has been retired)\b", f"{desc} {name_l}"))
                 out.append({
                     "id": m["name"].removeprefix("models/"),
                     "context": m.get("inputTokenLimit"),
-                    "deprecated": any(w in text for w in DEPRECATION_WORDS),
+                    "deprecated": is_dep,
                     "vision": True,
                 })
             token = data.get("nextPageToken")
@@ -103,10 +113,21 @@ class ModelWatcher:
             if params is not None and "tools" not in params:
                 continue  # Jarvis needs tool calling
             mods = (m.get("architecture") or {}).get("input_modalities") or []
+            exp = m.get("expiration_date")
+            expiring = False
+            if isinstance(exp, str) and exp.strip():
+                try:
+                    import datetime as _dt
+                    dt = _dt.datetime.fromisoformat(exp.strip().replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=_dt.timezone.utc)
+                    expiring = dt.timestamp() <= time.time() + 7 * 86400
+                except ValueError:
+                    expiring = False
             out.append({
                 "id": m["id"],
                 "context": m.get("context_length"),
-                "deprecated": bool(m.get("expiration_date") or m.get("deprecated")),
+                "deprecated": bool(m.get("deprecated") or expiring),
                 "vision": "image" in mods,
             })
         return out
@@ -142,10 +163,11 @@ class ModelWatcher:
     def probe(self, brain: Brain, model_id: str) -> tuple[bool, str]:
         """One tiny request to check the model really answers on this key. None is spent on an allowance that is used up."""
         pool, now = LEDGER.pool(brain), time.time()
-        if pool.zone and pool.wait(0, 0, now)[0] > 0 or brain.provider_rest(now):
-            return True, "daily_quota"
-        try:
+        with LEDGER.lock:
+            if pool.zone and pool.wait(0, 0, now)[0] > 0 or brain.provider_rest(now):
+                return True, "daily_quota"
             pool.log.append([now, 0, 0])
+        try:
             brain.client.chat.completions.create(
                 model=model_id, messages=[{"role": "user", "content": "Reply with: OK"}], max_tokens=32)
             return True, "ok"

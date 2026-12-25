@@ -247,16 +247,21 @@ def windows(include_own: bool = False) -> list[Win]:
     return out
 
 
+def _clean_title(s: str) -> str:
+    """Strip invisible zero-width Unicode chars (Microsoft Edge injects \\u200b into 'Microsoft\\u200b Edge')."""
+    return re.sub(r"[\u200b\u200c\u200d\ufeff]", "", s or "").strip().lower()
+
+
 def find_window(query: str = "") -> Win:
     """A window by (part of) its title or process name; empty = the front app window (never Junior's own)."""
     wins = windows()
     if not wins:
         raise DesktopError("no app windows are open")
-    q = (query or "").strip().lower()
+    q = _clean_title(query)
     if not q or q in ("foreground", "front", "current", "active"):
         return next((w for w in wins if w.foreground), wins[0])
-    exact = [w for w in wins if w.title.lower() == q]
-    part = [w for w in wins if q in w.title.lower() or q == w.process.lower() or q + ".exe" == w.process.lower()
+    exact = [w for w in wins if _clean_title(w.title) == q]
+    part = [w for w in wins if q in _clean_title(w.title) or q == w.process.lower() or q + ".exe" == w.process.lower()
             or q in w.process.lower()]
     found = exact or part
     if not found:

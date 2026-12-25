@@ -36,6 +36,7 @@ def _folder(name: str) -> Path:
 
 def _run(job: dict, timeout: float) -> dict:
     from ..core import runtime
+    from ..core.redact import without_keys
     exe = find()
     if not exe:
         raise RuntimeError("Blender isn't on this laptop yet (I look in D:\\Blender and Program Files)")
@@ -44,8 +45,9 @@ def _run(job: dict, timeout: float) -> dict:
         jf = Path(tmp) / "job.json"
         jf.write_text(json.dumps(job), encoding="utf-8")
         with open(Path(tmp) / "out.txt", "w+", encoding="utf-8", errors="replace") as out:
-            p = subprocess.Popen([exe, "-b", "--factory-startup", "-P", str(KIT), "--", str(jf)], stdout=out, stderr=subprocess.STDOUT,
-                                 stdin=subprocess.DEVNULL, creationflags=0x08000000 | 0x00004000)       # low priority: the laptop stays usable
+            p = subprocess.Popen([exe, "-b", "--factory-startup", "--disable-autoexec", "-P", str(KIT), "--", str(jf)],
+                                 stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=without_keys(),
+                                 creationflags=0x08000000 | 0x00004000)       # low priority, no API keys leaked
             end = runtime.awake() + timeout
             try:
                 while p.poll() is None:
@@ -154,7 +156,8 @@ def blender(ctx, action: str, name: str = "scene", script: str = "", keep: bool 
             out = free_name(home / f"{home.name}.{format}")
             r = _run({"base": str(blend), "export": str(out)}, 600)
             return f"Exported: {out}." if r["ok"] and out.is_file() else f"Error: {r['error'] or 'nothing was written'}"
-        subprocess.Popen([exe, str(blend)])
+        from ..core.redact import without_keys
+        subprocess.Popen([exe, "--disable-autoexec", str(blend)], env=without_keys())
         return f"Opened {blend} in Blender."
     except (RuntimeError, OSError) as e:
         return f"Error: {truncate(str(e), 900)}"

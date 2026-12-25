@@ -475,8 +475,8 @@ const Workbench = (() => {
       if (parts.length) { const span = el('span'); span.append(linked(parts.map(tidy).join('\n') + '\n')); r.out.append(span); r.size += span.textContent.length; }
       r.last = el('span', null, r.rest); r.out.append(r.last);
       while (r.size > 300000 && r.out.childNodes.length > 2) { r.size -= r.out.firstChild.textContent.length; r.out.firstChild.remove(); }
-      const site = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d+)?[^\s"'<>)]*/.exec(e.text);
-      if (site) { S.url = site[0].replace(/0\.0\.0\.0|\[::1?\]/, 'localhost'); if (!r.offer) { r.offer = el('button.btn.small', { type: 'button', onclick: () => openPreview(S.url) }, 'Open the preview'); r.box.append(r.offer); } }
+      const site = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?[^\s"'<>)]*/.exec(e.text);
+      if (site) { S.url = site[0].replace(/0\.0\.0\.0|\[::1\]/, 'localhost'); if (!r.offer) { r.offer = el('button.btn.small', { type: 'button', onclick: () => openPreview(S.url) }, 'Open the preview'); r.box.append(r.offer); } }
     } else {
       if (r.rest) { r.last.remove(); r.out.append(linked(r.rest)); }
       r.box.append(el(`div.rend${e.code && !e.stopped ? '.bad' : ''}`, null, e.stopped ? `Stopped after ${e.seconds} s` : e.code ? `Exit code ${e.code} after ${e.seconds} s` : `Done in ${e.seconds} s`));
@@ -496,7 +496,7 @@ const Workbench = (() => {
   }
 
   // ── the preview of a site running on this laptop ──
-  const local = (u) => { try { const x = new URL(/^https?:/i.test(u) ? u : 'http://' + u); return /^https?:$/.test(x.protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(x.hostname) && x.host !== window.location.host && !x.username ? x.href : ''; } catch (e) { return ''; } };
+  const local = (u) => { try { const x = new URL(/^https?:/i.test(u) ? u : 'http://' + u); return /^https?:$/.test(x.protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(x.hostname) && x.port !== window.location.port && !x.username ? x.href : ''; } catch (e) { return ''; } };
   function openPreview(url) {
     build(); let t = S.tabs.find((x) => x.kind === 'preview');
     if (!t) { t = { kind: 'preview', url: '' }; S.tabs.push(t); }
@@ -508,8 +508,8 @@ const Workbench = (() => {
     const go = () => { const u = local(box.value.trim()); if (!u) { say('Only a site running on this laptop opens here, like localhost:3000.'); return; } t.url = u; drawPreview(t); };
     const box = el('input', { type: 'text', placeholder: 'localhost:3000', 'aria-label': 'Address', spellcheck: 'false', onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } } }); box.value = t.url;
     const stage = el('div.stage');
-    // no way out of its frame: it can't move the panel to another page, open windows or reach Junior
-    if (t.url) stage.append(el('iframe', { src: t.url, sandbox: 'allow-scripts allow-forms allow-same-origin allow-modals', referrerpolicy: 'no-referrer', title: 'Preview' }));
+    // no way out of its frame: omit allow-same-origin so the preview can never escape its sandbox
+    if (t.url) stage.append(el('iframe', { src: t.url, sandbox: 'allow-scripts allow-forms allow-modals', referrerpolicy: 'no-referrer', title: 'Preview' }));
     else stage.append(el('div.wb-empty', null, el('p', null, 'Start the project in the terminal (for example "npm run dev" or "python -m http.server 8000"), then put its address above.'), S.files.includes('index.html') ? el('button.btn', { type: 'button', onclick: () => { showBottom('terminal'); N.input.value = 'python -m http.server 8000 --bind 127.0.0.1'; N.input.focus(); S.url = 'http://localhost:8000/'; } }, 'Write the command for me') : null));
     const sizes = el('select', { 'aria-label': 'Width', onchange: () => { t.w = sizes.value; stage.style.setProperty('--w', t.w || '100%'); } }, el('option', { value: '' }, 'Full width'), el('option', { value: '768px' }, 'Tablet 768'), el('option', { value: '375px' }, 'Phone 375')); sizes.value = t.w || ''; if (t.w) stage.style.setProperty('--w', t.w);
     N.main.replaceChildren(el('div.preview', null, el('div.pbar', null, iconButton('refresh', 'Reload', go), box, sizes, iconButton('popout', "Open in Junior's browser", async () => { const u = local(box.value.trim()); if (u) { const r = await call('code_browse', u); if (!r.ok) say(r.error); } })), stage));

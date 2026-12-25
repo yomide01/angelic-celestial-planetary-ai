@@ -33,8 +33,11 @@ class Scheduler:
         self.on_battery = on_battery
         self._lock = threading.RLock()
         self._stop = threading.Event()
-        self._db = sqlite3.connect(str(self.path), check_same_thread=False)
+        self._db = sqlite3.connect(str(self.path), check_same_thread=False, timeout=5.0)
         self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA busy_timeout=5000")
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute("PRAGMA journal_size_limit=1048576")
         with self._db:
             self._db.execute("""create table if not exists items (
                 id integer primary key autoincrement, kind text, text text, due real, repeat text default 'none',
@@ -186,6 +189,20 @@ class Scheduler:
 
     def stop(self):
         self._stop.set()
+
+    def close(self):
+        self._stop.set()
+        with self._lock:
+            if self._db is not None:
+                try:
+                    self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                except sqlite3.Error:
+                    pass
+                try:
+                    self._db.close()
+                except sqlite3.Error:
+                    pass
+                self._db = None
 
     def _run(self):
         try:

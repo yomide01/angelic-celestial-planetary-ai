@@ -31,12 +31,15 @@ def _folder() -> Path:
 
 
 def _out(name: str, fallback: str) -> Path:
+    from ..core.policy import protected
     from .documents import free_name
     from .files import resolve
     if name and re.search(r"[\\/]", name):
         p = resolve(name)
     else:
         p = _folder() / (re.sub(r'[<>:"/\\|?*]+', "", name or fallback).strip()[:80] or "video")
+    if protected(p):
+        raise PermissionError(f"{p} is a protected location; save videos in your Videos or Documents folder.")
     return free_name(p if p.suffix.lower() in (".mp4", ".mov", ".mkv") else p.with_name(p.name + ".mp4"))
 
 

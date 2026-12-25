@@ -14,7 +14,7 @@ import traceback
 
 SHAPES = [
     re.compile(r"\b(sk-(?:or-|ant-|proj-)?[A-Za-z0-9_\-]{16,})"),        # OpenAI / OpenRouter / Anthropic style
-    re.compile(r"\b(gsk_[A-Za-z0-9]{20,})"),                             # Groq
+    re.compile(r"\b(gsk_[A-Za-z0-9_\-]{20,})"),                          # Groq
     re.compile(r"\b(AIza[0-9A-Za-z_\-]{30,})"),                          # Google
     re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{30,})"),                       # GitHub
     re.compile(r"\b(github_pat_[A-Za-z0-9_]{30,}|hf_[A-Za-z0-9]{30,}|nvapi-[A-Za-z0-9_\-]{30,}|GOCSPX-[A-Za-z0-9_\-]{20,}|AKIA[0-9A-Z]{16})\b"),
@@ -59,12 +59,44 @@ def without_keys(env=None) -> dict:
     return {k: v for k, v in (os.environ if env is None else env).items() if v not in mine}
 
 
+def _runtime_tokens() -> frozenset:
+    """Short-lived local tokens (control.token, mcp.json OAuth tokens) that must never reach cloud models."""
+    from ..config import DATA
+    out = set()
+    try:
+        tok = (DATA / "control.token").read_text(encoding="ascii").strip()
+        if len(tok) >= 12:
+            out.add(tok)
+    except OSError:
+        pass
+    try:
+        import json
+        mcp = json.loads((DATA / "mcp.json").read_text(encoding="utf-8"))
+        for v in (mcp.values() if isinstance(mcp, dict) else []):
+            if isinstance(v, dict):
+                for k in ("access", "refresh", "token"):
+                    val = v.get(k)
+                    if isinstance(val, str) and len(val) >= 12:
+                        out.add(val)
+    except (OSError, ValueError):
+        pass
+    return frozenset(out)
+
+
 def mask(text: str) -> str:
-    """Tool output on its way to a model: only Junior's own keys are taken out, everything else stays exact."""
-    for v in own_keys():
+    """Tool output on its way to a model: strips Junior's own keys, runtime tokens, private keys, OAuth tokens, and Luhn cards."""
+    if not text:
+        return text
+    for v in own_keys() | _runtime_tokens():
         if v in text:
             text = text.replace(v, "[my own key: hidden]")
-    return text
+    for rx in SHAPES[6:]:       # ya29.*, JWT, Bearer, PEM private keys
+        text = rx.sub(lambda m: m.group(0).replace(m.group(1), "[secret]") if m.re.groups else "[secret]", text)
+
+    def _card(m):
+        digits = re.sub(r"\D", "", m.group(0))
+        return "[card number]" if 13 <= len(digits) <= 19 and _luhn(digits) else m.group(0)
+    return CARD.sub(_card, text)
 
 
 _projects: dict[str, tuple] = {}

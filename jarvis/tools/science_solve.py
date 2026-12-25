@@ -1178,7 +1178,12 @@ def f_lcm(calc, a, k):
 
 @function("powmod")
 def f_powmod(calc, a, k):
-    return Q(pow(*(_whole(calc, q, "powmod", 10 ** 400) for q in a)))
+    if len(a) != 3:
+        raise CalcError("write powmod(base, exponent, modulus) with 3 whole numbers")
+    base, exp, mod = (_whole(calc, q, "powmod", 10 ** 400) for q in a)
+    if mod <= 0:
+        raise CalcError("powmod modulus must be a positive whole number")
+    return Q(pow(base, exp, mod))
 
 
 def _isprime(n: int) -> bool:
@@ -1744,6 +1749,8 @@ def f_proptest(calc, a, k):
     if len(a) != 4:
         raise CalcError("write prop_test(successes1, trials1, successes2, trials2)")
     x1, n1, x2, n2 = (_whole(calc, q, "prop_test") for q in a)
+    if n1 <= 0 or n2 <= 0 or not (0 <= x1 <= n1) or not (0 <= x2 <= n2):
+        raise CalcError("trials must be positive and successes must be between 0 and trials")
     from scipy import stats
     p1, p2, p = x1 / n1, x2 / n2, (x1 + x2) / (n1 + n2)
     se = math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2))
@@ -1761,19 +1768,36 @@ def f_proptest(calc, a, k):
 @function("sample_size")
 def f_samples(calc, a, k):
     """sample_size(difference, sd): how many per group to see it (80% power, 5% level); power=, alpha= to change"""
+    if len(a) < 2:
+        raise CalcError("sample_size(difference to detect, standard deviation), both in the same unit")
     d, s = calc.scalar(a[0]), calc.scalar(a[1])
     if d.d != s.d or d.v == 0 or s.v <= 0:
         raise CalcError("sample_size(difference to detect, standard deviation), both in the same unit")
     from scipy import stats
     pw, al = float(calc.scalar(k.get("power", Q(0.8))).v), float(calc.scalar(k.get("alpha", Q(0.05))).v)
+    if not (0.0 < al < 1.0) or not (0.0 < pw < 1.0):
+        raise CalcError("alpha and power must both be strictly between 0 and 1")
     e = abs(float(d.v)) / float(s.v)
-    n = max(2, math.ceil(2 * ((stats.norm.ppf(1 - al / 2) + stats.norm.ppf(pw)) / e) ** 2))
-    while n < 10 ** 7:
-        nc, df = e * math.sqrt(n / 2), 2 * n - 2
+    est = max(2, math.ceil(2 * ((stats.norm.ppf(1 - al / 2) + stats.norm.ppf(pw)) / e) ** 2))
+
+    def _ok(n_val: int) -> bool:
+        calc.tick()
+        nc, df = e * math.sqrt(n_val / 2), 2 * n_val - 2
         t = stats.t.ppf(1 - al / 2, df)
-        if stats.nct.sf(t, df, nc) >= pw:
-            break
-        n += 1
+        return float(stats.nct.sf(t, df, nc)) >= pw
+
+    lo, hi = 2, min(10 ** 7, max(2, est))
+    while not _ok(hi) and hi < 10 ** 7:
+        lo, hi = hi, min(10 ** 7, hi * 2)
+    if not _ok(hi):
+        raise CalcError("required sample size exceeds 10,000,000 per group")
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if _ok(mid):
+            hi = mid
+        else:
+            lo = mid + 1
+    n = lo
     calc.note(f"two groups, two-sided {al:.0%} level, {pw:.0%} chance to see a true difference of that size")
     return Rec({"per_group": Q(n)}, [f"{n} per group"], Q(n))
 

@@ -139,8 +139,8 @@ def analyse_tf(mt5, sym, tf_name, bars=300) -> str:
     lv = levels([h[i] for i in hi[-25:]] + [l[i] for i in lo[-25:]], a * 0.6)
     res = sorted([p for p, n in lv if p > price], key=lambda p: p - price)[:3]
     sup = sorted([p for p, n in lv if p < price], key=lambda p: price - p)[:3]
-    bb = np.std(c[-20:]) * 4 / price * 100
-    bb_avg = np.mean([np.std(c[i - 20:i]) * 4 / c[i] * 100 for i in range(len(c) - 100, len(c))])
+    bb = np.std(c[-20:]) * 4 / price * 100 if price else 0.0
+    bb_avg = np.mean([np.std(c[i - 20:i]) * 4 / c[i] * 100 for i in range(max(20, len(c) - 100), len(c)) if c[i]]) or bb
     body, rng = c[-2] - o[-2], h[-2] - l[-2]
     patt = ""
     if c[-2] > o[-2] and o[-2] <= c[-3] and c[-2] >= o[-3] and c[-3] < o[-3]:
@@ -789,17 +789,51 @@ def _market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15"
                      for d in closed[-25:]]
             return (f"Last {days} days: {len(closed)} closed trades, {wins} winners, net {total:.2f} {acc.currency}.\n"
                     + "\n".join(lines))
+        if action in ("close", "modify"):
+            sym = _symbol(mt5, symbol) if symbol else ""
+            if not ticket and not sym:
+                return "Which ticket or symbol?"
+            pos = [p for p in (mt5.positions_get() or []) if (ticket and p.ticket == ticket) or
+                   (not ticket and sym and p.symbol == sym)]
+            if not pos:
+                return "No matching open position."
+            done = []
+            for p in pos:
+                if action == "modify":
+                    r = mt5.order_send({"action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
+                                        "sl": float(sl or p.sl), "tp": float(tp or p.tp)})
+                else:
+                    t = mt5.symbol_info_tick(p.symbol)
+                    if t is None:
+                        done.append(f"#{p.ticket}: failed - no live quote for {p.symbol}")
+                        continue
+                    creq = {"action": mt5.TRADE_ACTION_DEAL, "position": p.ticket, "symbol": p.symbol,
+                            "volume": p.volume, "type": mt5.ORDER_TYPE_SELL if p.type == 0 else mt5.ORDER_TYPE_BUY,
+                            "price": t.bid if p.type == 0 else t.ask, "deviation": 20, "magic": 4721,
+                            "comment": "AAT Junior close"}
+                    r = None
+                    for filling in (mt5.ORDER_FILLING_FOK, mt5.ORDER_FILLING_IOC, mt5.ORDER_FILLING_RETURN):
+                        creq["type_filling"] = filling
+                        r = mt5.order_send(creq)
+                        if r is not None and r.retcode != mt5.TRADE_RETCODE_INVALID_FILL:
+                            break
+                ok = r is not None and r.retcode == mt5.TRADE_RETCODE_DONE
+                done.append(f"#{p.ticket}: {'done' if ok else 'failed - ' + str(getattr(r, 'comment', mt5.last_error()))}")
+            return "; ".join(done)
         sym = _symbol(mt5, symbol) if symbol else ""
         if not sym:
             return "Which symbol?"
         info, tick = mt5.symbol_info(sym), mt5.symbol_info_tick(sym)
+        if info is None or tick is None:
+            return f"Error: no market data available for {sym} right now."
+        spread_pts = round((tick.ask - tick.bid) / info.point) if info.point else 0
         if action == "quote":
-            return (f"{sym}: bid {tick.bid} ask {tick.ask} spread {round((tick.ask - tick.bid) / info.point)} points, "
+            return (f"{sym}: bid {tick.bid} ask {tick.ask} spread {spread_pts} points, "
                     f"time {datetime.datetime.fromtimestamp(tick.time):%H:%M:%S}")
         if action == "analyse":
             tfs = [t.strip().upper() for t in timeframes.split(",") if t.strip().upper() in TF_NAMES] or ["H4", "H1"]
             out = [f"{sym} ({info.description}) - bid {tick.bid} ask {tick.ask}, spread "
-                   f"{round((tick.ask - tick.bid) / info.point)} points. Account: {_mode(mt5, acc)}, balance "
+                   f"{spread_pts} points. Account: {_mode(mt5, acc)}, balance "
                    f"{acc.balance:.2f} {acc.currency}."]
             out += [analyse_tf(mt5, sym, t) for t in tfs]
             return "\n".join(out)
@@ -809,7 +843,11 @@ def _market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15"
             dist = abs(entry_p - stop_p)
             if dist <= 0:
                 raise RuntimeError("the stop-loss must differ from the entry")
+            if not info.trade_tick_size or not info.trade_tick_value or not info.volume_step:
+                raise RuntimeError(f"incomplete contract specification for {sym}")
             money_per_lot = dist / info.trade_tick_size * info.trade_tick_value
+            if money_per_lot <= 0:
+                raise RuntimeError(f"invalid tick value for {sym}")
             raw = acc.balance * pct / 100 / money_per_lot
             step = info.volume_step
             vol = max(info.volume_min, min(info.volume_max, round(int(raw / step) * step, 8)))
@@ -840,13 +878,21 @@ def _market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15"
             if (buy and sl >= px) or (not buy and sl <= px):
                 return f"Refused: a {side} stop-loss must be {'below' if buy else 'above'} the entry ({px})."
             if lots:
-                vol = lots
+                if float(lots) <= 0:
+                    return "Refused: lots must be a positive number."
+                step = info.volume_step or 0.01
+                vol = max(info.volume_min, min(info.volume_max, round(round(float(lots) / step) * step, 8)))
+                if info.trade_tick_size and info.trade_tick_value and acc.balance > 0:
+                    actual_risk = abs(px - sl) / info.trade_tick_size * info.trade_tick_value * vol
+                    actual_pct = actual_risk / acc.balance * 100
+                    if actual_pct > max_risk * 1.05:
+                        return (f"Refused: {vol} lots would risk {actual_risk:.2f} {acc.currency} ({actual_pct:.1f}% of balance), "
+                                f"exceeding your max_risk_percent cap of {max_risk}%.")
             else:
                 vol, pct_, risk_ = lots_for(px, sl, risk_percent)
                 if acc.balance <= 0 or risk_ / acc.balance * 100 > pct_ * 1.05:
                     return (f"Refused: even the smallest lot ({vol}) would risk {risk_:.2f} {acc.currency}, more than "
-                            f"{pct_}% of the balance ({acc.balance:.2f}). Widen nothing - skip it or give lots "
-                            "explicitly if the user insists.")
+                            f"{pct_}% of the balance ({acc.balance:.2f}).")
             req = {"action": act, "symbol": sym, "volume": float(vol), "type": otype, "price": px, "sl": float(sl),
                    "tp": float(tp or 0), "deviation": 20, "magic": 4721, "comment": "AAT Junior",
                    "type_time": mt5.ORDER_TIME_GTC}
@@ -859,23 +905,4 @@ def _market(ctx, action: str, symbol: str = "", timeframes: str = "D1,H4,H1,M15"
                 return f"Order failed: {getattr(r, 'comment', mt5.last_error())} (code {getattr(r, 'retcode', '?')})"
             return (f"{_mode(mt5, acc)} order done: {side.upper()} {vol} {sym} @ {getattr(r, 'price', 0) or px}, "
                     f"SL {sl}, TP {tp or 'none'}, ticket {r.order}.")
-        if action in ("close", "modify"):
-            pos = [p for p in (mt5.positions_get() or []) if (ticket and p.ticket == ticket) or
-                   (not ticket and p.symbol == sym)]
-            if not pos:
-                return "No matching open position."
-            done = []
-            for p in pos:
-                if action == "modify":
-                    r = mt5.order_send({"action": mt5.TRADE_ACTION_SLTP, "position": p.ticket, "symbol": p.symbol,
-                                        "sl": float(sl or p.sl), "tp": float(tp or p.tp)})
-                else:
-                    t = mt5.symbol_info_tick(p.symbol)
-                    r = mt5.order_send({"action": mt5.TRADE_ACTION_DEAL, "position": p.ticket, "symbol": p.symbol,
-                                        "volume": p.volume, "type": mt5.ORDER_TYPE_SELL if p.type == 0 else mt5.ORDER_TYPE_BUY,
-                                        "price": t.bid if p.type == 0 else t.ask, "deviation": 20, "magic": 4721,
-                                        "comment": "AAT Junior close", "type_filling": mt5.ORDER_FILLING_IOC})
-                ok = r is not None and r.retcode == mt5.TRADE_RETCODE_DONE
-                done.append(f"#{p.ticket}: {'done' if ok else 'failed - ' + str(getattr(r, 'comment', mt5.last_error()))}")
-            return "; ".join(done)
     return "Unknown action."

@@ -24,15 +24,32 @@ import time
 from ctypes import wintypes
 
 user32 = ctypes.windll.user32
-TRADING_EXES = {"terminal64.exe": "MetaTrader 5", "terminal.exe": "MetaTrader 4", "ctrader.exe": "cTrader"}
+TRADING_EXES = {"terminal64.exe": "MetaTrader 5", "terminal.exe": "MetaTrader 4", "ctrader.exe": "cTrader",
+                "tradingview.exe": "TradingView", "ninjatrader.exe": "NinjaTrader", "thinkorswim.exe": "thinkorswim"}
 DENY_NAME = re.compile(r"\b(new order|buy|sell|close( by| all| position)?|modify|one[- ]?click|algo ?trading|"
                        r"auto ?trading|depth of market|options|open an account|login|log in|password|deposit|"
                        r"withdraw|attach|expert|signal|subscribe|payment|trade|trading|order|position|stop loss|"
                        r"take profit|bulk|reverse)\b", re.I)
 DENY_DIALOG = re.compile(r"order|position|one[- ]?click|trade|trading|options|account|login|password|deposit|"
                          r"withdraw|depth of market|signal|market|payment|expert|algo|close|modify|confirm", re.I)
-DENY_KEYS = {"f9", "alt+b", "alt+t", "ctrl+e", "ctrl+o", "shift+f9"}
+DENY_KEYS = {"f9", "alt+b", "alt+t", "ctrl+e", "ctrl+o", "shift+f9", "ctrl+f9", "f10", "shift+f10", "apps", "alt+f4"}
+_MODS = {"ctrl": 0, "control": 0, "alt": 1, "shift": 2, "win": 3}
 _pos_cache: dict = {"t": 0.0, "n": None}
+
+
+def _canon_combo(keys: str) -> str:
+    parts = [p.strip().lower() for p in (keys or "").replace(" ", "").split("+") if p.strip()]
+    mods = sorted({("ctrl" if p == "control" else p) for p in parts if p in _MODS}, key=lambda k: _MODS[k])
+    rest = [p for p in parts if p not in _MODS]
+    return "+".join([*mods, *rest])
+
+
+def _dpi_scale(h) -> float:
+    try:
+        dpi = user32.GetDpiForWindow(h)
+        return max(1.0, float(dpi) / 96.0) if dpi else 1.0
+    except Exception:
+        return 1.0
 
 
 def _class(h) -> str:
@@ -55,12 +72,29 @@ def _rect(h):
 
 
 def _process(h) -> str:
+    import os
     import psutil
     pid = wintypes.DWORD()
     user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+    if not pid.value:
+        return ""
     try:
         return psutil.Process(pid.value).name().lower()
     except Exception:
+        # Fallback for elevated trading terminals via PROCESS_QUERY_LIMITED_INFORMATION
+        try:
+            k32 = ctypes.windll.kernel32
+            ph = k32.OpenProcess(0x1000, False, pid.value)
+            if ph:
+                try:
+                    buf = ctypes.create_unicode_buffer(520)
+                    sz = wintypes.DWORD(520)
+                    if k32.QueryFullProcessImageNameW(ph, 0, buf, ctypes.byref(sz)):
+                        return os.path.basename(buf.value).lower()
+                finally:
+                    k32.CloseHandle(ph)
+        except Exception:
+            pass
         return ""
 
 
@@ -129,9 +163,11 @@ def check_point(action: str, x: int, y: int) -> str | None:
         return refuse + (f"that's '{name}', which places, closes or changes trades or trading settings. I only "
                          "analyse; orders go through trade_execute, which only the user can switch on.")
     top_cls, top_title = _class(top), _title(top)
-    if top_cls == "#32768":                    # an open menu: its item names were checked above
+    if top_cls == "#32768":                    # an open menu: fail-closed if UIA couldn't read the menu item name!
+        if not name:
+            return refuse + "couldn't read this menu item's label safely; refused to prevent accidental order clicks."
         return None
-    if not top_cls.startswith("MetaQuotes::MetaTrader") and app.startswith("MetaTrader"):
+    if not top_cls.startswith("MetaQuotes::MetaTrader") and app in ("MetaTrader 5", "MetaTrader 4", "cTrader"):
         if not top_title or DENY_DIALOG.search(top_title):
             return refuse + (f"the '{top_title or 'untitled'}' window deals with orders, accounts or trading "
                              "settings. Close it with key esc.")
@@ -144,15 +180,15 @@ def check_point(action: str, x: int, y: int) -> str | None:
     if "Standard" in titles:
         return refuse + ("the Standard toolbar holds New Order and Algo Trading. Use the menus (View, Insert, "
                          "Charts), the Timeframes and Line Studies toolbars, or keys instead.")
-    if action in ("double_click", "drag") and any(t.startswith("Navigator") for t in titles):
-        return refuse + "double-clicking or dragging in the Navigator attaches Expert Advisors (they trade by themselves)."
-    if action == "double_click" and any(t.startswith("Market Watch") for t in titles):
-        return refuse + ("a double-click in Market Watch opens a new order. Right-click the symbol and choose "
-                         "'Chart Window' to open its chart.")
+    if action in ("double_click", "drag", "right_click") and any(t.startswith("Navigator") for t in titles):
+        return refuse + "clicking/dragging in the Navigator can attach Expert Advisors (they trade by themselves)."
+    if action in ("double_click", "right_click") and any(t.startswith("Market Watch") for t in titles):
+        return refuse + ("clicking in Market Watch can open a new order. Open charts through the MT5 Python/chart API instead.")
     if "AfxFrameOrView140su" in classes or any(re.match(r"^[A-Za-z0-9._#&+-]+,((M|H|D|W|MN)\d*|Daily|Weekly|Monthly)$", t) for t in titles):
         view = chain[classes.index("AfxFrameOrView140su")] if "AfxFrameOrView140su" in classes else chain[0]
         left, top_y, _, _ = _rect(view)
-        if action not in ("scroll", "hover") and x - left < 300 and y - top_y < 100:
+        scale = _dpi_scale(top)
+        if action not in ("scroll", "hover") and x - left < int(320 * scale) and y - top_y < int(115 * scale):
             return refuse + ("that's the chart's top-left corner, where the One Click Trading BUY/SELL panel sits. "
                              "Click or draw further into the chart.")
         if action == "drag":
@@ -172,12 +208,13 @@ def check_keys(keys: str = "", text: str = "") -> str | None:
     app = TRADING_EXES.get(_process(top))
     if not app:
         return None
-    combo = "+".join(p.strip().lower() for p in keys.replace(" ", "").split("+") if p.strip())
-    if combo in DENY_KEYS:
-        return (f"Refused in {app} (real money): {combo} opens trading (new order / depth of market / one-click "
+    combo = _canon_combo(keys)
+    parts = set(combo.split("+")) if combo else set()
+    if combo in DENY_KEYS or "f9" in parts or combo == "alt" or (combo.startswith("alt+") and combo not in ("alt+tab",)):
+        return (f"Refused in {app} (real money): {combo} opens trading menus/dialogs (new order / depth of market / one-click "
                 "panel / algo trading / options).")
     title = _title(top)
-    if not _class(top).startswith("MetaQuotes::MetaTrader") and app.startswith("MetaTrader") and combo != "esc":
+    if not _class(top).startswith("MetaQuotes::MetaTrader") and app in ("MetaTrader 5", "MetaTrader 4", "cTrader") and combo != "esc":
         if not title or DENY_DIALOG.search(title):
             return (f"Refused in {app}: the '{title or 'untitled'}' window deals with orders, accounts or trading "
                     "settings - only key esc (to close it) is allowed there.")

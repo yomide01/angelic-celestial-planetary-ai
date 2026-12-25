@@ -102,13 +102,21 @@ def engine() -> FaceEngine:
 def open_camera():
     """The webcam at the best picture it has (up to 1280x720), or None. Call with _cam_lock held."""
     import cv2
-    cam = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    try:
+        cam = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+    except Exception as e:
+        log.warning("camera open failed: %s", e)
+        return None
     if not cam.isOpened():
         cam.release()
         return None
-    cam.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))     # full frame rate at the larger size
-    cam.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-    cam.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
+    for prop, val in ((cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG")),
+                      (cv2.CAP_PROP_FRAME_WIDTH, 1280),
+                      (cv2.CAP_PROP_FRAME_HEIGHT, 720)):
+        try:
+            cam.set(prop, val)
+        except Exception as e:
+            log.debug("camera property %s rejected: %s", prop, e)
     return cam
 
 
@@ -214,43 +222,51 @@ class LiveEyes:
     def _loop(self):
         import cv2
         cam, last_face, retry_at = None, 0.0, 0.0
-        while True:
-            if not (self.enabled and self.should_run()):
-                if cam is not None:
-                    cam.release()
-                    cam, self.running = None, False
-                    log.info("eyes paused")
-                time.sleep(1.0)
-                continue
-            if cam is None:
-                if time.time() < retry_at:
+        try:
+            while True:
+                if not (self.enabled and self.should_run()):
+                    if cam is not None:
+                        cam.release()
+                        cam, self.running = None, False
+                        log.info("eyes paused")
                     time.sleep(1.0)
                     continue
-                with _cam_lock:
-                    cam = open_camera()
                 if cam is None:
-                    self.error = "another app may be using it, or camera access is off in Windows Settings"
-                    cam, retry_at = None, time.time() + 30
+                    if time.time() < retry_at:
+                        time.sleep(1.0)
+                        continue
+                    with _cam_lock:
+                        cam = open_camera()
+                    if cam is None:
+                        self.error = "another app may be using it, or camera access is off in Windows Settings"
+                        cam, retry_at = None, time.time() + 30
+                        continue
+                    self.running, self.error = True, ""
+                    log.info("eyes open (live camera, %dx%d)", cam.get(cv2.CAP_PROP_FRAME_WIDTH), cam.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                ok, frame = cam.read()
+                if not ok:
+                    cam.release()
+                    cam, self.running, retry_at = None, False, time.time() + 10
                     continue
-                self.running, self.error = True, ""
-                log.info("eyes open (live camera, %dx%d)", cam.get(cv2.CAP_PROP_FRAME_WIDTH), cam.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            ok, frame = cam.read()
-            if not ok:
-                cam.release()
-                cam, self.running, retry_at = None, False, time.time() + 10
-                continue
-            now = time.time()
-            with self._cond:
-                self.latest = frame
-                self.history.append((now, _jpg(frame, 80)))
-                self._cond.notify_all()
-            if now - last_face >= 0.5:
-                last_face = now
+                now = time.time()
+                with self._cond:
+                    self.latest = frame
+                    self.history.append((now, _jpg(frame, 80)))
+                    self._cond.notify_all()
+                if now - last_face >= 0.5:
+                    last_face = now
+                    try:
+                        self._see_faces(_fit(frame, 640), now)
+                    except Exception:
+                        log.exception("face check failed")
+                time.sleep(max(0.0, 1.0 / self.fps - (time.time() - now)))
+        finally:
+            if cam is not None:
                 try:
-                    self._see_faces(_fit(frame, 640), now)
+                    cam.release()
                 except Exception:
-                    log.exception("face check failed")
-            time.sleep(max(0.0, 1.0 / self.fps - (time.time() - now)))
+                    pass
+            self.running = False
 
     def _see_faces(self, frame, now):
         faces = engine().faces(frame)
@@ -308,25 +324,23 @@ def grab(frames: int = 1, gap: float = 0.0) -> list:
     end = time.time() + 3
     while live is not None and live.running and time.time() < end:
         time.sleep(0.1)              # a watch that just ended is still closing the camera
-    _cam_lock.acquire()
-    cam = open_camera()
-    if cam is None:
-        _cam_lock.release()
-        raise RuntimeError("the camera isn't available (another app may be using it, or camera access is off in "
-                           "Windows Settings > Privacy > Camera)")
-    out = []
-    try:
-        for _ in range(8):  # let exposure settle
-            cam.read()
-            time.sleep(0.04)
-        for _ in range(frames):
-            ok, f = cam.read()
-            if ok:
-                out.append(f)
-            time.sleep(gap)
-    finally:
-        cam.release()
-        _cam_lock.release()
+    with _cam_lock:
+        cam = open_camera()
+        if cam is None:
+            raise RuntimeError("the camera isn't available (another app may be using it, or camera access is off in "
+                               "Windows Settings > Privacy > Camera)")
+        out = []
+        try:
+            for _ in range(8):  # let exposure settle
+                cam.read()
+                time.sleep(0.04)
+            for _ in range(frames):
+                ok, f = cam.read()
+                if ok:
+                    out.append(f)
+                time.sleep(gap)
+        finally:
+            cam.release()
     if not out:
         raise RuntimeError("the camera returned no picture")
     return out
@@ -400,13 +414,16 @@ def ask_video(ctx, prompt: str, frames: list, still: bytes | None = None, role: 
 
 
 _watch: dict = {}            # the long watch that's going on: {"stop": Event}
+_watch_lock = threading.Lock()
 
 
 def stop_watch() -> bool:
     """End the long watch, if there is one; it still gives its report."""
-    if not _watch:
+    with _watch_lock:
+        ev = _watch.get("stop")
+    if not ev:
         return False
-    _watch["stop"].set()
+    ev.set()
     return True
 
 
@@ -419,8 +436,11 @@ def long_watch(ctx, seconds: float, question: str = "") -> str:
     """Keep the camera open for minutes and really watch: who is there is followed all the time, offline; what is going on
     is looked at by an AI model every so often (at most 12 times, to spare the free allowance). Reports at the end."""
     global live
-    if _watch:
-        return "Error: I'm already on a watch. Use stop_watch first to start another."
+    with _watch_lock:
+        if _watch:
+            return "Error: I'm already on a watch. Use stop_watch first to start another."
+        stop = threading.Event()
+        _watch["stop"] = stop
     seconds = min(seconds, 7200.0)
     hud = ctx.extra.get("hud")
     borrowed = live is not None and live.enabled
@@ -433,9 +453,9 @@ def long_watch(ctx, seconds: float, question: str = "") -> str:
         time.sleep(0.2)
     if not live.running:
         live.enabled = borrowed
+        with _watch_lock:
+            _watch.clear()
         return f"Error: the camera isn't available ({live.error or 'it did not start'})."
-    stop = threading.Event()
-    _watch["stop"] = stop
     ctx.extra["eyes_live"] = live
     threading.Thread(target=_keep_watch, args=(ctx, hud, seconds, question, stop, borrowed), name="long-watch",
                      daemon=True).start()
@@ -454,10 +474,13 @@ def someone_else(faces: list[dict], width: int = 640) -> bool:
 def guard(ctx, seconds: float = 0, again: bool = False) -> str:
     """On guard (guard.py): the camera, the keys and the charger are watched, all on this laptop. again: carried on after a restart."""
     global live
-    if _watch.get("guard"):
-        return "I'm already guarding. Say \"stop guarding\" to end it."
-    if _watch:
-        return "Error: I'm already on a watch. Use stop_watch first to start another."
+    with _watch_lock:
+        if _watch.get("guard"):
+            return "I'm already guarding. Say \"stop guarding\" to end it."
+        if _watch:
+            return "Error: I'm already on a watch. Use stop_watch first to start another."
+        stop = threading.Event()
+        _watch.update(stop=stop, guard=True)
     known = "owner" in engine().known
     seconds = min(float(seconds or 0) or 10 * 3600.0, 12 * 3600.0)
     hud = ctx.extra.get("hud")
@@ -474,8 +497,6 @@ def guard(ctx, seconds: float = 0, again: bool = False) -> str:
     time.sleep(1.5 if seeing else 0)
     img = live.latest if seeing else None
     dark = img is not None and float(img.mean()) < 32
-    stop = threading.Event()
-    _watch.update(stop=stop, guard=True)
     ctx.extra["eyes_live"] = live
     threading.Thread(target=_stand_guard, args=(ctx, hud, seconds, stop, borrowed, allowed, known, again), name="guard", daemon=True).start()
     until = f"{datetime.datetime.now() + datetime.timedelta(seconds=seconds):%H:%M}"
@@ -513,19 +534,19 @@ def _stand_guard(ctx, hud, seconds, stop, borrowed, allowed, known, again):
 def loudly(ring):
     """Sound on and at full volume while it rings, then as it was."""
     try:
-        from .pc_settings import _volume
-        v = _volume()
-        was, muted = v.GetMasterVolumeLevelScalar(), v.GetMute()
-        v.SetMute(0, None)
-        v.SetMasterVolumeLevelScalar(1.0, None)
+        from .pc_settings import volume_call
+        was, muted = volume_call(lambda v: (v.GetMasterVolumeLevelScalar(), v.GetMute()))
+        volume_call(lambda v: (v.SetMute(0, None), v.SetMasterVolumeLevelScalar(1.0, None)))
     except Exception as e:
         log.info("couldn't turn the volume up: %s", e)
         return ring()
     try:
         ring()
     finally:
-        v.SetMasterVolumeLevelScalar(was, None)
-        v.SetMute(muted, None)
+        try:
+            volume_call(lambda v: (v.SetMasterVolumeLevelScalar(was, None), v.SetMute(muted, None)))
+        except Exception:
+            pass
 
 
 def _keep_watch(ctx, hud, seconds, question, stop, borrowed):
