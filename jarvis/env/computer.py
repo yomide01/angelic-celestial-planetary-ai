@@ -22,6 +22,7 @@ import random
 import subprocess
 import sys
 import threading
+import re
 import time
 from ctypes import wintypes
 from pathlib import Path
@@ -537,15 +538,23 @@ def name_at(x: int, y: int) -> str:
     return _uia_name(x, y).split(" | ")[0]
 
 
+def _asks_for(question: str, app: str) -> bool:
+    """"Let Camera access your microphone?" is Windows' own window, but it's the app's question: it stands in the app's way until it is answered."""
+    m = re.match(r"(?:let|allow|do you want to (?:let|allow)) (.{2,40}?) (?:to )?(?:access|use|send|run|make|open|connect)\b.*\?$", question or "", re.I)
+    return bool(m) and m[1].lower() in (app or "").lower()
+
+
 def _mine(h) -> bool:
     """Is this window (or the window this control is in) the app Junior is working in? Its dialogs count too. Store
     apps (Calculator, Photos, Settings...) all live in one Windows host process, so there the window itself counts."""
     t = _state.get("target")
     if not t or not h:
         return False
+    root = user32.GetAncestor(h, 2) or h
+    if user32.GetAncestor(h, 3) == t[0] or _asks_for(_label(h), t[2]):       # a window the app put up, or Windows' question about the app
+        return True
     if _pid_of(h) != t[1]:
         return False
-    root = user32.GetAncestor(h, 2) or h
     return root == t[0] or not _state.get("shared_host")
 
 
@@ -600,7 +609,8 @@ def require_point(x: int, y: int) -> None:
     h = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
     if not _mine(h):
         raise WrongWindow(f"{pos(x, y)} is on '{_label(h)}', not on the app you're working in "
-                          f"({_state['target'][2][:50]}). Nothing was clicked. Take a new screenshot.")
+                          f"({_state['target'][2][:50]}). Nothing was clicked, and the same click will fail again. If that window belongs to your job, "
+                          f"click with window='{_label(h)}'; else close it or move it away first.")
 
 
 def require_focus() -> None:

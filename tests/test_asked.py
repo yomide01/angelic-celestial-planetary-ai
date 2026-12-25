@@ -429,3 +429,50 @@ def test_composing_never_uses_a_model_that_costs_credits():
     from jarvis.hud import acemusic
     step = acemusic._STEP % '"a song"'
     assert step.index("ACE-?Step") < step.index("go.click()") and "'signin'" in step and "\\\\" not in step
+
+
+def test_a_picture_of_me_needs_no_camera_app():
+    for t in ("Open my camera and take a picture of me.", "take a selfie", "Junior, take my picture", "take a photo of us", "snap a quick pic of me now"):
+        hit = instant.find(t)
+        assert hit and hit[0] is instant._photo, t
+    for t in ("take a picture of the screen", "open my camera", "take a picture of me and send it to Mary", "how do I take a picture"):
+        hit = instant.find(t)
+        assert not hit or hit[0] is not instant._photo, t
+
+
+def test_a_photo_is_the_sharpest_moment_and_is_kept(monkeypatch, tmp_path):
+    from pathlib import Path
+    from types import SimpleNamespace as N
+    from jarvis.tools import eyes
+    blur, sharp = np.full((90, 160, 3), 90, np.uint8), np.full((90, 160, 3), 90, np.uint8)
+    sharp[::2] = 200
+    kept = []
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(eyes, "grab", lambda n, gap: [blur, blur, sharp, blur, blur])
+    monkeypatch.setattr(eyes, "_jpg", lambda img, q: kept.append(img) or b"jpg")
+    out = eyes.photo(N(extra={}))
+    assert kept[0] is sharp and out.startswith("Took the photo") and len(list((tmp_path / "Pictures" / "Camera Roll").glob("Junior *.jpg"))) == 1
+
+
+def test_windows_question_about_the_app_is_the_apps_own():
+    from jarvis.env import computer
+    assert computer._asks_for("Let Camera access your microphone?", "Camera") and computer._asks_for("Allow Voice Recorder to use your microphone?", "Voice Recorder")
+    for q in ("Let Zoom access your camera?", "Camera", "Do you want to save changes?", ""):
+        assert not computer._asks_for(q, "Camera")
+
+
+def test_a_song_whose_page_loads_slowly_is_tried_once_more(monkeypatch):
+    import queue
+    import threading
+    from types import SimpleNamespace as N
+    from jarvis.hud import acemusic
+    monkeypatch.setattr(acemusic, "load", lambda page: None)
+    monkeypatch.setattr(threading, "Timer", lambda s, go: N(start=go))
+    said, kept = [], []
+    sp = N(say=said.append, _stop=N(is_set=lambda: False), play_page=lambda *a: "silent")
+    hud = N(jobs=queue.Queue(), emit=lambda **e: None, speaker=sp, memory=N(add_message=lambda who, t: kept.append(t)))
+    songs.perform(hud, {"song": {"title": "Joy", "lyrics": "la"}, "style": "pop", "text": "", "pcm": None, "page": {"page": "p", "seconds": 9}, "quit": threading.Event()})
+    again = hud.jobs.get_nowait()
+    assert again["second"] and not kept
+    songs.perform(hud, again)
+    assert hud.jobs.empty() and "didn't play" in kept[0]

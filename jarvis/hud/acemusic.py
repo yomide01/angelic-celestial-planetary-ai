@@ -196,7 +196,7 @@ def _refill() -> float:
 _NOW = "(()=>{const a=document.querySelector('audio');return a?{t:a.currentTime,on:!a.paused&&!a.ended,ended:a.ended}:null})()"
 # the page's own Play button; the sound comes up from silence, so he starts like a singer and not like a switch
 _PRESS = """(()=>{const b=[...document.querySelectorAll('main button')].find(b=>b.getAttribute('aria-label')==='Play'),a=document.querySelector('audio');
-if(!b||!a)return false;let v=0;a.addEventListener('playing',()=>{if(v)return;a.volume=0;const up=setInterval(()=>{v=Math.min(1,v+0.05);a.volume=v;if(v>=1)clearInterval(up)},80)});
+if(!b||!a)return false;if(!a.paused)return true;let v=0;a.addEventListener('playing',()=>{if(v)return;a.volume=0;const up=setInterval(()=>{v=Math.min(1,v+0.05);a.volume=v;if(v>=1)clearInterval(up)},80)});
 b.click();return true})()"""
 _PAUSE = "(()=>{const a=document.querySelector('audio');if(a)a.pause()})()"
 
@@ -210,7 +210,7 @@ def load(page: str):
     try:
         b = JuniorBrowser(player=True)
         b.open(page)
-        for i in range(30):                              # the sound is there before he announces it (at most 12 seconds; then it goes on loading)
+        for _ in range(80):                              # the sound is there before he announces it (at most 32 seconds; then it goes on loading)
             if (b.js("(()=>{const a=document.querySelector('audio');if(!a)return 0;if(a.preload!=='auto')a.preload='auto';return a.readyState})()", 5) or 0) >= 3:
                 break
             time.sleep(0.4)
@@ -251,9 +251,9 @@ def play(browser, seconds: float, stopped, level=lambda v: None, begins=lambda: 
             level(loud())
             time.sleep(0.08)
     began = False
-    for _ in range(3):
-        browser.js(_PRESS, 5)
-        for _ in range(20):
+    for _ in range(4):                                   # (up to 48 seconds: on a slow hotspot the first sound takes its time)
+        browser.js(_PRESS, 5)                            # never a second press while it loads: that would be Pause
+        for _ in range(30):
             now = browser.js(_NOW, 5) or {}
             if stopped() or now.get("on") and now.get("t", 0) > 0.05:
                 break

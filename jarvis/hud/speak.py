@@ -110,6 +110,11 @@ class Speaker:
             import miniaudio  # noqa: F401
         except Exception as e:
             log.info("voice not loaded early: %s", e)
+        try:
+            from . import offline_voice
+            offline_voice.raw("Yes.")           # made, not played: the first words without internet come at once
+        except Exception as e:
+            log.info("offline voice not loaded early: %s", e)
 
     def stop(self):
         self._stop.set()
@@ -562,6 +567,17 @@ class Speaker:
         return e
 
     def _offline(self, text: str):
+        """Without internet: the Windows voice, smoothed (offline_voice.py); straight from Windows only if that fails."""
+        try:
+            from . import naija, offline_voice
+            made = offline_voice.make(naija.spoken(text), self.offline_voice, self.offline_rate, self._stop.is_set)
+            if made is not None and not self._stop.is_set():
+                self._play(*made)
+            return
+        except Exception as e:
+            log.info("smoothed offline voice failed (%s: %s); using it as it is", type(e).__name__, str(e)[:100])
+        if self._stop.is_set():
+            return
         try:
             import comtypes
             comtypes.CoInitialize()

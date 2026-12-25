@@ -652,15 +652,41 @@ def check_owner(ctx) -> bool | None:
     return seen
 
 
+def photo(ctx, count: int = 1) -> str:
+    """A photo with his own eyes: no app, no clicking. It stays on this laptop."""
+    import os
+    from pathlib import Path
+
+    import cv2
+    hud = ctx.extra.get("hud")
+    if hud is not None:
+        hud.speaker.say("Smile! Three, two, one.")
+    count = max(1, min(int(count or 1), 5))
+    folder = Path.home() / "Pictures" / "Camera Roll"
+    folder.mkdir(parents=True, exist_ok=True)
+    shots = grab(5 * count, 0.08 if count == 1 else 0.25)
+    saved = []
+    for i in range(0, len(shots), 5):                                    # of each five the sharpest: nobody holds quite still
+        best = max(shots[i:i + 5], key=lambda f: cv2.Laplacian(cv2.cvtColor(_fit(f, 640), cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
+        path = folder / f"Junior {datetime.datetime.now():%Y-%m-%d %H-%M-%S}{f' {len(saved) + 1}' if count > 1 else ''}.jpg"
+        path.write_bytes(_jpg(best, 95))                                 # (imwrite can't write a path with an accent in it)
+        saved.append(path)
+    if hud is not None:
+        os.startfile(saved[-1])
+    dark = float(np.mean(cv2.cvtColor(shots[-1], cv2.COLOR_BGR2GRAY))) < 35
+    return (f"Took {'the photo' if len(saved) == 1 else f'{len(saved)} photos'} and saved {'it' if len(saved) == 1 else 'them'} in Pictures, Camera Roll: {saved[-1].name}. It's open on the screen."
+            + (" It's quite dark: more light would help." if dark else ""))
+
+
 @tool("eyes",
-      "Junior's eyes: live video from the laptop camera. look = answer `question` about what it sees right now; watch = live video for `seconds`: "
+      "Junior's eyes: live video from the laptop camera. photo = take a picture / selfie of the user (saved and shown; never the Camera app for that; `seconds` = how many photos). look = answer `question` about what it sees right now; watch = live video for `seconds`: "
       "up to 10 for a quick look at a movement, longer (e.g. 300 = 5 minutes, up to 2 hours) KEEPS WATCHING in the background "
       "and reports at the end. Use it whenever the user asks what you see, what they're doing / holding / wearing, 'look at "
       "this', 'who's here', 'keep watch of me'. guard = all night (`seconds` optional): warn and sound a SIREN when somebody other than the owner comes near or touches "
       "the laptop: for 'alert / wake me if someone comes', 'be my CCTV', 'watch my things while I sleep'. Never promise an alert without it. The camera is off otherwise. Also: stop_watch (end a long watch now, with its "
       "report); who (offline: who is at the laptop); learn_face (name defaults to the owner); forget_face; faces (list "
       "learned faces); close / open.",
-      {"action": {"type": "string", "enum": ["look", "watch", "guard", "who", "learn_face", "forget_face", "faces",
+      {"action": {"type": "string", "enum": ["look", "photo", "watch", "guard", "who", "learn_face", "forget_face", "faces",
                                              "close", "open", "stop_watch"]},
        "question": {"type": "string"}, "name": {"type": "string", "description": "for learn/forget; default owner"},
        "seconds": {"type": "number", "description": "for watch: how long, default 4"}},
@@ -676,6 +702,8 @@ def eyes(ctx, action: str, question: str = "", name: str = "", seconds: float = 
                     "battery and keeps your privacy). Just ask 'what do you see?' any time.")
         live.enabled = action == "open"
         return "Eyes open: I'm watching through the camera." if live.enabled else "Eyes closed: the camera is off."
+    if action == "photo":
+        return photo(ctx, int(seconds) if seconds and seconds != 4 else 1)
     if action == "stop_watch":
         return "Okay, the watch is ending; the report comes in a moment." if stop_watch() else "I'm not on a long watch right now."
     if action == "guard":

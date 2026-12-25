@@ -367,6 +367,14 @@ def _make(run, m):
     return f"Made the {'file' if file else 'folder'} {path.name} in {where.name}." if path.exists() else None
 
 
+def _photo(run, m):
+    """"Open my camera and take a picture of me": he has eyes of his own; the Camera app only stands in the way."""
+    out = run("eyes", {"action": "photo"})
+    if out.startswith("Took"):
+        return out
+    return "I couldn't take the picture: " + re.sub(r"^(?:Error: )?(?:\w+Error: )?", "", out)[:240]
+
+
 def _look(run, m):
     want = m.group("look").lower()
     out = run("pc_settings", {"what": "my_panel", "action": {"black": "dark", "white": "light"}.get(want, want)})
@@ -393,6 +401,8 @@ RULES: list[tuple[str, object]] = [
      r"using|thinking|working|on|with))*|(?:which|what)(?:'s| is| are)? (?:the )?(?:your |ur )?(?:current )?(?:ai |language )?(?:model|brain|"
      r"llm)s?(?: (?:do you use|do you run on|are you|you use|you are using|you're using|you run on|you're on))?(?: (?:right )?now)?|"
      r"what (?:are you running on|do you run on|powers you))", _model),
+    (r"(?:(?:open|turn on|start|use) (?:up )?(?:my |the |your )?(?:camera|webcam)(?: app)?,? (?:and |to |then )+)?(?:take|snap|capture|shoot|get|click)(?: me)? (?:an? |another |one |my |some )?(?:new |nice |quick |good )?"
+     r"(?:picture|photo|selfie|pic|snapshot|photograph)(?: (?:of|for|with) (?:me|us|myself|my face))?(?: (?:with|using|on|from) (?:my |the |your )?(?:camera|webcam|laptop))?(?: (?:right )?now)?|snap me", _photo),
     (r"stop (?:watching|the watch|your watch|guarding(?: my (?:laptop|room))?|the guard)(?: (?:me|us|the room|the door|my laptop))?|(?:end|cancel) the (?:watch|guard)|"
      r"(?:i'?m|i am) (?:back|awake|up)(?: now)?,? (?:you can )?stop (?:guarding|watching)", _stop_watch),
     (rf"(?:what(?:'s| is)?|check) {MY}(?:storage|disk space|free space)(?: (?:like|left|status))?", _disk),

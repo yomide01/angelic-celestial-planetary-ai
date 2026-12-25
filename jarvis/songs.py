@@ -353,11 +353,15 @@ def perform(hud, job: dict):
     page = job.get("page")
     from .hud import acemusic
     stage = acemusic.load(page["page"]) if page else None                    # out of sight, and before he speaks: then he starts singing at once
+    again = None
     try:
-        _perform(hud, job, song, who, title, page, stage)
+        again = _perform(hud, job, song, who, title, page, stage)
     finally:
         if stage is not None:
             stage.close()
+    if again and not job.get("second"):                                       # the internet was too slow for it: the song is there, so once more, a little later
+        import threading
+        threading.Timer(20, lambda: job["quit"].is_set() or hud.jobs.put({**job, "second": True})).start()
 
 
 def _perform(hud, job: dict, song: dict, who: str, title: str, page: dict | None, stage):
@@ -370,6 +374,9 @@ def _perform(hud, job: dict, song: dict, who: str, title: str, page: dict | None
     how = hud.speaker.play_page(stage, page["seconds"], re.sub(r"\[[^\]]*\]", "", str(song.get("lyrics") or "")), moves, pace) if page else ""
     if page and how != "silent":
         said = f"[sang the recorded song \"{title}\"" + (f" for {who}" if who else "") + (", all of it" if how == "all" else ", stopped before the end") + f"; it can be heard again at {page['page']}]"
+    elif page and not job.get("second"):
+        hud.speaker.say("My song is loading slowly. I'll try again in a moment.")
+        return True
     elif page:
         said = f"[the song \"{title}\" is recorded, but its page didn't play]"
         hud.emit(type="reply", text=f"Its page didn't start playing. You can hear it here: {page['page']}")
@@ -380,6 +387,7 @@ def _perform(hud, job: dict, song: dict, who: str, title: str, page: dict | None
         got = feel(song.get("artist") or "")
         said = "[" + hud.speaker.sing(song["lyrics"], got[0] if got else job["style"], str(song.get("delivery") or "auto"), beatbox=song.get("beatbox") is True, like=got[2] if got else None) + "]"
     hud.memory.add_message("assistant", said)
+    return False
 
 
 def said_after(song: dict, result: str, text: str) -> str:
