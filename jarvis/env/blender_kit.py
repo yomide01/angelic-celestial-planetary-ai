@@ -619,6 +619,14 @@ def _run_script(script):
     return True
 
 
+def _something_moves():
+    """Keyframes, drivers or physics anywhere? A still scene has 250 frames too: they'd all be rendered, for hours, all the same."""
+    sc = bpy.context.scene
+    return bool(sc.get("kit_anim") or len(bpy.data.actions) or sc.rigidbody_world or any(
+        o.animation_data and o.animation_data.drivers or any(m.type in ("CLOTH", "FLUID", "SOFT_BODY", "PARTICLE_SYSTEM", "OCEAN", "WAVE", "BUILD", "NODES",
+                                                                       "DYNAMIC_PAINT") for m in o.modifiers) for o in sc.objects))
+
+
 def main():
     sc = None
     if job.get("base"):
@@ -672,6 +680,9 @@ def main():
         else:
             bpy.ops.wm.usd_export(filepath=out)
         report["files"].append(out)
+    if job.get("frames_to") and not _something_moves():
+        report["error"] = "nothing moves in this scene, so there's no video to make. Use animate() in the script"
+        return
     if job.get("picture") or job.get("frames_to"):
         setup(job.get("width", 640), job.get("height", 360), job.get("samples", 32))
         if job.get("picture"):

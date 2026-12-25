@@ -3,6 +3,7 @@ Windows Settings page, Wi-Fi / Bluetooth / airplane / night light pages, and med
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 
 from . import tool
@@ -19,6 +20,8 @@ PAGES = {
     "accounts": "yourinfo", "vpn": "network-vpn", "hotspot": "network-mobilehotspot", "about": "about",
     "startup apps": "startupapps", "multitasking": "multitasking", "projector": "project",
 }
+ASKED = {"unmute": r"unmute", "mute": r"mute|silen", "down": r"down|quiet|soft|low|decreas|reduc|dim|dark|less",
+         "up": r"up|loud|rais|increas|high|brighte|more", "get": r"status|current|level|check|read|show"}
 
 
 def _volume():
@@ -75,8 +78,19 @@ def _key(vk: int):
        "page": {"type": "string", "description": "for open_settings"}},
       ["what"], group="pc")
 def pc_settings(ctx, what: str, action: str = "get", level: int | None = None, step: int = 10, page: str = ""):
-    action = (action or "get").lower().replace(" ", "_")
-    step = max(1, min(int(step or 10), 100))
+    action = (action or "get").lower().strip().replace(" ", "_")
+    try:
+        step = max(1, min(abs(int(step or 10)), 100))
+    except (TypeError, ValueError):
+        return f"Error: step must be a whole number, not {step!r}."
+    if what in ("volume", "brightness"):
+        known = ("get", "set", "up", "down") + (("mute", "unmute") if what == "volume" else ())
+        if action not in known:          # "louder", "turn it down": clear enough; anything else is said, not passed over
+            action = next((a for a, words in ASKED.items() if a in known and re.search(words, action)), action)
+        if action not in known:
+            return f"Error: I don't know the {what} action {action!r}; use {', '.join(known)}. Nothing was changed."
+        if action == "set" and level is None:
+            return "Error: set needs level (0-100). Nothing was changed."
     if what == "my_panel":
         hud = ctx.extra.get("hud")
         look = "dark" if "dark" in action or "black" in action else "light" if "light" in action or "white" in action else \

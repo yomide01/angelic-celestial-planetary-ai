@@ -205,7 +205,8 @@ if r.returncode or not out.is_file(): out.unlink(missing_ok=True); stop("it coul
 size, now = out.stat().st_size / 1e6, about(out)[0]
 if abs(now - long) > max(1.5, long * 0.03): stop(f"{out} is {now:.0f} s long, the original {long:.0f} s.")
 if mb and size > mb: stop(f"{out} is {size:.1f} MB, more than the {mb:g} MB asked for.")
-print(f"Made {out}: {size:.1f} MB (was {f.stat().st_size / 1e6:.1f} MB), {now:.0f} s.")""")),
+def big(n): return f"{n / 1e6:.1f} MB" if n >= 1e6 else f"{n / 1e3:.0f} KB"
+print(f"Made {out}: {big(out.stat().st_size)} (was {big(f.stat().st_size)}), {now:.0f} s.")""")),
     "record_screen": ("film the screen for some seconds, without sound (saved in Videos)", {"seconds": "1-60, default 15"}, _py(r"""
 import imageio_ffmpeg, time
 n = int(o.get("seconds") or 15)
@@ -216,7 +217,7 @@ r = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-hide_banner", "-loglevel"
 if r.returncode or not out.is_file() or not out.stat().st_size: stop("nothing was recorded: " + r.stderr.decode("utf-8", "replace")[-200:])
 print(f"Recorded {n} s of the screen, no sound: {out} ({out.stat().st_size / 1e6:.1f} MB).")""")),
     # ── internet data ──
-    "data_days": ("internet data used per day, per network (for a phone hotspot or a data plan)", {"days": "how many days back, default 7"}, WINRT + r"""
+    "data_days": ("how much internet data was used today, yesterday, this week: per day and per network (for a phone hotspot or a data plan)", {"days": "how many days back, default 7"}, WINRT + r"""
 $k = if ($o.days) { "$($o.days)" -as [int] } else { 7 }; if (-not $k -or $k -lt 1 -or $k -gt 60) { 'Error: days is 1 to 60.'; exit }
 [void][Windows.Networking.Connectivity.NetworkInformation,Windows.Networking.Connectivity,ContentType=WindowsRuntime]; $st = New-Object Windows.Networking.Connectivity.NetworkUsageStates
 $from = [DateTimeOffset](Get-Date).Date.AddDays(1-$k); $sum = @{}; $bad = 0; $day = @{}

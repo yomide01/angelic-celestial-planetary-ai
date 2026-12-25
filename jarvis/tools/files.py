@@ -175,7 +175,7 @@ def find_files(ctx, name: str, root: str = "~", max_results: int = 40):
         # swallowed extra words ("open saas 2.0" still finds "SaaS 2.0")
         return q in k or (len(k) >= 4 and k in q and len(k) >= 0.4 * len(q))
 
-    found, seen_dirs, deadline = [], [], time.time() + 25
+    found, seen_dirs, seen_files, deadline = [], [], [], time.time() + 25
     home = Path.home()
     first = [home / d for d in ("Desktop", "Documents", "Downloads", "OneDrive", "Pictures", "Videos", "Music")]
     roots = [p for p in first if p.exists() and str(p).lower().startswith(str(base).lower())] + [base]
@@ -188,6 +188,8 @@ def find_files(ctx, name: str, root: str = "~", max_results: int = 40):
             done.add(dirpath.lower())
             dirnames[:] = [d for d in dirnames if d.lower() not in SKIP_DIRS and not d.startswith(".")]
             seen_dirs.extend((d, dirpath) for d in dirnames[:200])
+            if len(seen_files) < 20000:
+                seen_files.extend((n, dirpath) for n in filenames[:200])
             for n in dirnames + filenames:
                 if hit(n):
                     p = os.path.join(dirpath, n)
@@ -202,9 +204,11 @@ def find_files(ctx, name: str, root: str = "~", max_results: int = 40):
     names = {}
     for d, parent in seen_dirs[:60000]:
         names.setdefault(_norm(d), os.path.join(parent, d))
+    for n, parent in seen_files:                       # "shoping list" is "Shopping list.txt": the ending wasn't said
+        names.setdefault(_norm(n if "." in name else os.path.splitext(n)[0]), os.path.join(parent, n))
     close = difflib.get_close_matches(q, list(names), n=6, cutoff=0.6) if q else []
     if close:
-        return (f"No exact match for {name!r}. Closest folders (the name may have been misheard):\n"
+        return (f"No exact match for {name!r}. Closest names (it may have been misheard):\n"
                 + "\n".join(names[c] for c in close))
     return f"No matches for {name!r} under {base}."
 
@@ -339,6 +343,10 @@ def _seven(src: Path, dst: Path) -> str:
 def zip_files(ctx, action: str, source: str, destination: str = ""):
     from ..core import runtime
     from .documents import free_name
+    action = str(action or "").strip().lower()
+    action = {"extract": "unzip", "unpack": "unzip", "decompress": "unzip", "compress": "zip", "pack": "zip"}.get(action, action)
+    if action not in ("zip", "unzip"):               # ("extract" used to zip the archive once more)
+        return f"Error: there's no action {action!r}: use zip or unzip."
     items = list(dict.fromkeys(resolve(s) for s in source.split("|") if s.strip()))
     missing = [str(p) for p in items if not p.exists()]
     if missing or not items:

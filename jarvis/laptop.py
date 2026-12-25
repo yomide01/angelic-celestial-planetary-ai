@@ -31,6 +31,10 @@ $audio = @(Get-CimInstance Win32_SoundDevice | ForEach-Object { $_.Name })
 $ram = @(Get-CimInstance Win32_PhysicalMemory | ForEach-Object { "$([math]::Round($_.Capacity/1GB))GB $($_.Speed)MHz $($_.Manufacturer)".Trim() })
 $design = (Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData | Select-Object -First 1).DesignedCapacity
 $full = (Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity | Select-Object -First 1).FullChargedCapacity
+if (-not $design) {   # many laptops leave that class empty; Windows' own battery report still knows
+  $f = "$env:TEMP\junior_battery_$PID.xml"; powercfg /batteryreport /xml /output $f | Out-Null
+  if (Test-Path $f) { [xml]$x = Get-Content $f; [IO.File]::Delete($f); $b = @($x.BatteryReport.Batteries.Battery)[0]
+    if ([int]$b.DesignCapacity) { $design = [int]$b.DesignCapacity; if (-not $full) { $full = [int]$b.FullChargeCapacity } } } }
 $screens = @(Get-CimInstance Win32_VideoController | Where-Object CurrentHorizontalResolution | ForEach-Object { "$($_.CurrentHorizontalResolution)x$($_.CurrentVerticalResolution)" })
 [pscustomobject]@{
   manufacturer = $cs.Manufacturer; model = $cs.Model
@@ -153,7 +157,9 @@ def network() -> str:
         if ips:
             lines.append(f"{name}: {', '.join(ips)} ({st.speed} Mbps)")
     io = psutil.net_io_counters()
-    lines.append(f"Since boot: {io.bytes_recv / 2**30:.2f} GB down, {io.bytes_sent / 2**30:.2f} GB up")
+    # the adapter counts from zero again after sleep or a reconnect: "since boot" once said 0.03 GB on a day that had used 3
+    lines.append(f"Since the network adapter last started (not since boot): {io.bytes_recv / 2**30:.2f} GB down, {io.bytes_sent / 2**30:.2f} GB up. "
+                 "For the real use per day: windows_skills data_days.")
     return "\n".join(lines)
 
 
@@ -192,16 +198,27 @@ def _reg(key, name):
 
 def startup_items() -> str:
     rows = []
-    for hive, label in ((winreg.HKEY_CURRENT_USER, "HKCU"), (winreg.HKEY_LOCAL_MACHINE, "HKLM")):
+    run = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+    def off(hive, box: str, name: str) -> str:
+        """Task Manager keeps a switched-off program in the list and notes "off" here (an odd first number)."""
         try:
-            key = winreg.OpenKey(hive, r"Software\Microsoft\Windows\CurrentVersion\Run")
+            with winreg.OpenKey(hive, rf"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\{box}") as key:
+                state = _reg(key, name)
+            return "  (switched OFF: it doesn't start)" if state and state[0] % 2 else ""
+        except OSError:
+            return ""
+    for hive, label, path, box in ((winreg.HKEY_CURRENT_USER, "HKCU", run, "Run"), (winreg.HKEY_LOCAL_MACHINE, "HKLM", run, "Run"),
+                                   (winreg.HKEY_LOCAL_MACHINE, "HKLM 32-bit", run.replace("Software", r"Software\WOW6432Node", 1), "Run32")):
+        try:
+            key = winreg.OpenKey(hive, path)
             for i in range(winreg.QueryInfoKey(key)[1]):
                 name, value, _ = winreg.EnumValue(key, i)
-                rows.append(f"[{label}] {name}: {value}")
+                rows.append(f"[{label}] {name}: {value}{off(hive, box, name)}")
         except OSError:
             pass
-    for folder in (Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs\Startup",
-                   Path(os.environ.get("PROGRAMDATA", "")) / r"Microsoft\Windows\Start Menu\Programs\Startup"):
+    for hive, folder in ((winreg.HKEY_CURRENT_USER, Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs\Startup"),
+                         (winreg.HKEY_LOCAL_MACHINE, Path(os.environ.get("PROGRAMDATA", "")) / r"Microsoft\Windows\Start Menu\Programs\Startup")):
         if folder.exists():
-            rows += [f"[Startup folder] {f.name}" for f in folder.iterdir() if f.name != "desktop.ini"]
+            rows += [f"[Startup folder] {f.name}{off(hive, 'StartupFolder', f.name)}" for f in folder.iterdir() if f.name != "desktop.ini"]
     return "\n".join(rows) or "No startup programs found."

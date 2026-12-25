@@ -51,10 +51,20 @@ cases = {
     "2026-12-24 09:00": datetime(2026, 12, 24, 9, 0),
     "24/12 8am": datetime(2026, 12, 24, 8, 0),
     "noon": (now + timedelta(days=1)).replace(hour=12, minute=0),
+    # a date with the month's name was once taken for today
+    "25th December 3pm": datetime(2026, 12, 25, 15, 0),
+    "december 25 at 9": datetime(2026, 12, 25, 9, 0),
+    "3pm on the 25th of december 2027": datetime(2027, 12, 25, 15, 0),
+    "by 12 december": datetime(2027, 12, 12, 9, 0),
+    "may 5, 10:30": datetime(2027, 5, 5, 10, 30),
+    "christmas 8am": datetime(2026, 12, 25, 8, 0),
+    "new year's day 10am": datetime(2027, 1, 1, 10, 0),
+    "the 28th at 7pm": datetime(2026, 12, 28, 19, 0),
+    "next week 3pm": datetime(2026, 12, 28, 15, 0),
 }
 bad = {k: (W.parse(k, now), v) for k, v in cases.items() if W.parse(k, now) != v}
 check(f"{len(cases)} ways of saying a time", not bad, bad)
-for vague in ("10", "later", "soon"):
+for vague in ("10", "later", "soon", "yesterday 5pm", "2 hours ago"):
     try:
         W.parse(vague, now)
         check(f"'{vague}' is refused as unclear", False)
@@ -96,6 +106,9 @@ s2.catch_up()
 check("one due while Junior was off fires as missed", ("while off", True) in fired, fired)
 check("one over a day late is marked missed, not fired", not any(t == "old one" for t, _ in fired) and
       any(r["text"] == "old one" for r in [dict(x) for x in s2._db.execute("select * from items where status='missed'")]))
+
+sat = s.add("alarm", "work", datetime(2027, 1, 2, 6, 0), repeat="weekdays")
+check("a weekdays alarm never starts on a Saturday", datetime.fromtimestamp(sat["due"]) == datetime(2027, 1, 4, 6, 0))
 
 print("battery")
 alerts = []
@@ -172,4 +185,5 @@ check("battery status", "Battery" in res and "warn at" in res, res)
 
 print()
 print("All checks passed." if not FAILS else f"{len(FAILS)} FAILED: " + ", ".join(FAILS))
+sys.stdout.flush()              # os._exit throws away what a pipe hasn't got yet
 os._exit(1 if FAILS else 0)

@@ -49,6 +49,8 @@ class Scheduler:
             raise ValueError(f"kind must be one of {KINDS}")
         if not when_.valid_repeat(repeat) or _NEVER.match(repeat or ""):
             raise ValueError("repeat must be none, hourly, daily, weekdays, weekly or 'every N minutes/hours'")
+        while (repeat or "").lower().strip() == "weekdays" and due.weekday() >= 5:     # "weekdays at 8" said on a Friday starts on Monday
+            due += timedelta(days=1)
         with self._lock, self._db:
             cur = self._db.execute("insert into items (kind, text, due, repeat, created) values (?,?,?,?,?)",
                                    (kind, text.strip(), due.timestamp(), (repeat or "none").lower(), time.time()))

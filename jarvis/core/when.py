@@ -73,8 +73,45 @@ def _clock(text: str) -> tuple[int, int] | None:
     return best
 
 
+MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+_MONTH = (r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)")
+_YEAR = r"(?:,?\s+(20\d\d))?\b"
+MONTH_DAY = re.compile(rf"\b{_MONTH}\.?\s+(?:the\s+)?(\d{{1,2}})(?:st|nd|rd|th)?(?!\d|:|\s*[ap]m\b){_YEAR}")            # "december 25"
+DAY_MONTH = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?\s+{_MONTH}\b\.?{_YEAR}")                                # "25th of december 2026"
+FEASTS = ((r"\bchristmas eve\b", 12, 24), (r"\bboxing day\b", 12, 26), (r"\b(?:christmas|xmas)\b", 12, 25),
+          (r"\bnew year'?s? eve\b", 12, 31), (r"\bnew year\b|\bnew year'?s day\b", 1, 1))
+
+
+def _next(day: int, month: int, now: datetime) -> datetime:
+    """This day of the year, the next time it comes round (today counts)."""
+    d = datetime(now.year, month, day)
+    return d if d.date() >= now.date() else d.replace(year=now.year + 1)
+
+
+def _named(t: str, now: datetime) -> datetime | None:
+    """"25th December", "Dec 25 2026", "the 28th", "Christmas": without this they were read as today."""
+    m, n = MONTH_DAY.search(t), DAY_MONTH.search(t)
+    if m or n:
+        day, month, year = (int(m[2]), m[1], m[3]) if m else (int(n[1]), n[2], n[3])
+        month = MONTHS.index(month[:3]) + 1
+        return datetime(int(year), month, day) if year else _next(day, month, now)
+    for words, month, day in FEASTS:
+        if re.search(words, t):
+            return _next(day, month, now)
+    m = re.search(r"\bthe (\d{1,2})(?:st|nd|rd|th)\b", t)
+    if m and 1 <= int(m[1]) <= 31:
+        d = datetime.combine(now.date(), datetime.min.time())
+        while d.day != int(m[1]):
+            d += timedelta(days=1)
+        return d
+    return None
+
+
 def _date(text: str, now: datetime) -> datetime | None:
     t = text.lower()
+    named = _named(t, now)
+    if named:
+        return named
     m = re.search(r"\b(\d{4})-(\d{1,2})-(\d{1,2})", t)
     if m:
         return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)))
@@ -98,6 +135,8 @@ def _date(text: str, now: datetime) -> datetime | None:
             if ahead == 0 or "next" in t:
                 ahead = ahead or 7
             return datetime.combine((now + timedelta(days=ahead)).date(), datetime.min.time())
+    if "next week" in t:
+        return datetime.combine((now + timedelta(days=7)).date(), datetime.min.time())
     return None
 
 
@@ -106,6 +145,8 @@ def parse(text: str, now: datetime | None = None) -> datetime:
     t = (text or "").strip().lower()
     if not t:
         raise ValueError("no time given")
+    if re.search(r"\b(yesterday|ago|last (night|week|month|year))\b", t):         # "2 hours ago" isn't "in 2 hours"
+        raise ValueError(f"'{text}' has already passed")
     t = re.sub(r"(\d)\s*([ap])\.?\s?m\b\.?", r"\1 \2m", re.sub(r"(\d)\s*e\.?\s?m\b\.?", r"\1 am", t))         # "251 E.M.": how a.m. is often heard
     t = re.sub(r"(?:^|(?<=\b(?:at|by) )|(?<=\bfor ))(\d{1,2})[. ]?([0-5]\d)(?= [ap]m\b|$)(?!\s*(?:%|minutes?|hours?|seconds?))",
                lambda m: f"{int(m[1])}:{m[2]}" if int(m[1]) < 24 else m[0], t)                       # "251", "2.51 am", "2 51": a clock time, no number of minutes
@@ -121,7 +162,7 @@ def parse(text: str, now: datetime | None = None) -> datetime:
             return iso.replace(tzinfo=None)
     except ValueError:
         pass
-    day, clock = _date(t, now), _clock(t)
+    day, clock = _date(t, now), _clock(DAY_MONTH.sub(" ", MONTH_DAY.sub(" ", t)))        # the 12 in "by 12 december" is no clock time
     if day is None and clock is None:
         raise ValueError(f"couldn't tell when '{text}' is (try 'in 20 minutes', '6:30pm', 'tomorrow 7am' or "
                          "'2026-12-24 09:00')")

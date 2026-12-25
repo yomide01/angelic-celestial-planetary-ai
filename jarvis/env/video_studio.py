@@ -540,8 +540,9 @@ def edit(clips: list[dict], out: Path, shape: str = "16:9", transition: str = "c
         draft = work / "draft.mp4"
         (work / "film.txt").write_text(";\n".join(chain), encoding="utf-8")       # in a file: many clips are too long for a command line
         slow = max(1800, total * 15)
+        # yuv420p is asked for by name: transitions work in 4:4:4, which most phones and Windows' own player can't show
         run([*inputs, "-/filter_complex", "film.txt", "-map", "[vid]", "-map", "[snd]", "-c:v", "libx264", "-preset", "veryfast", "-crf", 18,
-             "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", draft], cwd=work, timeout=slow)
+             "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-t", f"{total:.3f}", draft], cwd=work, timeout=slow)
         # second pass: captions on the finished timing, music under the voice, even loudness, a soft ending
         filt, extra, spoken = [], [], []
         if captions:
@@ -560,7 +561,7 @@ def edit(clips: list[dict], out: Path, shape: str = "16:9", transition: str = "c
         else:
             filt.append(f"[0:a]{fade},loudnorm=I=-15:TP=-1.5:LRA=11[a]")
         run(["-i", draft, *extra, "-filter_complex", ";".join(filt), "-map", "[v]" if captions and spoken else "0:v", "-map", "[a]",
-             *(["-c:v", "libx264", "-preset", "veryfast", "-crf", 20] if captions and spoken else ["-c:v", "copy"]), "-c:a", "aac", "-b:a", "192k",
+             *(["-c:v", "libx264", "-preset", "veryfast", "-crf", 20, "-pix_fmt", "yuv420p"] if captions and spoken else ["-c:v", "copy"]), "-c:a", "aac", "-b:a", "192k",
              "-ar", 48000, "-movflags", "+faststart", "-t", f"{total:.3f}", out.resolve()], cwd=work, timeout=slow)
         return {**probe(out), "expected": total, "spoken": len(spoken), "clips": len(clips)}
     finally:

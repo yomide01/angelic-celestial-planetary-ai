@@ -211,7 +211,8 @@ def _watch(ctx, source: str, question: str, start: float, end: float) -> str:
     if end - start < 0.3:
         return f"Error: nothing to watch between {vs.clock(start)} and {vs.clock(end)} (it's {vs.clock(total)} long)."
     if not said:
-        words = vs.words_of(path, start - off, end - off)
+        # heard from a little before to a little after: cut through a word, "everybody" was heard as "I'm a buddy"
+        words = vs.words_of(path, max(0.0, start - off - 1.5), end - off + 1.5)
         said = [(a + off, b + off, w) for a, b, w in vs.lines(words)]
     said = [x for x in said if x[1] >= start and x[0] <= end]
     ask = question or "Tell what happens from beginning to end: who and what is seen, what they do, text on the screen, the key moments."
@@ -253,13 +254,14 @@ def _clip(source: str, start: float, end: float, output: str) -> str:
         total = vs.probe(path)["seconds"]
     if total and start >= total:
         return f"Error: the video is only {vs.clock(total)} long."
+    short = f" The video ends at {vs.clock(total)}, so the clip does too." if total and end > total + 0.5 else ""
     end = min(end, total) if total else end
     # a fetched part begins at (or, when the site only cuts at certain points, a little before) the asked time
     out = vs.cut(path, start - off, end - off, _out(output, f"{title} {vs.clock(start).replace(':', '.')}-{vs.clock(end).replace(':', '.')}"))
     got = vs.probe(out)
     if abs(got["seconds"] - (end - start)) > 1.5:
         return f"Error: the clip came out {got['seconds']:.1f} s long instead of {end - start:.1f} s ({out})."
-    return f"Clip saved: {out} ({got['seconds']:.1f} s, {got['width']}x{got['height']}, {'with' if got['sound'] else 'no'} sound), from '{title}'."
+    return f"Clip saved: {out} ({got['seconds']:.1f} s, {got['width']}x{got['height']}, {'with' if got['sound'] else 'no'} sound), from '{title}'.{short}"
 
 
 def _clips(clips) -> list[dict]:
@@ -354,6 +356,10 @@ def video(ctx, action: str, source: str = "", question: str = "", start: str = "
           captions: str = "none", music: str = "", title: str = "", look: str = "none", fill: str = "blur"):
     from ..env import video_studio as vs
     DATA.mkdir(exist_ok=True)
+    action = str(action or "").strip().lower()
+    action = {"cut": "clip", "trim": "clip", "join": "edit", "merge": "edit", "combine": "edit", "make": "edit", "play": "open", "about": "info"}.get(action, action)
+    if action not in ("watch", "open", "control", "look", "clip", "edit", "info"):       # (every other word used to mean a full, costly watch)
+        return f"Error: there's no action {action!r}: use watch, open, control, look, clip, edit or info."
     try:
         if action == "control":
             return _control(ctx, (op or "status").lower().replace(" ", "_"), value, x, y)

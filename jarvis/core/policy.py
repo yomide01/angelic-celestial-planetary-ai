@@ -393,7 +393,14 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         return Decision("read" if act.startswith("check") else "change")
     if name == "processes":
         if act in ("end", "kill", "stop") and not _asked_end(a.get("name"), said):
-            return Decision("destructive", ask=f"End the process {a.get('name') or a.get('pid')}?")
+            what = str(a.get("name") or "")
+            if a.get("pid"):                 # a bare number tells the user nothing: say which program it is
+                try:
+                    import psutil
+                    what = f"{psutil.Process(int(a['pid'])).name()} (PID {a['pid']})"
+                except (psutil.Error, ValueError, TypeError):
+                    what = f"PID {a['pid']}"
+            return Decision("destructive", ask=f"End the process {what}?")
         return Decision("read")
     if name == "reminder" or name == "battery_alert":
         return Decision("read" if act in ("list", "status") else "change")

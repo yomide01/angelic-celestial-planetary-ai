@@ -90,7 +90,13 @@ def _see(ctx, picture: str, ask: str) -> str:
 def blender(ctx, action: str, name: str = "scene", script: str = "", keep: bool = False, wanted: str = "", animation: bool = False,
             quality: str = "good", shape: str = "16:9", angle: float | None = None, height: float | None = None, format: str = "glb"):
     from .documents import free_name
-    exe = find()
+    exe, action = find(), str(action or "").strip().lower()
+    action = {"build": "make", "create": "make", "show": "look", "see": "look"}.get(action, action)
+    if action not in ("make", "render", "look", "export", "open", "status"):        # (every other word used to open Blender's window)
+        return f"Error: there's no action {action!r}: use make, render, look, export, open or status."
+    format = str(format or "glb").lower().strip(" .")
+    if action == "export" and format not in ("glb", "stl", "obj"):
+        return f"Error: I can export glb, stl or obj, not {format!r}."
     if action == "status":
         return f"Blender is here: {exe}" if exe else "Blender isn't on this laptop yet."
     if not exe:
