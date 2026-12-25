@@ -485,6 +485,7 @@ class Listener:
         self.b_run = 0
         self.b_quiet = 0
         self.b_sent = False
+        self.b_emb = None
         self.b_score = None                               # how much the voice over mine is like yours
         self.b_stage = 0                                  # 1: I've gone nearly silent, 2: I hold until I know who that is
 
@@ -619,6 +620,16 @@ class Listener:
                 yours, unsure, why = self._judge(self._said_over(start))
             if self.mode != "barge":
                 continue
+            guest = None if (self.b_score or 0) >= getattr(self.vid, "threshold", 0.4) else self._guest(self.b_emb, self.b_score, yours)
+            if guest and yours and not (getattr(self.hud, "_with_guest", False) is True or time.time() < self.guest_until):
+                yours = False                       # a guest saying "Junior" or "stop" doesn't end what I'm doing for you
+                log.info("a guest spoke while I was talking to you (score %.2f)", guest[1])
+            elif guest and (yours or self.b_run >= 6) and time.time() < self.guest_until:
+                log.info("a guest talked over me (score %.2f, yours %.2f): listening to them", guest[1], self.b_score or 0)
+                self.barging, self.guest = True, guest[0]
+                self.hud.on_barge_in()
+                self._continue(start, strip_name=yours, how="guest")
+                continue
             if not yours:
                 log.info("somebody or something else while I talk (%s): I go on%s", why.split(", heard")[0], ["", " (had gone quieter)", " (had stopped for a moment)"][self.b_stage])
                 if self.b_stage:                    # a needless pause: for a while it takes more to make me hold
@@ -634,12 +645,12 @@ class Listener:
 
     def _judge(self, audio: np.ndarray) -> tuple[bool, bool, str]:
         """(is it you talking to me, could it still turn out to be, why)."""
-        owner, score = None, None
+        owner, score, emb = None, None, None
         try:
-            owner, score, _ = self.vid.is_owner(voice_part(audio))
+            owner, score, emb = self.vid.is_owner(voice_part(audio))
         except Exception:
             log.exception("voice ID failed during barge-in")
-        self.b_score = score
+        self.b_score, self.b_emb = score, emb
         singing = getattr(self.hud, "singing", False) is True       # people sing along and talk to each other during a song
         yours = owner is True and not singing
         why = f"voice score {score:.2f}" if score is not None else "voice score n/a"
@@ -712,6 +723,11 @@ class Listener:
                     self.checking = None
                     log.debug("still checking the previous phrase; skipped")
 
+    def _guest(self, emb, score: float | None, named: bool) -> tuple[str, float] | None:
+        """The guest this is, if any. Less is asked for when they are talking with me already, or said my name."""
+        find = getattr(getattr(self.hud, "guests", None), "match", None)
+        return find(emb, score, named or time.time() < self.guest_until) if find and emb is not None else None
+
     def _checker(self):
         ended = False
         while True:
@@ -743,8 +759,12 @@ class Listener:
             log.debug("phrase check: %r (voice score %s)", text, None if score is None else round(score, 2))
             if self.mode != "wake" or not self.hud.wake_allowed():
                 continue
-            known = self.hud.guests.match(emb, score) if emb is not None and hasattr(self.hud, "guests") else None
+            known = self._guest(emb, score, rest is not None)
             if known:                                       # somebody you let me know: they can talk with me, nothing more
+                if self.hud.busy and ended and time.time() < self.guest_until:
+                    until = time.time() + 6                 # my own last sentence is just ending
+                    while self.hud.busy and time.time() < until:
+                        time.sleep(0.1)
                 if self.hud.busy:
                     if ended:
                         log.info("a guest spoke while I was busy (score %.2f): not answered", known[1])

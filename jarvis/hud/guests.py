@@ -20,14 +20,18 @@ from ..config import DATA
 
 log = logging.getLogger("junior.guests")
 MARK = 0.4                 # alike enough to be that guest (the same voice scores 0.58 or more even in one second; the owner 0.09 against a guest)
+NEAR = 0.25                # enough while they are talking with him, or when they say his name: a child's short sentence scores 0.27 to 0.5 against
+                           # her own print. (Somebody else taken for a guest can only chat; the owner scores about 0.1 against a guest.)
+MOST = 30                  # fingerprints kept for each guest
 AHEAD = 0.1                # and clearly more alike than to anybody else
-SENTENCES = [
-    "The quick brown fox jumps over the lazy dog while Junior keeps watch.",
-    "Good evening Junior, it is nice to meet you and to talk with you today.",
-    "Tell me something interesting, and then sing a happy song for my family.",
+SENTENCES = [              # easy enough for a child of six
+    "One, two, three, four, five, six, seven, eight, nine, ten.",
+    "Hello Junior, how are you today? I am very happy to talk to you.",
+    "Junior, tell me a story about a big lion and a small mouse.",
 ]
 _WHO = r"(?:my |our )?(?:(?:little |big |older |younger |elder |best )?(?:sister|brother|mum|mom|mother|dad|father|wife|husband|friend|cousin|aunt|uncle|son|daughter|girlfriend|boyfriend|roommate)\b[\s,]*)"
 _LEARN = re.compile(rf"\b(?:recogni[sz]e|learn|know|remember|add|record|capture|listen to|register|save|get used to)\s+(?:(?:to )?(?P<who>{_WHO})?(?P<name>[A-Z][a-z]{{2,}})(?:['\u2019]?s)?|(?P<kin>{_WHO}))(?:['\u2019]?s)?\s*voice\b", re.I)
+_LEARN_THEM = re.compile(r"(?<!do you )(?<!did you )(?<!don't )\b(?:recogni[sz]e|learn|register|save|get used to|listen to)\s+(?:to\s+)?(?:her|his|their)\s+voice\b", re.I)
 _FORGET = re.compile(rf"\b(?:forget|remove|delete|don'?t (?:recogni[sz]e|listen to))\s+(?:{_WHO})?(?P<name>[A-Z][a-z]{{2,}})(?:['\u2019]?s)?\s+voice\b", re.I)
 _NOT_NAMES = {"my", "her", "his", "their", "your", "our", "the", "this", "that", "another", "any", "every", "other", "someone", "somebody", "people", "human", "own", "voice", "new", "different", "owner"}
 _NOT_THEIRS = re.compile(r"\W*(?:(?:junior|please|can you|could you|i want you to|help me|abeg|let'?s|now)\W+)*(?:open|close|launch|start|delete|remove|send|e?mail|message|text|call|write|type|save|copy|move|rename|download|install|uninstall|buy|pay|"
@@ -45,10 +49,10 @@ def wanted(text: str) -> tuple[str, str] | None:
         return "forget", m["name"].title()
     m = _LEARN.search(text)
     if not m:
-        return None
+        return ("learn", "") if _LEARN_THEM.search(text) else None
     if m["name"] and m["name"].lower() not in _NOT_NAMES and not re.fullmatch(_WHO, m["name"] + " ", re.I):
         return "learn", m["name"].title()
-    return ("learn", "") if m["kin"] or re.search(_WHO, m[0], re.I) else None
+    return ("learn", "") if m["kin"] or re.search(_WHO, m[0], re.I) or _LEARN_THEM.search(text) else None
 
 
 class Guests:
@@ -64,8 +68,12 @@ class Guests:
                 log.warning("couldn't read the guests' voices: %s", e)
 
     def add(self, name: str, embs: list):
+        """Learned once more: added to what is known already, unless that was somebody else."""
         with self._lock:
-            self.prints[name] = np.stack(embs).astype(np.float32)
+            new, old = np.stack(embs).astype(np.float32), self.prints.get(name)
+            if old is not None and like(old, new.mean(axis=0) / np.linalg.norm(new.mean(axis=0))) >= 0.45:
+                new = np.vstack([old, new])[-MOST:]
+            self.prints[name] = new
             self._save()
         log.info("a guest's voice learned (%d samples; %d guests)", len(embs), len(self.prints))
 
@@ -73,9 +81,9 @@ class Guests:
         """Something they really said to him, when it is beyond doubt: how they talk, not only how they read."""
         with self._lock:
             old = self.prints.get(name)
-            if old is None or score < 0.55 or len(old) >= 16:
+            if old is None or score < 0.42:
                 return
-            self.prints[name] = np.vstack([old, emb.astype(np.float32)[None]])
+            self.prints[name] = np.vstack([old, emb.astype(np.float32)[None]])[-MOST:]
             self._save()
 
     def nearest(self, emb: np.ndarray | None) -> float | None:
@@ -96,15 +104,25 @@ class Guests:
         self.store.parent.mkdir(parents=True, exist_ok=True)
         np.savez(self.store, **self.prints)
 
-    def match(self, emb: np.ndarray | None, owner: float | None = None) -> tuple[str, float] | None:
-        """The guest this voice belongs to, when it is closer to theirs than to the owner's and to every other guest's."""
+    def match(self, emb: np.ndarray | None, owner: float | None = None, expected: bool = False) -> tuple[str, float] | None:
+        """The guest this voice belongs to, when it is closer to theirs than to the owner's and to every other guest's.
+        expected: they are talking with him just now, or said his name; then less will do."""
         if emb is None or not self.prints:
             return None
         with self._lock:
             all_ = sorted(((like(p, emb), n) for n, p in self.prints.items()), reverse=True)
         best, name = all_[0]
         rival = max([owner if owner is not None else -1.0] + [s for s, _ in all_[1:]])
+        if expected and best >= NEAR and (owner is None or owner < 0.3 and best >= owner + 0.05):
+            return name, best
         return (name, best) if best >= MARK and best >= rival + AHEAD else None
+
+
+def pieces(ears, part: np.ndarray) -> list:
+    """Fingerprints of a sentence: of all of it, and of its halves, because what they say to him later is short."""
+    half = len(part) // 2
+    cut = [part] + ([part[:half], part[half:]] if half >= 16000 * 1.2 else [])
+    return [e for e in (ears.vid.embed(x) for x in cut) if e is not None]
 
 
 def like(prints: np.ndarray, emb: np.ndarray) -> float:
@@ -130,6 +148,7 @@ def _learn(hud, name: str, sentences, seconds: float) -> str:
     from .listen import voice_part
     from .speak import chime
     got: list = []
+    every: list = []
     mine = 0
     hud.say_plain(f"I'm ready. {name}, please come close to the laptop. After each beep, read the sentence on the screen.")
     for turn in range(5):
@@ -158,17 +177,20 @@ def _learn(hud, name: str, sentences, seconds: float) -> str:
             mine += 1
             hud.say_plain(f"That sounded like you, not {name}. Let {name} read it.")
             continue
-        if got and like(np.stack(got), emb) < 0.4:
+        if got and like(np.stack(got), emb) < 0.3:
             hud.say_plain("That sounded like somebody else. The same person again, please.")
-            got = got[:-1] if len(got) == 1 else got
+            if len(got) == 1:
+                got, every = [], []
             continue
         got.append(emb)
+        every += pieces(ears, part)
     if len(got) < 3:
         return f"I couldn't learn {name}'s voice: " + (f"it kept sounding like yours. Let {name} read alone." if mine > 1 else "I didn't hear enough of it. Try again closer to the laptop, in a quiet room.")
-    hud.guests.add(name, got)
+    hud.guests.add(name, every)
     ears.guest_until = time.time() + 180                  # they will try it at once: for three minutes without my name
-    return (f"Done. I know {name}'s voice now. {name}, say something to me! You can chat, ask me questions, or ask for a joke or a song. Later, say my name first. "
-            f"Everything on the laptop stays yours alone: files, apps, messages, settings and your private things.")
+    hud.emit(type="reply", text=f"{name} can chat with me, ask questions, and ask for a joke or a song. For three minutes my name isn't needed; later, {name} says \u201cJunior\u201d first. "
+             "Everything on the laptop stays yours alone.", plain=True)
+    return f"Done. {name}, say something to me!"
 
 
 _talk: dict = collections.defaultdict(lambda: collections.deque(maxlen=8))

@@ -1481,10 +1481,11 @@ class Hud:
                     said = guests.answer(self, job["name"], job["text"])
                     self.emit(type="reply", text=said)
                     self.replying = True
+                    self.listener.guest_until = max(self.listener.guest_until, time.time() + 60)      # (they may talk over me too)
                     self.listener.barge()       # (you can always interrupt)
                     self.set_state("speaking")
                     self.speaker.say(said)
-                    self.listener.guest_until = time.time() + 45      # they can answer without my name for a while
+                    self.listener.guest_until = max(self.listener.guest_until, time.time() + 90)      # they can answer without my name for a while
                 else:
                     # the ears stay on while Junior works, so you can stop or correct it mid-task (a spoken
                     # request leaves them in "busy" after recording: switch them back on here)

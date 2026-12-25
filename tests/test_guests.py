@@ -87,13 +87,17 @@ def test_learning(monkeypatch, tmp_path):
     assert said.startswith("Done") and list(h.guests.prints) == ["Eunice"] and any("sounded like you" in s for s in spoken) and spoken[0] == "ears held" and spoken[-1] == "ears on"
 
 
-@pytest.mark.parametrize("tiny,better,since,busy,answered", [
-    ("Junior, tell me a joke", "", 999, False, True),                     # by name
-    ("June year, tell me a joke", "Junior, tell me a joke", 999, False, True),      # the small model missed the name, the better one heard it
-    ("tell me a joke", "tell me a joke", 10, False, True),                # just learned: no name needed
-    ("pass me the salt", "pass me the salt", 999, False, False),          # talk in the room
-    ("Junior, tell me a joke", "", 999, True, False)])                    # he is at work for the owner
-def test_a_guest_is_heard(monkeypatch, tmp_path, tiny, better, since, busy, answered):
+@pytest.mark.parametrize("tiny,better,since,busy,alike,answered", [
+    ("Junior, tell me a joke", "", 999, False, .6, True),                 # by name
+    ("June year, tell me a joke", "Junior, tell me a joke", 999, False, .6, True),      # the small model missed the name, the better one heard it
+    ("tell me a joke", "tell me a joke", 10, False, .6, True),            # just learned: no name needed
+    ("tell me a joke", "tell me a joke", 10, False, .29, True),           # a child's short sentence, while they are talking
+    ("Junior, hi", "", 999, False, .29, True),                            # the same, by name
+    ("tell me a joke", "tell me a joke", 999, False, .29, False),         # out of nowhere it takes more
+    ("Junior, hi", "", 10, False, .12, False),                            # a stranger
+    ("pass me the salt", "pass me the salt", 999, False, .6, False),      # talk in the room
+    ("Junior, tell me a joke", "", 999, True, .6, False)])                # he is at work for the owner
+def test_a_guest_is_heard(monkeypatch, tmp_path, tiny, better, since, busy, alike, answered):
     import threading
     import time
     import types
@@ -103,9 +107,9 @@ def test_a_guest_is_heard(monkeypatch, tmp_path, tiny, better, since, busy, answ
     she[0] = 1
     crowd = g.Guests(tmp_path / "guests.npz")
     crowd.add("Eunice", [she, she])
-    now = she * 0.6
-    now[1] = 0.8                                          # as alike as a short, lively sentence is
-    hud = types.SimpleNamespace(hcfg={}, state="idle", busy=busy, guests=crowd, wake_allowed=lambda: True)
+    now = she * alike
+    now[1] = np.sqrt(1 - alike ** 2)
+    hud = types.SimpleNamespace(hcfg={}, state="idle", busy=busy, guests=crowd, wake_allowed=lambda: True, on_other_voice=lambda: None)
     li = listen.Listener(hud, {"hud": {}})
     li.mode, li.mic_ok = "wake", True
     li.guest_until = time.time() + 180 - since
@@ -116,5 +120,67 @@ def test_a_guest_is_heard(monkeypatch, tmp_path, tiny, better, since, busy, answ
     li._continue = lambda start, strip_name, how: got.append((li.guest, how))
     li.checks.put(((np.sin(np.arange(32000) / 9) * 6000).astype(np.int16), 0, True))
     threading.Thread(target=li._checker, daemon=True).start()
-    time.sleep(0.4)
+    for _ in range(60 if answered else 8):
+        time.sleep(0.05)
+        if got:
+            break
     assert got == ([("Eunice", "guest")] if answered else [])
+
+
+def test_the_owner_is_never_a_guest(tmp_path):
+    crowd = g.Guests(tmp_path / "guests.npz")
+    she = np.zeros(256, np.float32)
+    she[0] = 1
+    crowd.add("Eunice", [she, she])
+    now = she * 0.35
+    now[1] = np.sqrt(1 - .35 ** 2)
+    assert crowd.match(now, 0.1, True) and not crowd.match(now, 0.1) and not crowd.match(now, 0.45, True) and not crowd.match(now, 0.33, True)
+
+
+@pytest.mark.parametrize("text", ["Please recognise her voice once more. She's just 8 years old", "Recognise her voice", "learn his voice"])
+def test_her_voice_is_really_learned(text):
+    assert g.wanted(text) == ("learn", "")
+
+
+def test_learned_twice_keeps_both(tmp_path):
+    crowd = g.Guests(tmp_path / "guests.npz")
+    a, b, c = np.eye(256, dtype=np.float32)[:3]
+    crowd.add("Eunice", [a, a])
+    crowd.add("Eunice", [(a * .8 + b * .6)])
+    assert len(crowd.prints["Eunice"]) == 3
+    crowd.add("Eunice", [c, c])                           # the first time it was somebody else
+    assert len(crowd.prints["Eunice"]) == 2
+
+
+@pytest.mark.parametrize("window,alike,word,want", [(60, .5, False, "guest"), (60, .3, False, "guest"), (-1, .5, True, ""), (60, .1, False, ""), (-1, .05, True, "over")])
+def test_talking_over_him(tmp_path, window, alike, word, want):
+    """A guest he is talking with may interrupt; otherwise a guest's "Junior" never counts as the owner's."""
+    import threading
+    import time
+    import types
+
+    from jarvis.hud import listen
+    she = np.zeros(256, np.float32)
+    she[0] = 1
+    crowd = g.Guests(tmp_path / "guests.npz")
+    crowd.add("Eunice", [she, she])
+    now = she * alike
+    now[1] = np.sqrt(1 - alike ** 2)
+    hud = types.SimpleNamespace(hcfg={}, state="speaking", busy=True, guests=crowd, on_barge_in=lambda: None, _with_guest=False)
+    li = listen.Listener(hud, {"hud": {}})
+    li.vid, li.mode, li.guest_until = types.SimpleNamespace(threshold=.4), "barge", time.time() + window
+    li.b_run, li.b_stage = 8, 1
+
+    def judge(audio):
+        li.b_score, li.b_emb = .12, now
+        return word, False, "voice score 0.12"
+    li._judge = judge
+    got = []
+    li._continue = lambda start, strip_name, how: (got.append(how), setattr(li, "mode", "record"))
+    li.barge_q.put((np.zeros(16000, np.int16), 0))
+    threading.Thread(target=li._barge_checker, daemon=True).start()
+    for _ in range(60 if want else 8):
+        time.sleep(0.05)
+        if got:
+            break
+    assert got == ([want] if want else [])

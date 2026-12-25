@@ -229,6 +229,8 @@ def _guest_voice(run, m):
     if not name:                                     # "my sister": the name is known, or asked for
         kin = re.search(r"\b(sister|brother|mum|mom|mother|dad|father|wife|husband|friend|cousin|aunt|uncle|son|daughter|girlfriend|boyfriend|roommate)\b", run.text, re.I)
         named = [f[2].split(": ", 1)[1] for f in run.ctx.memory.profile_facts(200) if kin and re.search(rf"\b{kin[1]}'s name: \w+", f[2], re.I)]
+        if len(named) != 1 and len(hud.guests.prints) == 1:          # "recognise her voice once more"
+            named = list(hud.guests.prints)
         if len(named) != 1:
             return f"Of course. What is your {kin[1].lower() if kin else 'guest'}'s name? Say it like this: learn Mary's voice."
         name = named[0]
