@@ -501,3 +501,19 @@ def test_sing_it_again_is_the_same_song(monkeypatch, tmp_path):
 def test_data_used_is_the_real_count_per_day():
     from jarvis.tools.windows_skills import SKILLS
     assert SKILLS["data_used"] is SKILLS["data_days"] and "today" in SKILLS["data_used"][0]
+
+
+def test_data_used_today_is_measured_every_time():
+    asked = []
+
+    def run(out):
+        def go(tool, args):
+            asked.append(args["options"]["days"])
+            return out
+        return go
+    for t, days, out, want in (
+            ("How much internet data have I used today?", 1, "Fri 25 Dec: 1536 MB\n--- per network\nMTN 4G: 1536 MB", "You've used 1.5 GB of internet data today on MTN 4G."),
+            ("how much data did I use yesterday", 2, "Thu 24 Dec: 900 MB\nFri 25 Dec: 40 MB\n--- per network\nMTN 4G: 940 MB", "You used 900 MB yesterday, and 40 MB so far today."),
+            ("check my data usage", 1, "Fri 25 Dec: 12 MB\n--- per network\nMTN 4G: 12 MB", "You've used 12 MB of internet data today on MTN 4G.")):
+        fn, m = instant.find(t)
+        assert fn is instant._data and fn(run(out), getattr(m, "m", m)) == want and asked[-1] == days, t

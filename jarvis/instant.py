@@ -376,6 +376,25 @@ def _make(run, m):
     return f"Made the {'file' if file else 'folder'} {path.name} in {where.name}." if path.exists() else None
 
 
+def _data(run, m):
+    """Internet data used today, yesterday or this week: always measured, never from an earlier answer."""
+    when = (m.group("when") or m.group("when2") or "today").lower()
+    days = 1 if "today" in when else 2 if "yesterday" in when else 7
+    out = run("windows_skills", {"skill": "data_days", "options": {"days": days}})
+    rows = re.findall(r"^(\w{3} \d{1,2} \w{3}): ([\d ]+) MB", out.split("---")[0], re.M)
+    if not rows:
+        return None
+    size = lambda mb: f"{mb / 1024:.1f} GB" if mb >= 1000 else f"{mb} MB"       # noqa: E731
+    mbs = [int(n) for _, n in rows]
+    net = re.search(r"--- per network\s+(.+?): ", out)
+    on = f", mostly on {net[1]}" if net and days > 1 else f" on {net[1]}" if net else ""
+    if days == 1:
+        return f"You've used {size(mbs[-1])} of internet data today{on}."
+    if days == 2:
+        return f"You used {size(mbs[0])} yesterday, and {size(mbs[-1])} so far today."
+    return f"You've used {size(sum(mbs))} in the last 7 days{on}: " + ", ".join(f"{d} {size(n)}" for (d, _), n in zip(rows, mbs, strict=True)) + "."
+
+
 def _photo(run, m):
     """"Open my camera and take a picture of me": he has eyes of his own; the Camera app only stands in the way."""
     out = run("eyes", {"action": "photo"})
@@ -410,6 +429,8 @@ RULES: list[tuple[str, object]] = [
      r"using|thinking|working|on|with))*|(?:which|what)(?:'s| is| are)? (?:the )?(?:your |ur )?(?:current )?(?:ai |language )?(?:model|brain|"
      r"llm)s?(?: (?:do you use|do you run on|are you|you use|you are using|you're using|you run on|you're on))?(?: (?:right )?now)?|"
      r"what (?:are you running on|do you run on|powers you))", _model),
+    (r"how much (?:internet |mobile |hotspot )?(?:data|internet|mb|megabytes)(?: data)? (?:have (?:i|we) (?:used|spent|consumed)|did (?:i|we) (?:use|spend|consume)|(?:has|did) (?:this |my |the )?laptop (?:used?|consumed?)|is used)(?: up)?(?: so far)?(?: (?P<when>today|yesterday|this week|in the last (?:7 days|week)))?(?: so far)?|"
+     r"(?:what(?:'s| is)|check|show(?: me)?) my (?:internet )?data (?:usage|use)(?: (?:for )?(?P<when2>today|yesterday|this week))?", _data),
     (r"(?:(?:open|turn on|start|use) (?:up )?(?:my |the |your )?(?:camera|webcam)(?: app)?,? (?:and |to |then )+)?(?:take|snap|capture|shoot|get|click)(?: me)? (?:an? |another |one |my |some )?(?:new |nice |quick |good )?"
      r"(?:picture|photo|selfie|pic|snapshot|photograph)(?: (?:of|for|with) (?:me|us|myself|my face))?(?: (?:with|using|on|from) (?:my |the |your )?(?:camera|webcam|laptop))?(?: (?:right )?now)?|snap me", _photo),
     (r"stop (?:watching|the watch|your watch|guarding(?: my (?:laptop|room))?|the guard)(?: (?:me|us|the room|the door|my laptop))?|(?:end|cancel) the (?:watch|guard)|"
