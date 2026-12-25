@@ -165,10 +165,12 @@ def test_a_recorded_song(monkeypatch):
     song = {"title": "Rise", "for": "Eunice", "artist": "burna boy", "style": "afrobeats", "delivery": "sing", "lyrics": "[Verse]\nEunice my dear\nI sing for you here\n[Hook]\nEunice my star\nshine where you are"}
     from jarvis.hud import acemusic
     monkeypatch.setattr(acemusic, "ready", lambda: False)
+    monkeypatch.setattr(acemusic, "composes", lambda: False)
+    monkeypatch.setattr(songs, "write", lambda *a, **k: song)
     monkeypatch.setattr(studio, "make", lambda sections, style, delivery, stopped, patience, manner: asked.append((sections, patience, manner)) or np.zeros((studio.SR, 2), np.int16))
-    sp = N(say=said.append, _stop=N(is_set=lambda: False), play_song=lambda pcm, sr, style: said.append("song") or True)
-    hud = N(jobs=queue.Queue(), recording=None, emit=lambda **e: None, speaker=sp, memory=N(add_message=lambda who, t: said.append(t)))
-    songs.record(hud, song, "sing for my sister")
+    sp = N(say=said.append, _stop=N(is_set=lambda: False), play_song=lambda pcm, sr, style, bpm=0: said.append("song") or True)
+    hud = N(jobs=queue.Queue(), recording=None, emit=lambda **e: None, speaker=sp, router=None, memory=N(add_message=lambda who, t: said.append(t)))
+    songs.record(hud, "sing for my sister")
     job = hud.jobs.get(timeout=5)
     songs.perform(hud, job)
     assert asked[0][1] == studio.LONG and "Burna" not in asked[0][2] and "98 bpm" in asked[0][2]
@@ -340,9 +342,9 @@ def test_the_song_is_performed_out_of_sight_and_the_player_goes_away(monkeypatch
     did = []
     monkeypatch.setattr(acemusic, "load", lambda p: did.append("load " + p) or N(close=lambda: did.append("close")))
     hud = N(emit=lambda **k: did.append(k["text"]), character=None, memory=N(add_message=lambda r, t: did.append(t)),
-            speaker=N(_stop=threading.Event(), say=lambda t: did.append(t), play_page=lambda s, n, words: did.append(words.strip()) or "all"))
-    songs.perform(hud, {"song": {"title": "Rise", "for": "Babatunde", "lyrics": "[Verse]\nI go rise"}, "pcm": None, "page": {"page": "p", "seconds": 9}, "quit": threading.Event()})
-    assert did[0] == "load p" and did[-1] == "close" and "I go rise" in did and "http" not in did[1]
+            speaker=N(_stop=threading.Event(), say=lambda t: did.append(t), play_page=lambda s, n, words, style, bpm: did.extend((words.strip(), style)) or "all"))
+    songs.perform(hud, {"song": {"title": "Rise", "for": "Babatunde", "lyrics": "[Verse]\nI go rise", "style": "afrobeats"}, "style": "afrobeats", "text": "an afrobeats song mixed with gospel", "pcm": None, "page": {"page": "p", "seconds": 9}, "quit": threading.Event()})
+    assert did[0] == "load p" and did[-1] == "close" and "I go rise" in did and "http" not in did[1] and "afrobeats+gospel" in did
 
 
 def test_record_a_song_is_a_song():
@@ -396,3 +398,34 @@ def test_the_words_are_polished_but_nobody_is_lost():
     assert by(good)["lyrics"].startswith("[Verse 1]\nAda, come") and by(good)["title"] == "T"
     for bad in (good.replace("Ada", "You"), "I can't", RuntimeError("busy")):
         assert by(bad)["lyrics"] == songs.calm(old)
+
+
+def test_the_unlimited_singer_composes_from_a_description(monkeypatch):
+    """He only says what song and how; the studio writes the words. His own writing isn't needed then."""
+    import queue
+    from types import SimpleNamespace as N
+    from jarvis.hud import acemusic
+    ideas = []
+    monkeypatch.setattr(acemusic, "composes", lambda: True)
+    monkeypatch.setattr(acemusic, "compose", lambda idea, stopped: ideas.append(idea) or {"page": "https://acemusic.ai/song/x1", "seconds": 200.0, "title": "Joy", "lyrics": "[verse]\nTunde"})
+    monkeypatch.setattr(acemusic, "make", lambda *a: 1 / 0)
+    monkeypatch.setattr(songs, "write", lambda *a, **k: 1 / 0)
+    reply = '{"idea": "A happy birthday song for Tunde.", "for": "Tunde", "style": "gospel"}'
+    router = N(complete=lambda build, **k: (None, N(choices=[N(message=N(content=reply))])))
+    hud = N(jobs=queue.Queue(), recording=None, emit=lambda **e: None, router=router)
+    songs.record(hud, 'sing an afrobeats song mixed with gospel for "Tunde"')
+    job = hud.jobs.get(timeout=5)
+    assert job["page"]["seconds"] == 200 and job["song"]["for"] == "Tunde" and job["style"] == "afrobeats"      # the style he asked for wins
+    assert ideas[0].startswith("A happy birthday song for Tunde.") and "afrobeats song mixed with gospel" in ideas[0] and len(ideas[0]) < 1000
+
+
+def test_a_description_is_there_without_a_model_too():
+    plan = songs.brief(None, "sing a uk drill song for my friend Babatunde")
+    assert plan["style"] == "drill" and "Babatunde" in plan["idea"] and "drill" in plan["idea"]
+    assert songs.brief(None, "beatbox for me")["style"] == "beatbox"
+
+
+def test_composing_never_uses_a_model_that_costs_credits():
+    from jarvis.hud import acemusic
+    step = acemusic._STEP % '"a song"'
+    assert step.index("ACE-?Step") < step.index("go.click()") and "'signin'" in step and "\\\\" not in step

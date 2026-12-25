@@ -55,7 +55,7 @@ def _state() -> dict:
         d = json.loads(STATE.read_text(encoding="utf-8"))
         if "until" in d:                                    # how it was kept when there was one page
             d = {"victor/ace-step-jam": d["until"]}
-        return {k: float(v) for k, v in d.items() if k in PAGES or k == "ace-music"}
+        return {k: float(v) for k, v in d.items() if k in PAGES or k in ("ace-music", "ace-site")}
     except Exception:
         return {}
 

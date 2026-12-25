@@ -438,6 +438,7 @@ class Hud:
         self.taskbar = None
         self.character = None                             # Junior's own character, and the figure he can be (character.py)
         self.speaker = Speaker(self.cfg, on_level=self.level)
+        self.speaker.on_song = lambda style, bpm=0: self.him("on_song", style, bpm)
         from .. import accent
         if self._state_get("accent") in accent.VOICES:
             self.speaker.set_voice(accent.VOICES[self._state_get("accent")])

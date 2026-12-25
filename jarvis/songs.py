@@ -157,10 +157,22 @@ _STYLES = [(s, re.compile(rf"\b(?:{p})\b", re.I)) for s, p in (
 _KIN = {"dad": "dad|daddy|papa|father", "mom": "mom|mum|mommy|mummy|mama|mother"}
 
 
+STYLE_WORDS = "(?:" + "|".join(p.pattern[5:-3] for _, p in _STYLES) + ")"
+
+
+def asked_styles(text: str) -> list[str]:
+    """The styles they named themselves, in their order ("afrobeats mixed with gospel")."""
+    hits = sorted((m.start(), -len(m[0]), m.end(), s) for s, p in _STYLES for m in [p.search(text or "")] if m)
+    out, end = [], -1
+    for at, _, stop, s in hits:
+        if at >= end:                                                       # ("afro amapiano" isn't also amapiano)
+            out.append(s)
+            end = stop
+    return out
+
+
 def asked_style(text: str) -> str:
-    """The style they named themselves; the first one, when two are mixed."""
-    hits = [(m.start(), -len(m[0]), s) for s, p in _STYLES for m in [p.search(text or "")] if m]
-    return min(hits)[2] if hits else ""
+    return (asked_styles(text) or [""])[0]
 
 
 def missing(names, text: str, words: str) -> list[str]:
@@ -188,6 +200,32 @@ def missing(names, text: str, words: str) -> list[str]:
             else:
                 out.append(n.strip())
     return out
+
+
+def brief(router, text: str, history: str = "", owner: str = "the owner", cancel=None) -> dict:
+    """The song as a description for a studio that writes the words and the music itself: {idea, for, style}. Never fails."""
+    from .core.orchestrator import _json_from
+    from .hud import acemusic
+    who, styles = artist(text) or (artist(history) if _DIDNT.match(text) or len(text.split()) <= 6 else ""), asked_styles(text)
+    got: dict = {}
+    if re.search(r"beat ?box", text, re.I):
+        return {"idea": acemusic.BEATBOX[0], "for": "", "style": "beatbox"}
+    try:
+        _, resp = router.complete(lambda b: [{"role": "user", "content": (
+            "Turn this request for a song into a description for a music studio that writes the words and sings it.\n"
+            f"The person asking is {owner}, a Nigerian. Their request: \"{text[:500]}\"\n" + (f"What was said before (only to understand who and what it is about):\n{history}\n" if history else "")
+            + (f"They want it like {who.title()}: describe that manner ({LIKE[who][0]}: {LIKE[who][3]}) without the name.\n" if who else "Name no real artist: describe the manner instead.\n")
+            + "The description says in 2 to 5 plain sentences: what the song is about and what it should make people feel; who it is for, with everybody's name in the order given and who they are; the genre or mix, tempo, instruments and voice; the language "
+            "(English with natural Nigerian touches unless they asked for another). Only facts you were told. Christmas in Nigeria has harmattan, jollof and church, no snow.\n"
+            "style is the main one of pop, hiphop, trap, drill, phonk, afrobeats, amapiano, afro-amapiano, rnb, gospel, reggae, ballad, lullaby, highlife.\n"
+            'Reply with only JSON: {"idea": "...", "for": "the person or family it is sung to, else empty", "style": "..."}')}], role="executor", max_tokens=700, cancel=cancel)
+        got = _json_from(resp.choices[0].message.content or "") or {}
+    except Exception as e:
+        log.info("no description from a model (%s): the request goes as it is", e)
+    style = (styles or [str(got.get("style") or "").lower().strip()])[0]
+    idea = str(got.get("idea") or "").strip()[:620] or ("A song. " + acemusic.SOUND.get(style, "") + ".")
+    voice = "" if re.search(r"\b(?:female|woman|girl'?s? voice|lady|choir only|duet)\b", text, re.I) else " Male singer with a natural Nigerian accent."
+    return {"idea": f"{idea}{voice} Every name is pronounced clearly. As they asked for it: \"{re.sub(chr(34), '', text.strip())[:260]}\"", "for": str(got.get("for") or "").strip()[:60], "style": style or "pop"}
 
 
 def polish(router, song: dict, text: str, cancel=None) -> dict:
@@ -270,28 +308,39 @@ def in_a_hurry(text: str) -> bool:
     return re.search(r"\b(?:now now|right now|immediately|quick(?:ly)?|sharp sharp|short(?: one)?|your own voice|with your voice|acapella|a cappella|beat ?box)\b", text or "", re.I) is not None
 
 
-def record(hud, song: dict, text: str):
-    """The best free singer needs about three minutes: it is asked in the background, and Junior plays the song when it is there. If it can't, he
-    sings it himself."""
+def record(hud, text: str, history: str = "", owner: str = "the owner"):
+    """The song is made in the background, by the best singer that is free now, and Junior performs it when it is there:
+    ACE Music composes it from a description (no limit); else he writes the words himself for one of the studios; else he sings it himself."""
     import threading
 
     from .hud import acemusic, naija, singer, studio
     quit_ = hud.recording = threading.Event()
 
     def run():
-        style = singer.style_name(str(song.get("style") or "pop"))
-        pcm = page = None
+        song, style, pcm, page = None, "pop", None, None
         try:
-            if song.get("lyrics") and acemusic.ready():
-                song.update(polish(hud.router, song, text, quit_))
-            page = acemusic.make(song, style, manner(song.get("artist") or ""), quit_.is_set)
-            if page is None and song.get("lyrics") and not quit_.is_set():
-                song["lyrics"] = short(song["lyrics"])
-                pcm = studio.make(singer._sections(naija.spoken(song["lyrics"])), style, str(song.get("delivery") or "auto"), quit_.is_set, studio.LONG, manner(song.get("artist") or ""))
+            if acemusic.composes():
+                plan = brief(hud.router, text, history, owner, quit_)
+                page = None if quit_.is_set() else acemusic.compose(plan["idea"], quit_.is_set)
+                if page:
+                    style = singer.style_name(plan["style"])
+                    song = {"title": page["title"], "lyrics": page["lyrics"], "for": plan["for"], "style": plan["style"], "artist": artist(text), "beatbox": plan["style"] == "beatbox"}
+            if page is None and not quit_.is_set():
+                song = write(hud.router, text, history, owner, quit_, whole=acemusic.ready())
+                style = singer.style_name(str((song or {}).get("style") or "pop"))
+            if song and page is None and not quit_.is_set():
+                if song.get("lyrics") and acemusic.ready():
+                    song.update(polish(hud.router, song, text, quit_))
+                page = acemusic.make(song, style, manner(song.get("artist") or ""), quit_.is_set)
+                if page is None and song.get("lyrics") and not quit_.is_set():
+                    song["lyrics"] = short(song["lyrics"])
+                    pcm = studio.make(singer._sections(naija.spoken(song["lyrics"])), style, str(song.get("delivery") or "auto"), quit_.is_set, studio.LONG, manner(song.get("artist") or ""))
         except Exception:
             log.exception("recording failed")
-        if not quit_.is_set():
+        if song and not quit_.is_set():
             hud.jobs.put({"kind": "song", "song": song, "text": text, "pcm": pcm, "page": page, "sr": studio.SR, "style": style, "quit": quit_})
+        elif not quit_.is_set():
+            hud.emit(type="reply", text="I couldn't make the song: neither the studio nor my own songwriting answered. Ask me again in a few minutes.")
         if hud.recording is quit_:
             hud.recording = None
     threading.Thread(target=run, name="recording", daemon=True).start()
@@ -316,16 +365,16 @@ def _perform(hud, job: dict, song: dict, who: str, title: str, page: dict | None
     hud.speaker.say(f"{who}, this one is for you." if who else "Here is your song.")
     if hud.speaker._stop.is_set() or job["quit"].is_set():
         return
-    if page and getattr(hud, "character", None) is not None and hud.character.body:
-        hud.character.body.hold("speaking", "sing")
-    how = hud.speaker.play_page(stage, page["seconds"], re.sub(r"\[[^\]]*\]", "", str(song.get("lyrics") or ""))) if page else ""
+    known = feel(song.get("artist") or "")
+    moves, pace = "+".join(asked_styles(job.get("text") or "")[:2]) or ("beatbox" if song.get("beatbox") else str(song.get("style") or job["style"])), known[2].get("bpm", 0) if known else 0
+    how = hud.speaker.play_page(stage, page["seconds"], re.sub(r"\[[^\]]*\]", "", str(song.get("lyrics") or "")), moves, pace) if page else ""
     if page and how != "silent":
         said = f"[sang the recorded song \"{title}\"" + (f" for {who}" if who else "") + (", all of it" if how == "all" else ", stopped before the end") + f"; it can be heard again at {page['page']}]"
     elif page:
         said = f"[the song \"{title}\" is recorded, but its page didn't play]"
         hud.emit(type="reply", text=f"Its page didn't start playing. You can hear it here: {page['page']}")
     elif job["pcm"] is not None:
-        done = hud.speaker.play_song(job["pcm"], job["sr"], job["style"])
+        done = hud.speaker.play_song(job["pcm"], job["sr"], moves, pace)
         said = f"[sang the recorded song \"{title}\"" + (f" for {who}" if who else "") + (", all of it" if done else ", stopped before the end") + "]"
     else:
         got = feel(song.get("artist") or "")

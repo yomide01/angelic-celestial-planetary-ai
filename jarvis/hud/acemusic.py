@@ -1,6 +1,12 @@
 """Junior's recording studio: ACE Music, through its own connection for assistants (MCP, https://acemusic.ai/mcp).
 
-The owner signs in once (`python -m jarvis.mcp_link signin ace-music https://acemusic.ai/mcp`). ACE Music v1 makes a whole song, singer and band, in
+Two ways, the first one first:
+- `compose`: their website's Create page with ACE-Step v1.5 XL, which their terms (4.2) make free without credits: as many songs as wanted. The page
+  gets a description, and writes the words, the title and the music itself. Junior fills it in in a window nobody sees, with the sign-in of his own browser
+  (the owner signs in there once, at https://acemusic.ai/login/).
+- `make`: ACE Music v1 through the connection, with words Junior wrote; the free plan's credits are enough for two songs a day.
+
+For the connection the owner signs in once (`python -m jarvis.mcp_link signin ace-music https://acemusic.ai/mcp`). ACE Music v1 makes a whole song, singer and band, in
 about a minute; the free plan gives a few songs a day (its credits come back every day: get_account says when). On the free plan a song is
 played on its own page and can't be downloaded, so that is what Junior does: he opens the page in a browser nobody sees and presses its Play
 button, and his figure sings along to it. He never copies it from there.
@@ -8,6 +14,7 @@ Only the words, the title and the description of the sound are sent.
 """
 from __future__ import annotations
 
+import json
 import logging
 import random
 import re
@@ -46,7 +53,7 @@ BEATBOX = ("Solo human beatboxer performance, 100 bpm, the whole beat is made wi
 
 
 def ready() -> bool:
-    return mcp_link.signed_in(NAME) and not net.offline() and studio.resting(NAME) <= 0
+    return ready_for(NAME)
 
 
 def caption(song: dict, style: str, manner: str = "") -> str:
@@ -101,6 +108,79 @@ def make(song: dict, style: str, manner: str = "", stopped=lambda: False) -> dic
             studio._rest(NAME, _refill(), "today's free songs are used up")
         else:
             studio._rest(NAME, 900, f"{type(e).__name__}: {e}")
+    return None
+
+
+SITE = "ace-site"
+CREATE = "https://acemusic.ai/create/"
+# One look at the Create page, and the next step on it. Nothing is ever started with a model that costs credits.
+_STEP = """((idea)=>{
+const seen=e=>e&&e.offsetParent!==null&&e.getBoundingClientRect().width>0, all=(q)=>[...document.querySelectorAll(q)].filter(seen), txt=e=>(e.innerText||'').replace(/\\s+/g,' ').trim();
+if(/\\/(login|signup)\\//.test(location.pathname))return 'signin';
+if(/onboarding/.test(location.pathname)){const s=all('button,a').find(b=>/^(skip|start creating|done|finish)/i.test(txt(b)));if(s)s.click();return 'welcome'}
+const over=all('.overlay')[0]||all('[role=dialog]').find(d=>/upgrade|holiday|unleash/i.test(txt(d)));
+if(over){const c=over.querySelector('button[aria-label="Close"],button.close');if(c)c.click();return 'popup'}
+const m=document.querySelector('#modelBtn');if(!m)return 'loading';
+if(!/ACE-?Step/i.test(txt(m))){const i=all('[role=menuitem],[role=menuitemradio],[role=option]').find(x=>/^ACE-?Step/i.test(txt(x)));(i||m).click();return 'model'}
+const tab=all('button').find(b=>txt(b)==='Idea');if(tab&&!/\\bon\\b/.test(tab.className)){tab.click();return 'tab'}
+const box=all('textarea').find(t=>/describe the music/i.test((t.getAttribute('aria-label')||'')+t.placeholder))||all('textarea')[0];if(!box)return 'loading';
+if(box.value!==idea){Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(box,idea);box.dispatchEvent(new Event('input',{bubbles:true}));return 'typed'}
+const go=all('button').find(b=>txt(b)==='Generate');if(!go||go.disabled)return 'waiting';
+go.click();return 'started'})(%s)"""
+
+
+def composes() -> bool:
+    return ready_for(SITE)
+
+
+def ready_for(what: str) -> bool:
+    return mcp_link.signed_in(NAME) and not net.offline() and studio.resting(what) <= 0
+
+
+def compose(idea: str, stopped=lambda: False) -> dict | None:
+    """A song from a description: {"page", "seconds", "title", "lyrics"}, or None when the website can't make one now."""
+    if not composes():
+        return None
+    from ..browser_pane import JuniorBrowser
+    t0, b = time.time(), None
+    try:
+        s = mcp_link.Server(NAME).open()
+        songs = lambda: [x for x in (s.call("list_songs", {"limit": 8})["data"] or {}).get("songs") or [] if str(x.get("model", "")).startswith("ace-step")]     # noqa: E731
+        before = {x["id"] for x in songs()}
+        b = JuniorBrowser(player=True, signed_in=True)
+        b.open(CREATE)
+        step, last = _STEP % json.dumps(idea[:1000]), ""
+        while time.time() - t0 < 90 and last != "started":
+            last = b.js(step, 8)
+            if last == "signin":
+                raise mcp_link.NeedsSignIn(SITE)
+            if stopped():
+                return None
+            time.sleep(0.8)
+        if last != "started":
+            raise RuntimeError(f"the Create page didn't get ready ({last})")
+        log.info("ACE Music is composing (after %.0fs)", time.time() - t0)
+        while time.time() - t0 < PATIENCE:
+            for _ in range(12):
+                if stopped():
+                    return None
+                time.sleep(0.5)
+            new = [x for x in songs() if x["id"] not in before]
+            done = [x for x in new if x.get("status") == "ready"]
+            if done and len(done) + sum(x.get("status") == "failed" for x in new) == len(new):
+                best = max(done, key=lambda x: x.get("duration_sec") or 0)
+                log.info("ACE Music composed a song of %ss in %.0fs", best.get("duration_sec"), time.time() - t0)
+                return {"page": best["song_page"], "seconds": float(best.get("duration_sec") or 180), "title": str(best.get("title") or ""), "lyrics": str(best.get("lyrics") or "")}
+            if new and all(x.get("status") == "failed" for x in new):
+                raise RuntimeError("the song failed")
+        raise RuntimeError("it took too long")
+    except mcp_link.NeedsSignIn:
+        studio._rest(SITE, 3600, "the owner isn't signed in on the website in Junior's browser")
+    except Exception as e:
+        studio._rest(SITE, 600, f"{type(e).__name__}: {e}")
+    finally:
+        if b is not None:
+            b.close()
     return None
 
 
@@ -160,7 +240,7 @@ def loudness():
         return lambda: 0.35 + random.random() * 0.45
 
 
-def play(browser, seconds: float, stopped, level=lambda v: None) -> str:
+def play(browser, seconds: float, stopped, level=lambda v: None, begins=lambda: None) -> str:
     """Play the song on the loaded page. "all" (to the end), "stopped" (by the owner) or "silent" (it never started)."""
     if browser is None:
         return "silent"
@@ -181,6 +261,8 @@ def play(browser, seconds: float, stopped, level=lambda v: None) -> str:
         began = bool(now.get("on"))
         if began or stopped():
             break
+    if began:
+        begins()
     end, last, still, far = time.time() + seconds + 60, -1.0, 0, 0.0
     while began and time.time() < end and not stopped():
         now = browser.js(_NOW, 5) or {}

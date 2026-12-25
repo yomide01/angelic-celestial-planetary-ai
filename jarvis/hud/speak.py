@@ -86,6 +86,7 @@ class Speaker:
         self.offline_voice = str(h.get("offline_voice", "David"))
         self.offline_rate = int(cfg.get("voice", {}).get("tts_rate", 185))
         self.on_level = on_level
+        self.on_song = lambda style, bpm=0: None         # a song starts (its style and beats a minute) or is over (""): he dances to it
         self._stop = threading.Event()
         self._engine = None
         self._sing_lock = threading.Lock()
@@ -322,28 +323,31 @@ class Speaker:
             old.unlink(missing_ok=True)
         return str(path)
 
-    def play_page(self, stage, seconds: float, lyrics: str = "") -> str:
+    def play_page(self, stage, seconds: float, lyrics: str = "", style: str = "pop", bpm: float = 0) -> str:
         """A recorded song on its own web page (acemusic.load), out of sight: "all", "stopped" or "silent"."""
         from . import acemusic
         self.speaking, self.now_saying = True, lyrics            # (his own words in his ears aren't yours)
         try:
-            return acemusic.play(stage, seconds, self._stop.is_set, self.on_level)
+            return acemusic.play(stage, seconds, self._stop.is_set, self.on_level, lambda: self.on_song(style, bpm))
         except Exception as e:
             log.info("the song's page didn't play: %s", e)
             return "silent"
         finally:
+            self.on_song("")
             self.speaking, self.now_saying = False, ""
             self.on_level(0.0)
 
-    def play_song(self, pcm: np.ndarray, sr: int, style: str) -> bool:
+    def play_song(self, pcm: np.ndarray, sr: int, style: str, bpm: float = 0) -> bool:
         """A song that is ready. False = you stopped it."""
         self._stop.clear()
         self.speaking, self.now_saying = True, ""
         try:
-            self._keep_song(pcm, sr, style)
+            self._keep_song(pcm, sr, style.split("+")[0])
+            self.on_song(style, bpm)
             self._play(pcm, sr)
             return not self._stop.is_set()
         finally:
+            self.on_song("")
             self.speaking = False
             self.on_level(0.0)
 
@@ -353,7 +357,7 @@ class Speaker:
         singing (hud/singer.py), which is made meanwhile and starts while its later lines are still being worked out. Says what
         was performed."""
         import queue
-        from . import naija, singer, studio
+        from . import dances, naija, singer, studio
         self._stop.clear()
         self.speaking, self.now_saying = True, lyrics
         self._voices, self._windows_only = set(), False
@@ -393,6 +397,7 @@ class Speaker:
                     quit_own.set()
                     saved = self._keep_song(full, studio.SR, kind)
                     on_start()
+                    self.on_song(kind)
                     self._play(full, studio.SR)
                     return (f"performed a full {kind} studio song ({len(full) / studio.SR:.0f}s)" + (" (stopped before the end)" if self._stop.is_set() else "")
                             + f"; the user has heard it, so don't open or play anything (a copy is kept: {saved})")
@@ -408,6 +413,7 @@ class Speaker:
             log.info("song starts after %.1fs: %s, %d bpm, %d lines", time.time() - t0, kind, song.about["bpm"], song.about["lines"])
             if song.vamp is not None or not box.get("error"):
                 on_start()
+                self.on_song("beatbox" if beatbox and not song.about["lines"] else style if style in dances.MOVES else kind, song.about["bpm"])
             whole = self._play_pieces(song.vamp, pieces, singer.SR)
             if not whole and not self._stop.is_set():
                 raise RuntimeError(f"the song could not be made ({box.get('error') or 'no voice'})")
@@ -425,6 +431,7 @@ class Speaker:
                     + (" (it broke off early: something went wrong)" if box.get("error") else "") + saved)
         finally:
             quit_own.set()
+            self.on_song("")
             self.speaking, self.now_saying = False, ""
             self.on_level(0.0)
 

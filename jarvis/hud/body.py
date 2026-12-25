@@ -21,7 +21,7 @@ from ctypes import wintypes as wt
 
 import numpy as np
 
-from . import pixel, spirit
+from . import dances, pixel, spirit
 
 log = logging.getLogger("junior.body")
 LRESULT = ctypes.c_ssize_t
@@ -263,6 +263,12 @@ class Body:
         kind = "error" if state == "error" else tool or HOLDS.get(state, "")
         self._tell("hold", {"error": "", "sing": "talk"}.get(kind, kind), kind)
 
+    def dance(self, style: str = "", bpm: float = 0.0, hold: bool = True):
+        """He sings: he dances to it, until `dance("")`. hold=False only tells him the music, for a dance he was asked for."""
+        self._tell("music", {"style": style, "bpm": float(bpm or dances.bpm(style))} if style else None)
+        if hold:
+            self._tell("hold", "dance" if style else "talk", "dance " + dances.family(style) if style else "talk")
+
     def level(self, v: float):
         self.actor.level = float(v)                       # (a plain number: read by the thread at its next frame)
         if v > 0.05:
@@ -417,6 +423,8 @@ class Body:
                 return
             self.plan = collections.deque(steps)
             self.step_end = 0.0
+        elif kind == "music":
+            act.song, act.beats, act.usual = a[0], 0.0, 0.0
         elif kind == "hold":
             self.colour = a[1]
             if a[0] == self.hold_as:
@@ -429,7 +437,7 @@ class Body:
             if act.posture in ("walk", "sleep", "lean") and a[0]:
                 act.set("stand")
             act.set(gesture=a[0], face="ask" if a[0] == "ask" else "")
-            act.beat, act.level = 0, act.level if a[0] == "talk" else 0.0
+            act.beat, act.level = 0, act.level if a[0] in ("talk", "dance") else 0.0
             if a[0]:
                 act.gaze = (0.0, 0.0)
         elif kind == "touch":
@@ -514,15 +522,16 @@ class Body:
         a.step(dt)
         ease = 1 - math.exp(-dt * 4)
         asleep = a.posture == "sleep"
-        want = spirit.TINTS.get(self.colour or ("sleep" if asleep else LOOKS.get(a.gesture, "")), spirit.TINTS[""])
+        danced = "dance " + dances.family(a.song["style"]) if a.gesture == "dance" and a.song else ""
+        want = spirit.TINTS.get(self.colour or danced or ("sleep" if asleep else LOOKS.get(a.gesture, "")), spirit.TINTS[""])
         turning = max(abs(c - w) for c, w in zip(self.tint, want, strict=True)) > 4
         self.tint = [c + (w - c) * ease for c, w in zip(self.tint, want, strict=True)]
-        wings = 1.0 if a.gesture in ("celebrate", "stretch", "guard", "fight", "loop", "spin", "flex") else 0.12 if a.gesture in ("scared", "hide") else 0.85 if moving or a.gesture in ("wave", "point") else 0.3 if asleep else 0.62
-        self.spread += (wings - self.spread) * ease
+        wings = a.wings if a.gesture == "dance" else 1.0 if a.gesture in ("celebrate", "stretch", "guard", "fight", "loop", "spin", "flex") else 0.12 if a.gesture in ("scared", "hide") else 0.85 if moving or a.gesture in ("wave", "point") else 0.3 if asleep else 0.62
+        self.spread += (wings - self.spread) * (1 - math.exp(-dt * 12) if a.gesture == "dance" else ease)
         speed = (self.x - self.was_x) / max(dt, 1e-3) / (26 * self.px)
         self.wind, self.was_x = self.wind + (max(-1.0, min(1.0, speed)) - self.wind) * ease, self.x
         self._put(self.look.draw(a.p, a.t, self.px, self.tint, self.spread, self.wind, a.voice, screen=a.gesture in ("type", "read"),
-                                light_as=spirit.FX.get(a.gesture, ""), since=a.t - a.t_gesture, aim=a.aim))
+                                light_as=spirit.FX.get(a.gesture, ""), since=a.t - a.t_gesture, aim=a.aim, flow=a.flow, beats=a.beats))
         self.me.shown or self.me.show(True)
         spent = time.perf_counter() - now
         self.busy_ms += spent * 1000
@@ -718,12 +727,15 @@ class Body:
             if do in ("fight", "guard", "inspect"):
                 a.aim = self._ray(to or "window")
                 a.gaze = self._towards(to or "window")
-            if do in ("wave", "celebrate", "stretch", "sway", "guard", "fight", "scared", "hide", "spin", "bow", "laugh", "clap", "salute", "flex", "read", "magic", "sweep", "inspect") and a.posture != "stand" and not (do == "wave" and a.posture == "sit"):
+            if do in ("wave", "celebrate", "stretch", "sway", "guard", "fight", "scared", "hide", "spin", "bow", "laugh", "clap", "salute", "flex", "read", "magic", "sweep", "inspect", "dance") and a.posture != "stand" and not (do == "wave" and a.posture == "sit"):
                 a.set("stand")
             if do == "wave":
                 a.gaze = (0.0, 0.0)
             elif do == "type" and a.posture == "sit":
                 a.gaze = (-0.5 if self.x > sum(self.area[::2]) / 2 else 0.5, 0.4)
+            if do == "dance" and not a.song:
+                style = random.choice(list(dances.MOVES))
+                a.song, a.beats = {"style": style, "bpm": dances.bpm(style)}, 0.0
             a.set(gesture=do)
 
     # ── places ──

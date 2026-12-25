@@ -18,11 +18,12 @@ import datetime
 import json
 import logging
 import math
+import random
 import re
 import threading
 import time
 
-from . import orders
+from . import orders, songs
 from .config import DATA
 from .core.redact import redact
 from .initiative import HIDDEN, PRIVATE, _write, clean, span
@@ -37,7 +38,7 @@ MUSIC = re.compile(r"spotify|soundcloud|audiomack|boomplay|apple music|youtube m
 MOVES = {"walk": 6, "look": 3, "turn": 2, "wave": 2.4, "sit": 6, "stand": 1, "lean": 6, "think": 5, "type": 6, "point": 2.5, "stretch": 3,
          "yawn": 2.5, "celebrate": 2.4, "shrug": 2, "nod": 1.2, "listen": 3, "sway": 6, "sleep": 8, "smile": 1.5, "frown": 1.5, "wait": 1.5,
          "guard": 4, "fight": 4, "scared": 3, "hide": 4.5, "spin": 1.5, "loop": 2.3, "bow": 2.2, "laugh": 2.5, "clap": 2.2, "salute": 1.7, "flex": 2.2, "read": 7,
-         "meditate": 8, "magic": 3, "sweep": 5, "inspect": 5}
+         "meditate": 8, "magic": 3, "sweep": 5, "inspect": 5, "dance": 8}
 PLACES = ("window", "pointer", "left", "right", "middle", "corner", "away", "user", "up", "down")
 WHERE = {"walk": ("window", "pointer", "left", "right", "middle", "corner", "top"), "fight": ("window", "pointer"), "guard": ("window", "pointer"), "inspect": ("window", "pointer"), "look": PLACES, "turn": ("left", "right", "user", "window"),
          "point": ("window", "pointer", "up")}
@@ -85,7 +86,7 @@ COMMANDS = [(k, re.compile(_ME + "(?:" + p + ")" + _END, re.I)) for k, p in (
     ("scared", r"(?:act |be |look )(?:scared|afraid|frightened)"),
     ("wave", r"wave(?: (?:at|to) (?:me|us|the camera))?"),
     ("stand", r"stand(?: up)?|get up"),
-    ("dance", r"dance(?: for me)?"), ("stretch", r"stretch(?: your ?self)?"),
+    ("dance", r"(?:(?:show me|do|give me) )?(?:(?:an?|the|some|your) )?(?:%s )?danc(?:e|ing)(?: (?:moves?|steps?))?(?: for (?:me|us))?(?: (?:to |in |like )?(?:an? |some |the )?%s(?: (?:song|music|style|beat|way))?)?(?: for (?:me|us))?" % ((songs.STYLE_WORDS,) * 2)), ("stretch", r"stretch(?: your ?self)?"),
     ("come", r"come (?:here|closer|over)(?: to me)?"), ("goaway", r"(?:move|go) (?:away|aside)|step aside|get out of (?:the|my) way"))]
 
 
@@ -94,7 +95,7 @@ def _ago(s: float) -> str:
 
 
 _PAST = {"walk": "floated", "wave": "waved", "smile": "smiled", "lean": "leaned back", "sit": "sat down", "stand": "stood up", "sleep": "dozed off",
-         "think": "stopped to think", "sway": "swayed a little", "celebrate": "threw my arms up", "shrug": "shrugged", "point": "pointed", "type": "typed along",
+         "think": "stopped to think", "sway": "swayed a little", "dance": "danced", "celebrate": "threw my arms up", "shrug": "shrugged", "point": "pointed", "type": "typed along",
          "nod": "nodded", "turn": "turned round", "stretch": "stretched", "yawn": "yawned", "frown": "frowned", "listen": "listened", "pace": "paced about",
          "guard": "stood guard", "fight": "put up my fists", "scared": "got a fright", "hide": "hid my face", "spin": "spun round", "loop": "flew a loop", "bow": "bowed", "clap": "clapped",
          "salute": "saluted", "flex": "showed off my muscles", "read": "read along", "meditate": "sat in the air with my eyes closed", "magic": "drew some light", "sweep": "tidied up", "inspect": "looked closely"}
@@ -1018,7 +1019,7 @@ class Character:
                     mind.quiet_until = 0.0
                 self.save()
                 return "Good, I'll stretch my legs."
-            steps = {"wave": [{"do": "wave", "for": 3}], "stand": [{"do": "stand"}], "dance": [{"do": "sway", "for": 8}, {"do": "celebrate"}],
+            steps = {"wave": [{"do": "wave", "for": 3}], "stand": [{"do": "stand"}], "dance": [{"do": "dance", "for": 8}, {"do": "spin"}, {"do": "dance", "for": 8}, {"do": "bow"}],
                      "stretch": [{"do": "stretch"}], "come": [{"do": "walk", "to": "pointer"}, {"do": "look", "to": "user"}],
                      **{k: [{"do": k}] for k in ("loop", "spin", "bow", "laugh", "clap", "salute", "flex", "magic")},
                      "trick": [{"do": self._least_used("loop", "spin", "magic")}, {"do": self._least_used("flex", "clap", "laugh")}, {"do": "bow"}],
@@ -1027,6 +1028,8 @@ class Character:
             if self.order and cmd in ("stand", "come", "fly"):
                 self.let_go("you asked for something else")
             was, self.still_until = self.still_until, 0.0
+            if cmd == "dance" and self.body:
+                self.body.dance("+".join(songs.asked_styles(text)[:2]) or random.choice(("afrobeats", "amapiano", "hiphop", "highlife", "pop")), hold=False)
             self.act(cmd, steps, "you asked me to")
             self.still_until = was
             return {"wave": "Hi!", "stand": "Up.", "dance": "All right.", "stretch": "Gladly.", "come": "Coming.", "fly": "Watch me.", "loop": "Hold on to your hat.", "spin": "Round I go.",
@@ -1079,6 +1082,11 @@ class Character:
     def on_state(self, state: str):
         if self.body:
             self.body.hold(state)
+
+    def on_song(self, style: str, bpm: float = 0):
+        """Junior sings: he dances to that kind of music, on its beat."""
+        if self.body:
+            self.body.dance(style, bpm)
 
     def on_tool(self, name: str):
         """At work he does what the work is: he types when Junior writes, sings when Junior sings, else he thinks."""

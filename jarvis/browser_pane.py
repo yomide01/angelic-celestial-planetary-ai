@@ -30,6 +30,7 @@ HOME = "https://www.google.com/"
 AWAKE = ("--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows "
          "--disable-renderer-backgrounding --disable-background-timer-throttling")
 PLAYER = DATA / "song_player"        # the profile of the hidden one that plays his songs (signed in nowhere)
+_OPEN: set[int] = set()              # the windows that share Junior's own profile
 SLEEP_AFTER = 180                    # seconds hidden and unused before the browser's page sleeps
 
 
@@ -500,8 +501,9 @@ class _Alive:
 class JuniorBrowser:
     """Thread-safe handle to Junior's browser window. Created on first use."""
 
-    def __init__(self, player: bool = False):
+    def __init__(self, player: bool = False, signed_in: bool = False):
         self.player = player              # never shown: it only plays a page's sound (acemusic.py), then `close`
+        self.signed_in = signed_in        # ... with the sign-ins of Junior's own browser (a second window of the same one)
         self._ready = threading.Event()
         self._error: str | None = None
         self.form = self.view = self.core = None
@@ -521,7 +523,8 @@ class JuniorBrowser:
             bcfg = {}
         self.cookie_choice = str(bcfg.get("cookies", "reject")).lower()
         self.keystroke_limit = int(bcfg.get("type_keys_up_to", 400))  # longer text is pasted (faster)
-        self.automation = bool(bcfg.get("playwright", True)) and not player
+        self._playwright = bool(bcfg.get("playwright", True))
+        self.automation = self._playwright and not player
         host = HOST if HOST is not None and getattr(HOST, "ui_invoke", None) else None
         if host is not None:
             # Inside Junior: the browser shares the chat panel's UI thread. Two windows glued together must
@@ -618,7 +621,8 @@ class JuniorBrowser:
             self._FBS = FormBorderStyle
             from Microsoft.Web.WebView2.WinForms import CoreWebView2CreationProperties, WebView2
 
-            profile = PLAYER if self.player else PROFILE
+            shares = not self.player or self.signed_in
+            profile = PROFILE if shares else PLAYER
             profile.mkdir(parents=True, exist_ok=True)
             DOWNLOADS.mkdir(parents=True, exist_ok=True)
             f = Form()
@@ -653,12 +657,15 @@ class JuniorBrowser:
             view.Dock = DockStyle.Fill
             props = CoreWebView2CreationProperties()
             props.UserDataFolder = str(profile)
-            if self.player:
+            if shares:
+                _OPEN.add(id(self))
+            if not shares:
                 props.AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required " + AWAKE
-            if self.automation:
+            if shares and bool(self._playwright):
                 # Playwright attaches through this (jarvis/env/web.py). Port 0 = a free port chosen by the
                 # browser, listening on this laptop only; the number is written to DevToolsActivePort.
-                PORT_FILE.unlink(missing_ok=True)
+                if not _OPEN:                           # (a second window joins the browser that runs already, and its port)
+                    PORT_FILE.unlink(missing_ok=True)
                 props.AdditionalBrowserArguments = "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1 " + AWAKE
             view.CreationProperties = props
             view.DefaultBackgroundColor = Color.FromArgb(10, 14, 28)
@@ -814,6 +821,8 @@ class JuniorBrowser:
         """The hidden player goes away, with its memory. (Junior's own browser only hides.)"""
         if not self.player:
             return
+
+        _OPEN.discard(id(self))
 
         def go():
             self.view.Dispose()

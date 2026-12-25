@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import math
 
+from . import dances
+
 W, H = 88, 84                 # cells; his feet stand at (CX, FLOOR)
 CX, FLOOR = 44, 81
 ORB_Y = FLOOR - 32            # where the orb floats when he folds into it
@@ -19,7 +21,7 @@ REST = {
     "ex": 0.0, "ey": 0.0, "lid": 0.0, "brow": 0.0, "smile": 0.25, "mouth": 0.0,
     "lx": -2.5, "ly": 16.8, "lb": -0.55, "rx": 2.5, "ry": 16.8, "rb": 0.55,           # hands, seen from their shoulders; how the elbow bends
     "lfx": -4.6, "lfy": 0.0, "lk": -0.12, "rfx": 4.6, "rfy": 0.0, "rk": 0.12,             # feet on the floor; how the knee bends
-    "cross": 0.0, "book": 0.0, "z": 0.0,
+    "cross": 0.0, "book": 0.0, "z": 0.0, "mic": 0.0,
 }
 KEYS = list(REST)
 
@@ -57,6 +59,19 @@ class Actor:
         self.blink_at, self.breath_at, self.breath = 2.5, 1.0, 0.0
         self.blinks = 0
         self.landed = -9.0
+        self.song, self.beats = None, 0.0  # what he dances to: {"style", "bpm"}; where he is in it, in beats
+        self.usual, self.hit_at = 0.0, -9.0
+        self.wings = 0.62                  # how wide, while he dances
+        self.flow = 0.0                    # how fast his body goes sideways: his robe and wings come after
+
+    def _keep_time(self, dt: float):
+        """The beat goes on by itself; a loud hit in the music near a beat pulls him towards it, so he doesn't drift off the song."""
+        self.beats += dt * self.song["bpm"] / 60
+        if self.level > self.usual * 1.35 + 0.05 and self.t - self.hit_at > 0.22:
+            self.hit_at = self.t
+            off = (self.beats + 0.5) % 1.0 - 0.5
+            self.beats = max(0.0, self.beats - 0.14 * off)
+        self.usual += (self.level - self.usual) * min(1.0, dt * 4)
 
     def set(self, posture: str | None = None, gesture: str | None = None, face: str | None = None):
         if posture is not None and posture != self.posture:
@@ -233,6 +248,14 @@ class Actor:
                 g[s + "b"] = -d * 0.95
         return 14
 
+    def _g_dance(self, g, t):                               # the song's own moves (dances.py), and his mouth is the singing
+        song = self.song or {"style": "pop", "bpm": 104}
+        dances.pose(g, song["style"], self.beats, self.voice, self.posture == "sit")
+        g["mouth"] = min(1.0, self.voice * 1.5) if self.voice > 0.08 else 0.0
+        hit = math.exp(-3.5 * (self.beats % 1.0))
+        self.wings = 0.45 + 0.35 * min(1.0, self.voice * 1.4) + 0.22 * hit
+        return 26
+
     def _g_guard(self, g, t):                               # arms wide in front of what is his
         g.update(lx=-16.5, ly=1.5 + math.sin(t * 5) * 0.7, lb=0.3, rx=16.5, ry=1.5 - math.sin(t * 5) * 0.7, rb=-0.3, brow=-1.0, smile=-0.55, lean=0.0, yaw=g["yaw"] * 0.4, hip=26.2)
         return 20
@@ -327,6 +350,9 @@ class Actor:
         if self.t >= self.breath_at:
             self.breath = 0.0 if self.breath else 1.0
             self.breath_at = self.t + (2.4 if self.posture == "sleep" else 1.9 - 0.5 * self.energy)
+        if self.song and self.gesture == "dance":
+            self._keep_time(dt)
+        was = self.p["x"] + 14 * math.sin(self.p["lean"])
         g, k = self.target()
         if self.t >= self.blink_at:                         # tired eyes close more often and for longer
             shut = 0.13 + 0.2 * max(0.0, 0.5 - self.energy)
@@ -340,7 +366,7 @@ class Actor:
         moved = False
         for n in KEYS:
             d = g[n] - self.p[n]
-            if n in ("lid", "mouth", "book", "z"):
+            if n in ("lid", "mouth", "book", "z", "mic"):
                 step = d * quick if n != "book" else d
             else:
                 step = d * (f if self.posture != "walk" or n not in self.LEGS else max(f, quick))
@@ -349,11 +375,13 @@ class Actor:
                 self.p[n] += step
             else:
                 self.p[n] = g[n]
+        speed = (self.p["x"] + 14 * math.sin(self.p["lean"]) - was) / max(dt, 1e-3) / 45
+        self.flow += (max(-1.0, min(1.0, speed)) - self.flow) * (1 - math.exp(-dt * 7))
         return moved
 
     def rests(self) -> float:
         """How many seconds nothing will change (0: he is moving)."""
-        if self.posture in ("walk", "fall", "held") or self.gesture in ("wave", "type", "sway", "talk", "celebrate", "stretch", "yawn", "nod", "listen", "shrug", "think") \
+        if self.posture in ("walk", "fall", "held") or self.gesture in ("wave", "type", "sway", "dance", "talk", "celebrate", "stretch", "yawn", "nod", "listen", "shrug", "think") \
                 or self.t - self.landed < 0.4 or self.level or self.voice > 0.02 or self.posture == "sleep" and self.t - self.t_posture < 6:
             return 0.0
         if self.t - self.t_gesture < 1.3 or self.t - self.t_posture < 1.5 or self.t - self.t_face < 1.0:
