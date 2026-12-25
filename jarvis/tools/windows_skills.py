@@ -60,9 +60,6 @@ function Test-Ping($h) { $r = @(Test-Connection $h -Count 4 -ErrorAction Silentl
 "Router: $(Test-Ping $c.IPv4DefaultGateway.NextHop)"; "Internet (1.1.1.1): $(Test-Ping '1.1.1.1')"
 try { $t = Measure-Command { Resolve-DnsName www.google.com -DnsOnly -ErrorAction Stop | Out-Null }; "Names (DNS): fine, $([int]$t.TotalMilliseconds) ms" } catch { 'Names (DNS): NOT working' }
 try { $w = [Net.HttpWebRequest]::Create('http://www.msftconnecttest.com/connecttest.txt'); $w.Timeout = 8000; $s = (New-Object IO.StreamReader($w.GetResponse().GetResponseStream())).ReadToEnd(); if ($s -match 'Microsoft Connect Test') { 'Web pages: open' } else { 'Web pages: a sign-in page or something else answers instead' } } catch { "Web pages: don't open" }"""),
-    "data_used": ("internet data used since the network adapter last started (after a start, sleep or reconnect); for a day or a week use data_days", {}, r"""
-Get-NetAdapterStatistics | Where-Object { $_.ReceivedBytes } | ForEach-Object { "$($_.Name): $([math]::Round($_.ReceivedBytes/1MB)) MB down, $([math]::Round($_.SentBytes/1MB)) MB up" }
-'Counted only since the adapter last started: it begins again at 0 after sleep or a reconnect, so the real use is often much higher. For today or the week use data_days.'"""),
     "open_connections": ("which programs are using the internet now", {}, r"""
 Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue | Where-Object { $_.RemoteAddress -notin '127.0.0.1','::1' } | Group-Object { $q = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; if ($q) { $q.ProcessName } else { 'a program that has just ended' } } | Sort-Object Count -Descending | Select-Object -First 15 | ForEach-Object { "$($_.Name): $($_.Count) connections" }"""),
     "hotspot": ("share this laptop's internet (mobile hotspot) on / off / status", {"state": "on, off or status"}, WINRT + r"""
@@ -217,6 +214,7 @@ foreach ($k in 0x5B,0x11,$v) { [J.K]::keybd_event($k,0,1,0) }; foreach ($k in $v
 if (($o.action -eq 'new' -and $is -le $was) -or ($o.action -eq 'close' -and $is -ge $was)) { "Error: Windows still has $is desktop(s): '$($o.action)' didn't happen." } else { "Pressed the keys for '$($o.action)'; there are $is desktop(s) now." }"""),
 }
 SKILLS.update(MORE)
+SKILLS["data_used"] = SKILLS["data_days"]            # Windows' own count per day; the adapter's counter begins at 0 after every sleep, and was told as "today"
 
 
 def _match(words: str) -> list[str]:

@@ -156,10 +156,7 @@ def network() -> str:
         ips = [a.address for a in addrs if a.family.name == "AF_INET"]
         if ips:
             lines.append(f"{name}: {', '.join(ips)} ({st.speed} Mbps)")
-    io = psutil.net_io_counters()
-    # the adapter counts from zero again after sleep or a reconnect: "since boot" once said 0.03 GB on a day that had used 3
-    lines.append(f"Since the network adapter last started (not since boot): {io.bytes_recv / 2**30:.2f} GB down, {io.bytes_sent / 2**30:.2f} GB up. "
-                 "For the real use per day: windows_skills data_days.")
+    lines.append("How much data was used, per day: windows_skills data_days.")     # (the adapter's own counter starts at 0 after every sleep)
     return "\n".join(lines)
 
 

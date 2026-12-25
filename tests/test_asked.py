@@ -496,3 +496,8 @@ def test_sing_it_again_is_the_same_song(monkeypatch, tmp_path):
     hud = N(jobs=queue.Queue())
     songs.sing_again(hud, songs.again("sing it again"))
     assert hud.jobs.get_nowait()["page"]["page"].endswith("/drill")
+
+
+def test_data_used_is_the_real_count_per_day():
+    from jarvis.tools.windows_skills import SKILLS
+    assert SKILLS["data_used"] is SKILLS["data_days"] and "today" in SKILLS["data_used"][0]
