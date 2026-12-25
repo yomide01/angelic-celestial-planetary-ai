@@ -485,6 +485,7 @@ class Listener:
         self.b_run = 0
         self.b_quiet = 0
         self.b_sent = False
+        self.b_score = None                               # how much the voice over mine is like yours
         self.b_stage = 0                                  # 1: I've gone nearly silent, 2: I hold until I know who that is
 
     def _mouth(self, what: str, *a):
@@ -608,11 +609,11 @@ class Listener:
             if self.mode != "barge":
                 continue
             yours, unsure, why = self._judge(audio)
-            if not yours and unsure and self.b_stage == 1 and self.mode == "barge":      # it may well be you: now I hold
+            if not yours and unsure and (self.b_score or 0) >= 0.3 and self.b_stage == 1 and self.mode == "barge":      # it sounds like you: now I hold
                 self.b_stage = 2
                 self._mouth("pause")
             for _ in range(3):                      # I'm silent and it is nearly you: a little more of it will tell
-                if yours or not unsure or self.b_stage < 2 or self.b_quiet > 8 or self.mode != "barge":
+                if yours or not unsure or not self.b_stage or self.b_quiet > 8 or self.mode != "barge":
                     break
                 time.sleep(0.25)
                 yours, unsure, why = self._judge(self._said_over(start))
@@ -638,6 +639,7 @@ class Listener:
             owner, score, _ = self.vid.is_owner(voice_part(audio))
         except Exception:
             log.exception("voice ID failed during barge-in")
+        self.b_score = score
         singing = getattr(self.hud, "singing", False) is True       # people sing along and talk to each other during a song
         yours = owner is True and not singing
         why = f"voice score {score:.2f}" if score is not None else "voice score n/a"

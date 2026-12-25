@@ -441,6 +441,12 @@ def test_your_voice_stops_him():
 
 
 @real
+def test_somebody_else_never_silences_him():
+    hud, mouth, li, t0 = live(listen, "junior1", stranger(0), 3.5, 6.5)
+    assert not [w for _, w in mouth.told if w in ("hold", "stop")], mouth.told
+
+
+@real
 def test_he_speaks_sentence_by_sentence():
     hud, mouth, li, t0 = live(listen, "junior1", owner("ask", 0), 5.2, 8.0, pieces=4)
     early = [w for t, w in mouth.told if t - t0 < 5.2 and w in ("hold", "stop")]
