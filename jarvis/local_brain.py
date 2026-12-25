@@ -239,7 +239,8 @@ class LocalBrain:
             try:
                 power = psutil.sensors_battery()
                 low = power is not None and not power.power_plugged and power.percent < 15        # then only when it is really needed
-                if not self.running and not low and psutil.virtual_memory().available / 1e9 >= self.early_free:
+                from .cooling import watch
+                if not self.running and not low and not watch.easy and psutil.virtual_memory().available / 1e9 >= self.early_free:
                     self.start()
                     if system:
                         self.prepare(system, tools or [])

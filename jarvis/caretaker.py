@@ -182,8 +182,9 @@ class Caretaker:
 
     # ── by himself ──
     def due(self, idle: float) -> bool:
+        from .cooling import watch
         b = psutil.sensors_battery()
-        return (time.time() - self.last > float(self.cfg.get("care_every_hours", 12)) * 3600 and idle > 240 and not self.hud.busy
+        return (not watch.easy and time.time() - self.last > float(self.cfg.get("care_every_hours", 12)) * 3600 and idle > 240 and not self.hud.busy
                 and (b is None or b.power_plugged or b.percent > 45) and psutil.cpu_percent(None) < 50)
 
     def spare(self):

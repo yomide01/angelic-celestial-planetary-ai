@@ -1600,6 +1600,12 @@ class Hud:
         if not self.locked or level == "critical":
             self._announce(text)
 
+    def on_heat(self, text: str, urgent: bool):
+        """The laptop is hot: said once in a while, never over a locked screen unless it matters."""
+        self.emit(type="reply", kind="battery", text=text)
+        if not self.locked or urgent:
+            self._announce(text)
+
     def _announce(self, text: str):
         """Say a reminder now, even in the middle of a task (my work carries on), without talking over myself."""
         if not self.busy:
@@ -2251,6 +2257,9 @@ class Hud:
             self.ctx.extra["observer"].start()
             self.ctx.extra["care"] = Caretaker(self)         # looks after the laptop
             self.ctx.extra["care"].start()
+            from .. import cooling
+            cooling.watch.tell = self.on_heat
+            cooling.watch.start()
         except Exception:
             log.exception("reading along / looking after the laptop unavailable")
         try:

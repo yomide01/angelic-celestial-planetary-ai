@@ -24,6 +24,10 @@ ASKED = {"unmute": r"unmute", "mute": r"mute|silen", "down": r"down|quiet|soft|l
          "up": r"up|loud|rais|increas|high|brighte|more", "get": r"status|current|level|check|read|show"}
 
 
+KEYS_LIGHT = ("The light under the keys can't be switched by a program on this HP: the keyboard does it by itself. Press F3, or Fn and F3 together, and it goes off or on. "
+              "I didn't change anything.")
+
+
 def _volume():
     import comtypes
     comtypes.CoInitialize()          # every tool call runs on a thread of its own
@@ -66,12 +70,14 @@ def _key(vk: int):
 
 
 @tool("pc_settings",
-      "Laptop settings, done directly. volume: get / set (level 0-100) / up / down (step, default 10) / mute / "
+      "Laptop settings and hardware, done directly. volume: get / set (level 0-100) / up / down (step, default 10) / mute / "
       "unmute. brightness: get / set / up / down (step default 10). open_settings: page (display, sound, "
       "bluetooth, wifi, network, airplane, night light, battery, power, apps, storage, update, privacy, camera, "
       "microphone, notifications, focus, background, themes, mouse, keyboard, printers, time, language, startup "
-      "apps, about...). media: play_pause / next / previous. my_panel: Junior's own chat panel, action dark / light / auto. Use this instead of clicking for these.",
-      {"what": {"type": "string", "enum": ["volume", "brightness", "open_settings", "media", "my_panel"]},
+      "apps, about...). media: play_pause / next / previous. my_panel: Junior's own chat panel, action dark / light / auto. "
+      "cooling: on (fan first, slower processor) / off (as before) / get (how hot it is). keyboard_light: the light under the keys, which is NOT the screen's brightness. "
+      "motion: is the laptop on a desk, held or carried (looks through the camera for 3 seconds). Use this instead of clicking for these.",
+      {"what": {"type": "string", "enum": ["volume", "brightness", "open_settings", "media", "my_panel", "cooling", "keyboard_light", "motion"]},
        "action": {"type": "string", "description": "get, set, up, down, mute, unmute; media: play_pause/next/previous"},
        "level": {"type": "integer", "description": "0-100 for set"},
        "step": {"type": "integer", "description": "for up/down, default 10"},
@@ -91,6 +97,22 @@ def pc_settings(ctx, what: str, action: str = "get", level: int | None = None, s
             return f"Error: I don't know the {what} action {action!r}; use {', '.join(known)}. Nothing was changed."
         if action == "set" and level is None:
             return "Error: set needs level (0-100). Nothing was changed."
+    if what == "keyboard_light":
+        return KEYS_LIGHT
+    if what == "cooling":
+        from .. import cooling
+        if action in ("get", "status", "report", "check"):
+            return cooling.report()
+        if action in ("off", "normal", "stop", "restore", "down", "unset"):
+            return "Cooling is off: the power settings are as they were." if cooling.normal() else "Cooling wasn't on."
+        if cooling.cool():
+            t = cooling.processor()
+            return (f"Cooling is on: the fan works first and the processor stays at {cooling.CAP}% at most, so it may be a little slower." +
+                    (f" It's at {t:.0f} degrees now." if t else "") + " The fan's speed itself is set by the laptop, no program can do that.")
+        return "Cooling is on already. " + cooling.report()
+    if what == "motion":
+        from .. import motion
+        return motion.look()[1]
     if what == "my_panel":
         hud = ctx.extra.get("hud")
         look = "dark" if "dark" in action or "black" in action else "light" if "light" in action or "white" in action else \

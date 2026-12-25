@@ -113,6 +113,35 @@ def _asks_brain(text: str) -> bool:
                 and not re.search(r"\b(?:car|phone|laptop|train\w*|build\w*|image|video|song|sing\w*|voice|recommend\w*|best|should|speech|camera)\b", text, re.I))
 
 
+_KEYS_LIGHT = re.compile(r"\b(?:key ?boards?|keys)(?:'s)?\b.{0,20}\b(?:back ?-?lights?|lights?|lighting)\b|\b(?:back ?-?lights?|lights?)\b.{0,20}\b(?:key ?board|keys)\b", re.I)
+
+
+def _asks_keys_light(text: str) -> bool:
+    """"switch off my keyboard backlight": not the screen."""
+    return len(text or "") < 90 and bool(_KEYS_LIGHT.search(text or "")) and bool(re.search(r"\b(?:on|off|out|dim\w*|bright\w*|disable|enable|stop|kill|light up|control)\b", text, re.I)) \
+        and not re.search(r"\b(?:buy|price|screen|and then|why|music)\b", text, re.I)
+
+
+def _keys_light(run, m):
+    return run("pc_settings", {"what": "keyboard_light"})
+
+
+def _cooling(action):
+    def go(run, m):
+        out = run("pc_settings", {"what": "cooling", "action": action})
+        return None if out.startswith("Error") else out
+    return go
+
+
+def _motion(run, m):
+    out = run("pc_settings", {"what": "motion"})
+    return "I'd need the camera for that, and it isn't available right now." if out.startswith("Error") else out
+
+
+def _standing(run, m):
+    return run.ctx.router.standing()
+
+
 def _hello(run, m):
     import random
     h = datetime.datetime.now().hour
@@ -516,6 +545,12 @@ RULES: list[tuple[str, object]] = [
      r"(?:show me |what(?:'s| is) )?(?:the |your )?(?:laptop )?(?:care|cleaning|maintenance) report", _cared),
     (r"what (?:have you|did you) (?:seen?|read|notice[d]?|observed?)(?: me doing)? (?:on|in) (?:my|the) (?:screen|laptop)(?: (?:today|so far|lately|recently|just|in the last (?:few |couple of |\w+ )?(?:minutes|hour|half hour)))?", _saw),
     (r"(?:what|which) (?:wi-?fi|network) (?:am i|is it|are we|is my laptop) (?:on|connected to|using)", _wifi),
+    (rf"cool (?:down )?{PC}(?: down| off)?|(?:turn|switch|put) (?:the |my )?(?:laptop(?:'s)? |cpu )?(?:fans?|cooling)(?: on| up)(?: to cool .{{2,30}})?|(?:turn|switch) on (?:the |my )?(?:laptop(?:'s)? )?(?:fans?|cooling)(?: to cool .{{2,30}})?|"
+     rf"(?:run|start|speed up|use) (?:the |my )?(?:laptop(?:'s)? |cpu )?(?:fans?|cooling)(?: faster)?(?: (?:to|and) cool .{{2,30}})?|{PC} is (?:too |very |getting |over)?(?: ?hot|heating(?: up)?)(?:,? (?:please )?cool it(?: down)?)?", _cooling("on")),
+    (r"(?:turn|switch) (?:the |my )?(?:laptop(?:'s)? )?(?:fan|cooling)(?: mode)? off|(?:turn|switch) off (?:the |my )?(?:laptop(?:'s)? )?(?:fan|cooling)(?: mode)?|stop (?:the )?cooling(?: .{2,20})?", _cooling("off")),
+    (rf"how (?:hot|warm) is {PC}(?: (?:right )?now)?|(?:what(?:'s| is) )?(?:the |my )?(?:laptop(?:'s)?|cpu|processor(?:'s)?|computer(?:'s)?) temperature|is {PC} (?:over ?heating|(?:too |very )?hot)(?: (?:right )?now)?", _cooling("get")),
+    (rf"(?:can you (?:tell|see|feel) (?:if|whether) |is ){PC}(?: is)? (?:being )?(?:tilted|moving|carried|held|flat|(?:standing |lying )?on (?:a |the |my )?(?:desk|table|lap|bed|flat surface|flat))\b.{{0,60}}", _motion),
+    (r"are you (?:thinking |running |working )?(?:online|offline)(?: or (?:online|offline))?(?: (?:right )?now)?|which side (?:of you |are you )?.{0,30}", _standing),
     (r"am i (?:online|connected(?: to (?:the )?(?:wi-?fi|internet))?)", _wifi),
     (r"(?:un-?mute|turn (?:the )?sound (?:back )?on)(?: (?:it|the sound|the volume|the laptop|my laptop))?", _volume("unmute")),
     (r"(?:mute|silence)(?: (?:it|the sound|the volume|the laptop|my laptop|sound))?|turn (?:the )?sound off",
@@ -606,7 +641,7 @@ def find(text: str):
             return fn, _Match(m)
     from . import accent, guard, manners, mind, songs
     from .hud import guests, practice
-    for asked, fn in ((practice.wanted, _practice), (guests.wanted, _guest_voice), (guard.wanted, _guard), (accent.parse, _accent), (manners.parse, _manners), (_asks_keys, _key_page), (_asks_brain, _model), (mind.parse, _brain), (songs.again, _song_again), (songs.wanted, _song)):
+    for asked, fn in ((practice.wanted, _practice), (guests.wanted, _guest_voice), (guard.wanted, _guard), (accent.parse, _accent), (manners.parse, _manners), (_asks_keys, _key_page), (_asks_brain, _model), (_asks_keys_light, _keys_light), (mind.parse, _brain), (songs.again, _song_again), (songs.wanted, _song)):
         if asked(text):
             return fn, _Match(re.match(r"", ""))
     t = re.sub(r"(\d)\s*e\.?\s?m\b\.?", r"\1 am", _clean(text))                  # "251 E.M.": a.m., misheard
