@@ -39,19 +39,25 @@ def clean_for_speech(text: str, limit: int = 520) -> str:
 
 
 def _chunks(text: str) -> list[str]:
-    """First sentence alone (so speech starts quickly), then the rest in a couple of bigger pieces."""
-    sentences = [s for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
-    if len(sentences) <= 1:
-        return [text]
-    out, cur = [sentences[0]], ""
-    for s in sentences[1:]:
-        if cur and len(cur) + len(s) > 260:
-            out.append(cur.strip())
-            cur = ""
-        cur += s + " "
-    if cur.strip():
-        out.append(cur.strip())
-    return out
+    """Pieces that grow: a short first one, so that speech starts quickly, and each next one small enough to be ready before the last is over
+    (a second of speech takes about a third of a second to make, and half a second for the way)."""
+    parts: list[str] = []
+    for s in re.split(r"(?<=[.!?])\s+", text):
+        while len(s) > 170:                                 # a very long sentence: at a comma, or between two words
+            cut = max(s.rfind(", ", 50, 150), s.rfind("; ", 50, 150), s.rfind(": ", 50, 150)) + 1 or s.rfind(" ", 50, 150)
+            if cut <= 0:
+                break
+            parts.append(s[:cut].strip())
+            s = s[cut:].strip()
+        if s.strip():
+            parts.append(s.strip())
+    room, out = [70, 100, 150], []
+    for s in parts:
+        if out and len(out[-1]) + len(s) < room[min(len(out) - 1, 2)]:
+            out[-1] += " " + s
+        else:
+            out.append(s)
+    return out or [text]
 
 
 def chime(up: bool = True):
@@ -142,6 +148,7 @@ class Speaker:
         self._stop.clear()
         self.player.resume()            # a hold from the last reply never silences this one
         self.speaking = True
+        holes = 0.0
         self.now_saying, began = text, time.time()          # so the ears can tell my own words (echo) from yours
         try:
             # Start speaking after the first sentence is ready, while the rest is still being made.
@@ -149,10 +156,25 @@ class Speaker:
             ready: list = [None] * len(chunks)
             events = [threading.Event() for _ in chunks]
 
+            early: dict = {}
+
+            def second():
+                early["pcm"] = self._fish(chunks[1])       # at the same time as the first: that one is often over before the next is made
+                early["done"].set()
+
             def make():
-                fish = True                     # its voice from the first sentence on, or not at all in this reply
+                fish = not net.offline()        # its voice from the first sentence on, or not at all in this reply
+                if fish and len(chunks) > 1:
+                    early["done"] = threading.Event()
+                    threading.Thread(target=second, daemon=True).start()
                 for i, c in enumerate(chunks):
-                    ready[i] = self._fish(c) if fish and not net.offline() else None
+                    if self._stop.is_set():
+                        break
+                    if i == 1 and fish and early:
+                        early["done"].wait(12)
+                        ready[i] = early.get("pcm")
+                    else:
+                        ready[i] = self._fish(c) if fish and not net.offline() else None
                     if ready[i] is None:
                         fish = False
                         ready[i] = self._first_voice(c)
@@ -163,8 +185,11 @@ class Speaker:
                     ev.set()
 
             threading.Thread(target=make, daemon=True).start()
+            holes = 0.0
             for i, c in enumerate(chunks):
+                t = time.time()
                 events[i].wait(25)
+                holes += time.time() - t if i else 0.0
                 if self._stop.is_set():
                     break
                 if ready[i] is not None:
@@ -172,7 +197,7 @@ class Speaker:
                 else:
                     self._offline(c)
         finally:
-            log.info("spoke for %.1fs (%d characters%s)", time.time() - began, len(text), ", cut short" if self._stop.is_set() else "")
+            log.info("spoke for %.1fs (%d characters%s%s)", time.time() - began, len(text), f", {holes:.1f}s of silence between" if holes > 0.3 else "", ", cut short" if self._stop.is_set() else "")
             self.speaking = False
             self.now_saying = ""
             self.on_level(0.0)

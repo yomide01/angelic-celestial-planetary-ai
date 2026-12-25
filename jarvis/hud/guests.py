@@ -19,8 +19,8 @@ import numpy as np
 from ..config import DATA
 
 log = logging.getLogger("junior.guests")
-MARK = 0.45                # alike enough to be that guest (other people score below about 0.35)
-AHEAD = 0.08               # and clearly more alike than to anybody else
+MARK = 0.4                 # alike enough to be that guest (the same voice scores 0.58 or more even in one second; the owner 0.09 against a guest)
+AHEAD = 0.1                # and clearly more alike than to anybody else
 SENTENCES = [
     "The quick brown fox jumps over the lazy dog while Junior keeps watch.",
     "Good evening Junior, it is nice to meet you and to talk with you today.",
@@ -68,6 +68,20 @@ class Guests:
             self.prints[name] = np.stack(embs).astype(np.float32)
             self._save()
         log.info("a guest's voice learned (%d samples; %d guests)", len(embs), len(self.prints))
+
+    def sharpen(self, name: str, emb: np.ndarray, score: float):
+        """Something they really said to him, when it is beyond doubt: how they talk, not only how they read."""
+        with self._lock:
+            old = self.prints.get(name)
+            if old is None or score < 0.55 or len(old) >= 16:
+                return
+            self.prints[name] = np.vstack([old, emb.astype(np.float32)[None]])
+            self._save()
+
+    def nearest(self, emb: np.ndarray | None) -> float | None:
+        """How alike the nearest guest is (for the log)."""
+        with self._lock:
+            return max((like(p, emb) for p in self.prints.values()), default=None) if emb is not None else None
 
     def forget(self, name: str) -> bool:
         with self._lock:
@@ -152,7 +166,8 @@ def _learn(hud, name: str, sentences, seconds: float) -> str:
     if len(got) < 3:
         return f"I couldn't learn {name}'s voice: " + (f"it kept sounding like yours. Let {name} read alone." if mine > 1 else "I didn't hear enough of it. Try again closer to the laptop, in a quiet room.")
     hud.guests.add(name, got)
-    return (f"Done. I know {name}'s voice now. {name} can talk with me, ask questions, hear a joke or ask for a song by saying my name first. "
+    ears.guest_until = time.time() + 180                  # they will try it at once: for three minutes without my name
+    return (f"Done. I know {name}'s voice now. {name}, say something to me! You can chat, ask me questions, or ask for a joke or a song. Later, say my name first. "
             f"Everything on the laptop stays yours alone: files, apps, messages, settings and your private things.")
 
 

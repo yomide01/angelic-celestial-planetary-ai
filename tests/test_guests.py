@@ -85,3 +85,36 @@ def test_learning(monkeypatch, tmp_path):
                               emit=lambda **k: None, show_words=lambda *a: None, set_state=lambda *a: None)
     said = g.learn(h, "Eunice")
     assert said.startswith("Done") and list(h.guests.prints) == ["Eunice"] and any("sounded like you" in s for s in spoken) and spoken[0] == "ears held" and spoken[-1] == "ears on"
+
+
+@pytest.mark.parametrize("tiny,better,since,busy,answered", [
+    ("Junior, tell me a joke", "", 999, False, True),                     # by name
+    ("June year, tell me a joke", "Junior, tell me a joke", 999, False, True),      # the small model missed the name, the better one heard it
+    ("tell me a joke", "tell me a joke", 10, False, True),                # just learned: no name needed
+    ("pass me the salt", "pass me the salt", 999, False, False),          # talk in the room
+    ("Junior, tell me a joke", "", 999, True, False)])                    # he is at work for the owner
+def test_a_guest_is_heard(monkeypatch, tmp_path, tiny, better, since, busy, answered):
+    import threading
+    import time
+    import types
+
+    from jarvis.hud import guests as g, listen
+    she = np.zeros(256, np.float32)
+    she[0] = 1
+    crowd = g.Guests(tmp_path / "guests.npz")
+    crowd.add("Eunice", [she, she])
+    now = she * 0.6
+    now[1] = 0.8                                          # as alike as a short, lively sentence is
+    hud = types.SimpleNamespace(hcfg={}, state="idle", busy=busy, guests=crowd, wake_allowed=lambda: True)
+    li = listen.Listener(hud, {"hud": {}})
+    li.mode, li.mic_ok = "wake", True
+    li.guest_until = time.time() + 180 - since
+    li.vid = types.SimpleNamespace(enrolled=True, is_owner=lambda a: (False, 0.1, now))
+    li._trigger = types.SimpleNamespace(transcribe=lambda *a, **k: ([types.SimpleNamespace(text=tiny)], None))
+    li._local = lambda audio: better
+    got = []
+    li._continue = lambda start, strip_name, how: got.append((li.guest, how))
+    li.checks.put(((np.sin(np.arange(32000) / 9) * 6000).astype(np.int16), 0, True))
+    threading.Thread(target=li._checker, daemon=True).start()
+    time.sleep(0.4)
+    assert got == ([("Eunice", "guest")] if answered else [])

@@ -301,6 +301,29 @@ def test_stop_hangs_up_and_it_stays_loaded():
     assert time.time() - t0 < 2 and b.on and b._warm == ""
 
 
+def test_it_knows_what_the_laptop_has_room_for(monkeypatch=None):
+    import types
+
+    import psutil
+
+    from jarvis import local_brain as L
+    from jarvis.brains import SWITCH_NOTES
+    real, b = psutil.virtual_memory, L.LocalBrain(load_config())
+    try:
+        psutil.virtual_memory = lambda: types.SimpleNamespace(available=1.2e9)
+        assert b.fits() == (False, "only 1.2 GB of memory free, it needs 1.8")
+        try:
+            b.start()
+            raise AssertionError("it started")
+        except LocalUnavailable as e:
+            assert "only 1.2" in str(e) and "Close " in str(e) and "GB)" in str(e), e
+        psutil.virtual_memory = lambda: types.SimpleNamespace(available=3e9)
+        assert b.fits()[0] and not L._starving()
+    finally:
+        psutil.virtual_memory = real
+    assert all(len(v) < 80 for v in SWITCH_NOTES.values())           # said out loud: short
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

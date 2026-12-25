@@ -58,8 +58,12 @@ def make(text: str, accent: str, timeout: float = 9) -> tuple[np.ndarray, int] |
         return None
     for voice in [v for v in VOICES.get(accent, VOICES["british"]) if v not in _gone]:
         try:
-            r = _client().post(URL, timeout=timeout, headers={"Authorization": f"Bearer {key()}", "model": MODEL},
-                           json={"text": text, "reference_id": voice, "format": "mp3", "sample_rate": 44100, "latency": "balanced", "normalize": True, "temperature": 0.6})
+            for again in (True, False):
+                r = _client().post(URL, timeout=timeout, headers={"Authorization": f"Bearer {key()}", "model": MODEL},
+                                   json={"text": text, "reference_id": voice, "format": "mp3", "sample_rate": 44100, "latency": "balanced", "normalize": True, "temperature": 0.6})
+                if r.status_code != 429 or not again:
+                    break
+                time.sleep(0.8)                 # two sentences at the same moment: a breath, then once more
         except Exception as e:
             _pause(120, f"no answer ({type(e).__name__})")
             return None

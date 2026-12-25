@@ -107,8 +107,8 @@ def test_the_accents_sound_different_offline():
 
 def test_a_reply_never_changes_voice_midway(monkeypatch):
     s = Speaker({"hud": {}}, lambda v: None)
-    heard, n = [], iter([(np.ones(10, np.int16), 24000), None])
-    monkeypatch.setattr(s, "_fish", lambda t: next(n, None))
+    heard = []
+    monkeypatch.setattr(s, "_fish", lambda t: (np.ones(10, np.int16), 24000) if t.startswith("One") else None)
     monkeypatch.setattr(s, "_first_voice", lambda t, patience=3.0: (np.zeros(10, np.int16), 24000))
     monkeypatch.setattr(s, "_play", lambda pcm, sr: heard.append(int(pcm[0])))
     monkeypatch.setattr("jarvis.hud.speak.net", types.SimpleNamespace(offline=lambda: False))

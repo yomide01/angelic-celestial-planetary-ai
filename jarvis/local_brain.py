@@ -21,6 +21,7 @@ import itertools
 import json
 import logging
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -48,6 +49,26 @@ class _Limits(ctypes.Structure):
                 ("max_ws", ctypes.c_size_t), ("active", ctypes.c_uint32), ("affinity", ctypes.c_size_t),
                 ("priority", ctypes.c_uint32), ("sched", ctypes.c_uint32), ("io", ctypes.c_uint64 * 6),
                 ("memory", ctypes.c_size_t * 4)]
+
+
+def _starving() -> bool:
+    import psutil
+    return psutil.virtual_memory().available / 1e9 < 0.4
+
+
+def heaviest() -> str:
+    """"Close chrome (2.1 GB)": the open program that takes the most memory. Never Windows' own parts, nor me."""
+    import psutil
+    mine, much = {os.getpid(), os.getppid()}, {}
+    for p in psutil.process_iter(["pid", "name", "memory_info"]):
+        name = re.sub(r"\.exe$", "", p.info["name"] or "", flags=re.I)
+        if p.info["memory_info"] and p.info["pid"] not in mine and not re.match(r"(?:system|registry|memory compression|memcompression|svchost|dwm|explorer|msmpeng|csrss|lsass|"
+                                                                                r"services|searchindexer|pythonw?|llama-server|vmmem|idle)\b", name or "system", re.I):
+            much[name] = much.get(name, 0) + p.info["memory_info"].rss
+    if not much:
+        return "Close an app"
+    name = max(much, key=much.get)
+    return f"Close {name} ({much[name] / 1e9:.1f} GB)"
 
 
 def _dies_with_me(proc: subprocess.Popen):
@@ -109,6 +130,16 @@ class LocalBrain:
     def running(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
+    def fits(self) -> tuple[bool, str]:
+        """Can this laptop carry my offline side right now? (yes or no, the reason in plain words)"""
+        import psutil
+        free = psutil.virtual_memory().available / 1e9
+        if self.running:
+            return True, f"loaded, {free:.1f} GB of memory still free"
+        if free < self.min_free:
+            return False, f"only {free:.1f} GB of memory free, it needs {self.min_free:.1f}"
+        return True, f"{free:.1f} GB of memory free, enough for it"
+
     def state(self) -> str:
         if not self.installed:
             return "not installed" if self.enabled else "switched off"
@@ -131,8 +162,8 @@ class LocalBrain:
             import psutil
             free = psutil.virtual_memory().available / 1e9
             if free < self.min_free:
-                raise LocalUnavailable(f"my offline mode needs more free memory than there is ({free:.1f} GB). Close an app "
-                                       "or some browser tabs and ask me again")
+                raise LocalUnavailable(f"my offline side needs {self.min_free:.1f} GB of free memory and there is only {free:.1f}. "
+                                       f"{heaviest()}, or some browser tabs, and ask me again")
             with socket.socket() as s:
                 s.bind(("127.0.0.1", 0))
                 port = s.getsockname()[1]
@@ -181,6 +212,10 @@ class LocalBrain:
     def _reaper(self, mine: subprocess.Popen):
         while self.proc is mine and mine.poll() is None:
             time.sleep(5)
+            if not self.busy and self.proc is mine and _starving():      # your apps come first: it loads again when it's needed
+                log.info("the laptop is nearly out of memory: my offline side makes room")
+                self.stop()
+                break
             if not self.busy and time.time() > self.stop_at and self.proc is mine:
                 if self._worth_keeping():
                     self.stop_at = time.time() + 60
@@ -202,7 +237,9 @@ class LocalBrain:
             if not self._lock.acquire(blocking=False):       # it is at work already
                 return
             try:
-                if not self.running and psutil.virtual_memory().available / 1e9 >= self.early_free:
+                power = psutil.sensors_battery()
+                low = power is not None and not power.power_plugged and power.percent < 15        # then only when it is really needed
+                if not self.running and not low and psutil.virtual_memory().available / 1e9 >= self.early_free:
                     self.start()
                     if system:
                         self.prepare(system, tools or [])

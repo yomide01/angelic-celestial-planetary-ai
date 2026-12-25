@@ -173,7 +173,7 @@ class Captions:
 
 class Listener:
     # talking over me: how much of your voice before I go nearly silent, and before I hold (x 80 ms)
-    DUCK, HOLD = 2, 4
+    DUCK = 3
     _tiny = threading.Lock()
     echo = None                                   # takes my own voice out of the microphone's sound (echo.py), when I know what I play
     wary, rest, ring = 1.0, 0, ()
@@ -570,9 +570,9 @@ class Listener:
                 self.b_start, self.b_sure = self.fidx - (3 if sure else 1), sure       # keep a little before it, so the first word isn't clipped
             self.b_run += 2 if clear and not self.b_run else 1         # beyond doubt: a twelfth of a second sooner
             self.b_quiet = 0
-            if sure and self.b_stage < 2 and self.fidx >= self.rest and self.b_run >= (self.HOLD if self.b_stage else self.DUCK):
-                self.b_stage += 1
-                self._mouth(*(("duck", True) if self.b_stage == 1 else ("pause",)))
+            if sure and not self.b_stage and self.fidx >= self.rest and self.b_run >= self.DUCK:
+                self.b_stage = 1                            # a little quieter only: it may be anybody in the room
+                self._mouth("duck", True)
             if self.b_run >= (7 if self.b_stage == 2 else self.barge_frames) and self.fidx - self.b_start >= 10 and not self.b_sent:
                 self._send_barge()                  # a longer stretch of talking
             return
@@ -608,6 +608,9 @@ class Listener:
             if self.mode != "barge":
                 continue
             yours, unsure, why = self._judge(audio)
+            if not yours and unsure and self.b_stage == 1 and self.mode == "barge":      # it may well be you: now I hold
+                self.b_stage = 2
+                self._mouth("pause")
             for _ in range(3):                      # I'm silent and it is nearly you: a little more of it will tell
                 if yours or not unsure or self.b_stage < 2 or self.b_quiet > 8 or self.mode != "barge":
                     break
@@ -616,10 +619,10 @@ class Listener:
             if self.mode != "barge":
                 continue
             if not yours:
-                log.debug("speech while I talk, not yours (%s): ignored", why)
+                log.info("somebody or something else while I talk (%s): I go on%s", why.split(", heard")[0], ["", " (had gone quieter)", " (had stopped for a moment)"][self.b_stage])
                 if self.b_stage:                    # a needless pause: for a while it takes more to make me hold
                     self.wary = min(3.0, self.wary * 1.4)
-                    self.rest = self.fidx + int(12 * self.wary ** 2)
+                    self.rest = self.fidx + int((12 if unsure else 50) * self.wary ** 2)       # other people are talking: their next words don't lower my voice
                     self._mouth("resume")
                 self._reset_barge()
                 continue
@@ -740,8 +743,24 @@ class Listener:
                 continue
             known = self.hud.guests.match(emb, score) if emb is not None and hasattr(self.hud, "guests") else None
             if known:                                       # somebody you let me know: they can talk with me, nothing more
-                if self.hud.busy or rest is None and time.time() > self.guest_until:
+                if self.hud.busy:
+                    if ended:
+                        log.info("a guest spoke while I was busy (score %.2f): not answered", known[1])
                     continue
+                if rest is None and time.time() > self.guest_until:
+                    if not ended:
+                        continue                            # judged on the whole phrase
+                    try:                                    # the small model misses my name in voices it isn't used to: the better one listens too
+                        better = self._local(audio)
+                        rest = find_trigger(better)
+                        meant = rest is not None or addressed(better)
+                    except Exception:
+                        log.exception("couldn't tell whether a guest meant me")
+                        meant = False
+                    if not meant:
+                        log.info("a guest spoke, but not to me (score %.2f)", known[1])
+                        continue
+                self.hud.guests.sharpen(known[0], emb, known[1])
                 log.info("a guest is talking to me (score %.2f, yours %s)", known[1], None if score is None else round(score, 2))
                 self.guest, self.mode = known[0], "busy"
                 self._continue(start, strip_name=rest is not None, how="guest")
@@ -753,7 +772,8 @@ class Listener:
                         self.told_at = time.time()
                         self.hud.on_other_voice()
                 elif time.time() < self.convo_until:
-                    log.info("another voice (score %.2f) while we talk: ignored", score)
+                    near = getattr(getattr(self.hud, "guests", None), "nearest", lambda e: None)(emb)
+                    log.info("another voice (score %.2f%s) while we talk: ignored", score, "" if near is None else f", nearest guest {near:.2f}")
                 continue
             if rest is None and self.name_only and not self.hud.busy:
                 continue

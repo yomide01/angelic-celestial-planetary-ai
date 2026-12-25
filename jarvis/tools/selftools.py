@@ -22,6 +22,8 @@ def self_status(ctx):
     if local is not None:
         lines.append(f"  - offline: {local.brain.model} on this laptop [{local.state()}], used only without internet or when "
                      f"every online model is used up for the day. In use now: {'no' if ctx.router.mode == 'online' else 'yes'}")
+    if hasattr(ctx.router, "standing"):
+        lines.append(ctx.router.standing())
     warnings = ctx.watcher.recent_warnings(10, days=30) if ctx.watcher else []
     if warnings:
         lines.append("Recent notices about my brains:")

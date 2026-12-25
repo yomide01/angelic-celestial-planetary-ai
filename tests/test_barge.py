@@ -306,7 +306,8 @@ def test_duck_hold_and_carry_on_lose_no_word():
     step(), step()
     p.duck(True)
     step(), step()
-    assert rms(got[-1]) < 0.15 * rms(got[0]) * 2
+    said = x[fill.state["at"] - 2400 * 1:fill.state["at"]] / 32768
+    assert 0.3 < rms(got[-1]) / rms(said) < 0.5             # quieter, but never gone: it may be anybody in the room
     p.pause()
     step(), step(), step()
     place = fill.state["at"]
@@ -435,7 +436,7 @@ def test_he_never_interrupts_himself():
 def test_your_voice_stops_him():
     hud, mouth, li, t0 = live(listen, "junior1", owner("ask", 0), 3.5, 6.5)
     got = told(mouth, t0, 3.5)
-    assert got.get("hold", 9) < 1.0 and got.get("stop", 9) < 2.5, got        # (heard in the room; 0.22 s of it is the sound card and the microphone)
+    assert got.get("duck", 9) < 1.0 and got.get("stop", 9) < 2.2, got        # (heard in the room; 0.22 s of it is the sound card and the microphone)
     assert li.mode == "record" and li.barging
 
 

@@ -548,10 +548,9 @@ FRIENDLY = {
 DAILY = {FRIENDLY["daily_quota"], FRIENDLY["account_daily"]}      # "used up until tomorrow", not just busy
 
 SWITCH_NOTES = {
-    "no internet": "(There's no internet right now, so I'm in offline mode: simpler and slower until it's back.)",
-    "all used up": "(My online capacity for today is all used up, so I'm in offline mode: simpler and slower until it "
-                   "renews.)",
-    "online": "(I'm back online, at full strength.)"}
+    "no internet": "(No internet, so I'm using my offline side.)",
+    "all used up": "(My online allowance for today is used up, so I'm using my offline side.)",
+    "online": "(I'm back online.)"}
 
 
 class AllBrainsBusy(RuntimeError):
@@ -636,6 +635,16 @@ class BrainRouter:
             self.mode = self._switched = mode
             if mode == "online" and self.local is not None:
                 self.local.release()
+
+    def standing(self) -> str:
+        """Which half of me can think right now, and why: the internet, and what this laptop has room for."""
+        line = {True: "there", False: "gone", None: "there (nothing has failed)"}[net.state]
+        if self.local is None or not self.local.installed:
+            return f"Internet: {line}. My offline side isn't installed."
+        ok, why = self.local.fits()
+        now = "offline" if net.state is False or self.mode != "online" else "online"
+        return (f"I'm one mind with an online and an offline side; both share the same memory and conversation. Now thinking {now}. Internet: {line}. "
+                f"This laptop: {'has room for' if ok else 'has no room for'} my offline side ({why}).")
 
     def switch_note(self) -> str:
         """One line for the user, once per switch, so a weaker or slower answer is never a mystery."""

@@ -87,8 +87,8 @@ class Reference:
 
 
 class Player:
-    """Plays a ready sound. duck(True): almost silent at once, the words run on; pause(): silent, and resume() goes on from there."""
-    LOW = 0.12
+    """Plays a ready sound. duck(True): clearly quieter at once, the words run on; pause(): silent, and resume() goes on from there."""
+    LOW = 0.4
     RAMP = 0.03                                     # seconds from loud to quiet: quicker clicks
 
     def __init__(self, reference: Reference | None = None, latency: float | str = 0.12):
