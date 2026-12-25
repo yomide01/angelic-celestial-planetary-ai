@@ -38,20 +38,21 @@ def clean_for_speech(text: str, limit: int = 520) -> str:
     return (out.strip() or t[:limit]) + " The rest is on screen."
 
 
-def _chunks(text: str) -> list[str]:
+def _chunks(text: str, room=(70, 100, 150), most: int = 170) -> list[str]:
     """Pieces that grow: a short first one, so that speech starts quickly, and each next one small enough to be ready before the last is over
     (a second of speech takes about a third of a second to make, and half a second for the way)."""
     parts: list[str] = []
     for s in re.split(r"(?<=[.!?])\s+", text):
-        while len(s) > 170:                                 # a very long sentence: at a comma, or between two words
-            cut = max(s.rfind(", ", 50, 150), s.rfind("; ", 50, 150), s.rfind(": ", 50, 150)) + 1 or s.rfind(" ", 50, 150)
+        while len(s) > most:                                 # a very long sentence: at a comma, or between two words
+            a, b = most // 4, most - 20
+            cut = max(s.rfind(", ", a, b), s.rfind("; ", a, b), s.rfind(": ", a, b)) + 1 or (s.rfind(" ", 50, b) if len(s) > 170 else 0)
             if cut <= 0:
                 break
             parts.append(s[:cut].strip())
             s = s[cut:].strip()
         if s.strip():
             parts.append(s.strip())
-    room, out = [70, 100, 150], []
+    out: list[str] = []
     for s in parts:
         if out and len(out[-1]) + len(s) < room[min(len(out) - 1, 2)]:
             out[-1] += " " + s
@@ -100,6 +101,7 @@ class Speaker:
         self.player = Player()                          # plays, goes quiet, holds and carries on; the ears read what it plays (echo.py)
         self.reference = self.player.reference
         self._engine = None
+        net.on_gone.append(self._get_ready)
         self._sing_lock = threading.Lock()
         self.speaking = False
         self.now_saying = ""
@@ -120,10 +122,10 @@ class Speaker:
         except Exception as e:
             log.info("voice not loaded early: %s", e)
         try:
-            from . import offline_voice, piper
+            from . import offline_voice
             offline_voice.raw("Yes.")           # made, not played: the first words without internet come at once
-            if net.offline() and piper.installed():
-                piper.load()
+            if net.offline():
+                Speaker._get_ready()
         except Exception as e:
             log.info("offline voice not loaded early: %s", e)
 
@@ -577,11 +579,25 @@ class Speaker:
         """Everything he says goes through here: a sound played another way can't be taken out of what the microphone hears."""
         self.player.play(pcm, sr, self._stop, self.on_level)
 
-    def _john(self, text: str):
+    @staticmethod
+    def _get_ready():
+        """The internet went: the voice is in memory before it's needed."""
+        engine = Speaker._best_offline()
+        if engine:
+            engine.load()
+
+    @staticmethod
+    def _best_offline(skip=()):
+        """The best voice on this laptop that there is memory for now: Supertonic, then John. None = only Windows' own."""
+        import psutil
+        from . import piper, supertonic
+        free = psutil.virtual_memory().available
+        return next((e for e, need in ((supertonic, 600e6), (piper, 450e6)) if e not in skip and e.installed() and (e._ENGINE or free > need)), None)
+
+    def _john(self, text: str, engine):
         """Sentence by sentence: the next one is made while this one is heard. Raises only if nothing was said yet."""
         import queue
-        from . import piper
-        parts, accent = [p.strip() for p in re.findall(r".+?(?:[.!?]+(?=\s|$)|$)", text) if re.search(r"\w", p)], self._accent()
+        parts, accent = [p for p in _chunks(text, (50, 60, 110), 80) if re.search(r"\w", p)], self._accent()
         made: queue.Queue = queue.Queue()
 
         def work():
@@ -589,7 +605,7 @@ class Speaker:
                 if self._stop.is_set():
                     break
                 try:
-                    made.put(self._toned(*piper.make(p, accent, 0.96 if accent == "british" else 1.0, self._stop.is_set)))
+                    made.put(engine.make(p, accent, 1.0, self._stop.is_set))       # as it is: effects only make it worse
                 except Exception as e:
                     made.put(e)
                     break
@@ -606,17 +622,10 @@ class Speaker:
             if isinstance(x, Exception):
                 if not said:
                     raise x
-                log.info("offline voice John stopped early (%s)", x)
+                log.info("the offline voice stopped early (%s)", x)
                 return
             self._play(*x)
             said = True
-
-    @staticmethod
-    def _room() -> bool:
-        """John is loaded already, or there is memory enough for him (about 0.2 GB)."""
-        import psutil
-        from . import piper
-        return bool(piper._ENGINE) or psutil.virtual_memory().available > 450e6
 
     def _offline_engine(self):
         """The Windows voice, always the same one (a man's), whatever this laptop's own default is."""
@@ -631,15 +640,17 @@ class Speaker:
         return e
 
     def _offline(self, text: str):
-        """Without internet: John, in the accent that is set (piper.py); then the Windows voice, smoothed (offline_voice.py); straight
+        """Without internet: Supertonic (supertonic.py); John, in the accent that is set (piper.py); then the Windows voice, smoothed (offline_voice.py); straight
         from Windows only if that fails."""
-        try:
-            from . import naija, piper
-            if piper.installed() and self._room():
-                self._john(naija.spoken(text))
+        from . import naija
+        failed = []
+        while (engine := self._best_offline(failed)) is not None and not self._stop.is_set():
+            try:
+                self._john(naija.spoken(text), engine)
                 return
-        except Exception as e:
-            log.info("offline voice John failed (%s: %s); the Windows voice speaks", type(e).__name__, str(e)[:100])
+            except Exception as e:
+                log.info("offline voice %s failed (%s: %s)", engine.__name__.rsplit(".", 1)[-1], type(e).__name__, str(e)[:100])
+                failed.append(engine)
         try:
             from . import naija, offline_voice
             made = offline_voice.make(naija.spoken(text), self.offline_voice, self.offline_rate, self._stop.is_set)

@@ -159,3 +159,31 @@ def test_typed_requests_are_answered_aloud():
     assert Hud.aloud(h, False) and Hud.aloud(h, True)
     kept["speak_typed"] = False
     assert not Hud.aloud(h, False) and Hud.aloud(h, True)
+
+
+def test_offline_voices_in_order(monkeypatch):
+    from jarvis.hud import supertonic
+    s = Speaker({"hud": {}}, lambda v: None)
+    said = []
+    monkeypatch.setattr(s, "_play", lambda pcm, sr: said.append(int(pcm[0])))
+    for e, n in ((supertonic, 1), (piper, 2)):
+        monkeypatch.setattr(e, "installed", lambda: True)
+        monkeypatch.setattr(e, "_ENGINE", [1])
+        monkeypatch.setattr(e, "make", lambda t, a, p, st, n=n: (np.full(9, n, np.int16), 48000))
+    s._offline("Good evening. All is well.")
+    assert said and set(said) == {1}
+
+    def broken(*a):
+        raise RuntimeError("no")
+    said.clear()
+    monkeypatch.setattr(supertonic, "make", broken)
+    s._offline("Good evening. All is well.")
+    assert said and set(said) == {2}                        # John stands behind it
+
+
+def test_the_offline_voice_is_there():
+    from jarvis.hud import supertonic
+    if not supertonic.installed():
+        pytest.skip("not downloaded")
+    x, sr = supertonic.make("Good evening, sir.", "british")
+    assert sr == 48000 and 0.6 < len(x) / sr < 4 and np.abs(x).max() < 32000 and abs(int(x[0])) < 50
