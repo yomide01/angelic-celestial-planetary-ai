@@ -70,7 +70,7 @@ TOOL_LABELS = {
     "code_agent": "Coding", "subagents": "Putting my team on it", "windows_skills": "Working in Windows", "video": "Working on the video", "blender": "Working in 3D", "code_check": "Testing the code", "code_look": "Reading the code", "code_git": "Working with git", "code_proposal": "Planning the build",
     "edit_file": "Editing a file",
     "ide": "Working in VS Code", "install": "Installing", "listening": "Adjusting my ears",
-    "learn_my_voice": "Learning your voice", "voice_status": "Checking my ears",
+    "learn_my_voice": "Learning your voice", "guest_voice": "Learning a voice", "voice_status": "Checking my ears",
 }
 # Junior steps out of the way only when it needs a clean look at your screen. Its browser lives inside the chat
 # panel, and opening/closing apps leaves the orb where it is.
@@ -381,7 +381,8 @@ class Hud:
         a = self.cfg["assistant"]
         self.name = a.get("name") or "AAT Junior"
         self.short = a.get("short_name") or "Junior"
-        self.user = a.get("user_name") or ""
+        a["user_name"] = self._state_get("called") or a.get("user_name") or ""
+        self.user = a["user_name"]
         self.dot = self.panel = None
         self.hwnd_dot = self.hwnd_panel = 0
         self.dot_shown = False
@@ -427,7 +428,16 @@ class Hud:
         self.question: dict | None = None                  # a clarifying question waiting for your answer
         self.jobs: queue.Queue = queue.Queue()
         self.agent = None
-        self.memory = Memory(DATA / "memory.db")
+        from .guests import Guests
+        self.guests = Guests()                          # other voices you let me know, and the little they may do
+        self._with_guest = False
+        from .caption import Caption
+        self.caption = Caption()
+        self.memory = Memory(DATA / "memory.db")          # (the old open file, moved into the encrypted one the first time)
+        self._know_names()
+        self.memory.on_learn = lambda facts: log.info("learned %d fact(s) about you", len(facts))
+        if self.memory.problem:
+            log.warning("memory: %s", self.memory.problem)
         self.watcher = ModelWatcher(DATA, notify=self.notice)
         reserves = build_reserves(self.cfg) if self.cfg.get("reserve_helpers", True) else []
         self.router = BrainRouter(build_brains(self.cfg) + reserves, self.watcher, notify=self.notice)
@@ -440,9 +450,12 @@ class Hud:
         self.speaker = Speaker(self.cfg, on_level=self.level)
         self.singing = False                    # then only a word like "stop" or his name ends it, not talk in the room
         self.speaker.on_song = self._on_song
+        self.speaker.polish = self.mannerly
         from .. import accent
         if self._state_get("accent") in accent.VOICES:
             self.speaker.set_voice(accent.VOICES[self._state_get("accent")])
+        self.title = self._state_get("title") or str(a.get("owner_title") or "sir")          # how he addresses you (manners.py)
+        self.router.pinned = self._state_get("brain") or ""
         self.listener = Listener(self, self.cfg)
         self.listener.name_only = bool(self._state_get("name_only"))
         if self._state_get("ears_off"):
@@ -520,9 +533,13 @@ class Hud:
         os._exit(3)
 
     def emit(self, **event):
+        if event["type"] == "reply" and event.get("text") and not event.pop("plain", False):
+            event["text"] = self.mannerly(event["text"])
         self._js(self.panel, event)
         if event["type"] in ("state", "config", "panel"):
             self._js(self.dot, event)
+        elif event["type"] in ("tool", "tool_done"):            # (the orb only needs to know that hands are at work, not on what)
+            self._js(self.dot, {"type": event["type"]})
 
     def emit_sure(self, **event):
         """For things that mustn't get lost when the display is behind (a command's output): wait for room."""
@@ -665,6 +682,7 @@ class Hud:
                 if self.dot_shown:
                     winutil.hide_window(self.hwnd_dot)
                     self.dot_shown = False
+                    self._js(self.dot, {"type": "vanish"})          # it draws nothing while it can't be seen
                 self.character.body.show(not (self.locked or self.stealth or self.user_hid_dot or self.fullscreen and not active))
                 return
             centered = self.centered and not self.panel_open
@@ -681,6 +699,7 @@ class Hud:
                     # hide, resize, show again (a blink too short to notice)
                     winutil.hide_window(self.hwnd_dot)
                     self.dot_shown = False
+                    self._js(self.dot, {"type": "vanish"})          # it draws nothing while it can't be seen
                 winutil.set_rect(self.hwnd_dot, *rect)
                 self._face_rect = winutil.get_rect(self.hwnd_dot)
                 self.face_big = big
@@ -691,6 +710,7 @@ class Hud:
             elif not want and self.dot_shown:
                 winutil.hide_window(self.hwnd_dot)
                 self.dot_shown = False
+                self._js(self.dot, {"type": "vanish"})
 
     def _size_kind(self) -> str:
         return "code" if self.coding else "dock" if self.docked else "chat"
@@ -960,6 +980,7 @@ class Hud:
 
     def cancel_listening(self):
         self.listener.cancel()
+        self.emit(type="hearing", text="")
         self.set_state("asking" if self.permissions else "idle")
 
     def _on_song(self, style: str, bpm: float = 0):
@@ -984,7 +1005,15 @@ class Hud:
     # ── what the ears report ──
     def on_heard(self, text: str):
         log.info("heard: %s", "[contains a password or code: not logged]" if SECRET.search(text) else text)
+        self._beside_orb("" if SECRET.search(text) else text, 3.5)       # the exact words, for a moment
+        if not SECRET.search(text):
+            try:
+                from .. import heard
+                heard.learn(text)                # "I said X, but you wrote Y"
+            except Exception:
+                log.exception("learning a correction")
         if self.voice_perm:
+            self.emit(type="hearing", text="")
             pid = self.voice_perm
             answer = yes_or_no(text)
             if answer and time.time() - getattr(self, "fed_at", 0) < 60:
@@ -999,9 +1028,54 @@ class Hud:
         self.asked_at = time.time()
         self.submit(text, voice=True)
 
+    def on_guest(self, name: str, text: str):
+        """A guest I know has spoken (guests.py). This never goes to the agent, the memory or an open question."""
+        from . import guests
+        self.emit(type="hearing", text="")
+        self._beside_orb("")
+        if SECRET.search(text) or self.voice_perm or self.question or self.permissions:
+            self.listener.resume()
+            return
+        if guests._STOP.fullmatch(text):
+            self.speaker.stop()
+            self.listener.resume()
+            self.set_state("idle")
+            return
+        self.emit(type="you", text=f"{name}: {text}", voice=True)
+        self.jobs.put({"kind": "guest", "name": name, "text": text})
+
+    def say_plain(self, text: str):
+        """Spoken now, on this thread, to whoever is there: without "sir"."""
+        was, self._with_guest = self._with_guest, True
+        try:
+            self.set_state("speaking")
+            self.speaker.say(text)
+        finally:
+            self._with_guest = was
+
+    def show_words(self, text: str, seconds: float):
+        """Words to read aloud, beside the orb when the panel is closed."""
+        if not self.panel_open and self.is_man():
+            self.character.body.say(text)
+        self._beside_orb(text, seconds)
+
     def on_words(self, text: str):
         """What you are saying, while you are still saying it (a first, rough hearing; the exact words replace it)."""
-        self.emit(type="hearing", text="" if SECRET.search(text) else text)
+        text = "" if SECRET.search(text) else text
+        self.emit(type="hearing", text=text)
+        self._beside_orb(text)
+        if text and not self.panel_open and not self.stealth and self.is_man():      # the panel is closed: beside his figure then
+            last = text.split()[-18:]
+            self.character.body.say(("... " if len(text.split()) > 18 else "") + " ".join(last))
+
+    def _beside_orb(self, text: str, seconds: float = 5.0):
+        """Your words next to the orb when the panel is closed (caption.py)."""
+        try:
+            if text and (self.panel_open or self.stealth or self.locked or self.is_man() or not self.dot_shown):
+                text = ""
+            self.caption.say(text, self._face_rect, seconds)
+        except Exception:
+            log.exception("caption beside the orb")
 
     def meant_for_me(self, text: str, how: str, since: float, others: float) -> bool:
         """Was that said to me? (forme.py)"""
@@ -1032,6 +1106,7 @@ class Hud:
 
     def on_not_for_me(self):
         self.emit(type="hearing", text="")
+        self._beside_orb("")
         self.emit(type="notice", text=f"I took that as not meant for me. If it was, say \"{self.short}\" first.")
         self.listener.resume()
         if not self.busy:
@@ -1105,6 +1180,7 @@ class Hud:
 
     def on_unclear(self, text: str):
         """Without internet the laptop's own small model listens; what it isn't sure of is asked again, not done."""
+        self.emit(type="hearing", text="")
         self.emit(type="reply", text=f"I didn't catch that properly. It sounded like \"{text[:120]}\". Please say it again, or type it.")
         self.listener.keep_open()
         self.listener.resume()
@@ -1112,6 +1188,7 @@ class Hud:
             self.set_state("idle")
 
     def on_heard_error(self, msg: str):
+        self.emit(type="hearing", text="")
         if not self.busy:
             self.listener.resume()
         self.set_state("error", "Couldn't hear you")
@@ -1379,7 +1456,19 @@ class Hud:
                     self.listener.barge()
                     self.set_state("speaking")
                     self.replying = True
+                    self._js(self.dot, {"type": "song"})
                     songs.perform(self, job)
+                elif job["kind"] == "guest":
+                    from . import guests
+                    self.set_state("thinking")
+                    self._with_guest = True
+                    said = guests.answer(self, job["name"], job["text"])
+                    self.emit(type="reply", text=said)
+                    self.replying = True
+                    self.listener.barge()       # (you can always interrupt)
+                    self.set_state("speaking")
+                    self.speaker.say(said)
+                    self.listener.guest_until = time.time() + 45      # they can answer without my name for a while
                 else:
                     # the ears stay on while Junior works, so you can stop or correct it mid-task (a spoken
                     # request leaves them in "busy" after recording: switch them back on here)
@@ -1392,6 +1481,7 @@ class Hud:
             finally:
                 from ..core import runtime
                 runtime.resume()          # a "wait" never outlives the task it paused
+                self._with_guest = False
                 self._current = None
                 self.replying = False
                 self.listener.keep_open()          # whatever I just said or did, you can answer without my name
@@ -1514,6 +1604,38 @@ class Hud:
                 self.listener.resume()
         threading.Thread(target=run, daemon=True).start()
 
+    def _know_names(self):
+        """The names he should recognise when they are spoken (heard.py); a name of yours that was only misheard is forgotten."""
+        from .. import heard
+        try:
+            facts = self.memory.profile_facts()
+            heard.names[:] = [n for n in dict.fromkeys([self.user] + [m[1] for _, _, t in facts for m in re.finditer(r"\bname: ([A-Z][a-z]{2,})", t)]) if n]
+            for i, _, t in facts:
+                m = re.fullmatch(r"Name: ([A-Z]{2,5})", t)
+                if m and self.user and heard.bones(m[1]) == heard.bones(self.user):
+                    self.memory.forget(i)
+                    log.info("forgot a misheard name")
+        except Exception:
+            log.exception("names for listening")
+
+    def mannerly(self, text: str) -> str:
+        """The same words, addressed to you the way you want ("sir")."""
+        if self._with_guest:                            # (said to somebody else)
+            return text
+        from .. import manners
+        return manners.polite(text, self.title, self.user)
+
+    def set_title(self, title: str, name: str = "") -> str:
+        """"Call me ma", "call me by my name": kept until you change it."""
+        from .. import manners
+        self.title = title
+        self._state_set("title", title)
+        if name:
+            self.user = self.cfg["assistant"]["user_name"] = name
+            self._state_set("called", name)
+        self.agent and self.agent._now.clear()
+        return f"Very well. I'll call you {self.user or 'by your name'}." if title == manners.NAME else f"Very well, {title}."
+
     def set_accent(self, which: str) -> str:
         """"Speak British English": another voice, kept until you change it again."""
         from .. import accent
@@ -1522,7 +1644,7 @@ class Hud:
         self._state_set("accent", which)
         self.agent and self.agent._now.clear()
         log.info("accent: %s", which)
-        return f"I {'already speak' if before == which else 'now speak'} {which.capitalize()} English. How do I sound?"
+        return f"{'I already speak' if before == which else 'Certainly. I now speak'} {which.capitalize()} English. How do I sound?"
 
     def _ring(self, text: str, sound: str | None = None, seconds: float | None = None, first: float = 0.0):
         """An alarm RINGS - a real, looping Windows alarm sound - and every ~20 s says what it's for, until you
@@ -1787,7 +1909,17 @@ class Hud:
             env = b.get("api_key_env", "")
             rows.append({"env": env, "label": f"{b['name']} ({b.get('provider')})",
                          "url": KEY_PAGES.get(b.get("provider"), ""), "has_key": bool(os.getenv(env))})
+        rows.append({"env": "FISH_API_KEY", "label": "Fish Audio (my voice)", "url": "https://fish.audio/app/api-keys/", "has_key": bool(os.getenv("FISH_API_KEY"))})
         return rows
+
+    @staticmethod
+    def _tray_picture():
+        from . import winutil
+        try:
+            from PIL import Image
+            return Image.open(WEB / "junior.ico").ico.getimage((32, 32))
+        except Exception:
+            return winutil.make_icon(64)
 
     def open_setup(self):
         self.show_panel(focus=True)
@@ -1795,7 +1927,7 @@ class Hud:
 
     def save_keys(self, keys: dict) -> str:
         from ..brains import build_brains, build_helpers, build_reserves
-        allowed = {b.get("api_key_env") for b in self.cfg["brains"]}
+        allowed = {b.get("api_key_env") for b in self.cfg["brains"]} | {"FISH_API_KEY"}
         env_path = ROOT / ".env"
         lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
         changed = 0
@@ -1817,6 +1949,8 @@ class Hud:
             return "Those didn't look like keys. Nothing saved."
         env_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         log.info("saved %d API key(s)", changed)
+        from . import fish
+        fish.wake()
         reserves = build_reserves(self.cfg) if self.cfg.get("reserve_helpers", True) else []
         self.router.brains = build_brains(self.cfg) + reserves
         self.ctx.extra["helpers"].brains = build_helpers(self.cfg)
@@ -1963,7 +2097,6 @@ class Hud:
         import pystray
         from pystray import Menu, MenuItem as Item
 
-        from . import winutil
 
         def toggle_dot():
             self.user_hid_dot = not self.user_hid_dot
@@ -1984,7 +2117,7 @@ class Hud:
             Menu.SEPARATOR,
             Item(f"Quit {self.short}", self.quit),
         )
-        self.tray = pystray.Icon("aat-junior", winutil.make_icon(64), self.name, menu)
+        self.tray = pystray.Icon("aat-junior", self._tray_picture(), self.name, menu)
         self.tray.run_detached()
 
     def quit(self):
@@ -1993,6 +2126,10 @@ class Hud:
         threading.Timer(3.0, lambda: os._exit(0)).start()      # whatever hangs below, it does close
         self.speaker.stop()
         self.him("save")
+        try:
+            self.memory.close()
+        except Exception:
+            log.exception("closing the memory")
         try:
             self.bench.close()        # commands started in the Code view's terminal
         except Exception:

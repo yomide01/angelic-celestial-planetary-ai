@@ -65,6 +65,9 @@ CORRECTION = re.compile(
 BARGE_WORDS = re.compile(r"\b(stop|wait|hold on|hang on|cancel|pause|enough|junior|no)\b", re.I)
 
 
+KNOWS = "Junior, open Chrome. Set an alarm for 2:51 a.m. Write a note in Notepad."        # how such things are written
+
+
 def find_trigger(text: str) -> str | None:
     """If the phrase starts with Junior (within its first 4 words), return what follows it; else None."""
     words = re.findall(r"[\w']+", text.lower())[:4]
@@ -92,7 +95,91 @@ def voice_part(audio: np.ndarray) -> np.ndarray:
     return audio[a * FRAME:z * FRAME]
 
 
+def unloop(text: str) -> str:
+    """Given little sound, Whisper sometimes says the same thing over and over: only the first time counts."""
+    said = [x.strip(" .!?,").lower() for x in re.split(r"(?<=[.!?])\s+", text)]
+    if len(said) > 1 and len(set(said)) == 1:
+        return re.split(r"(?<=[.!?])\s+", text)[0]
+    at = [(m.group().lower(), m.start()) for m in re.finditer(r"[\w']+", text)]
+    w = [x for x, _ in at]
+    for i in range(len(w)):
+        for p in range(1, (len(w) - i) // 2 + 1):
+            rest = len(w) - i - p
+            if rest >= (3 if p > 2 else 4 * p) and all(w[k] == w[k + p] for k in range(i, i + rest)):
+                return text[:at[i + p][1]].strip()
+    return text
+
+
+def quick(model, audio: np.ndarray, hotwords: str = "", prompt: str = "", beam: int = 1) -> tuple[str, float]:
+    """Whisper on a short piece of sound: (the words, how sure it is). Whisper always works through 30 seconds, mostly silence that was
+    added; given only what was said it needs a tenth of the time (this laptop, tiny: 1.1-2 s -> 0.1-0.4 s; base: 3-4.8 -> 0.3-1.7)."""
+    x = audio.astype(np.float32) / (32768.0 if audio.dtype == np.int16 else 1.0)
+    try:
+        from faster_whisper.tokenizer import Tokenizer
+        if not hasattr(model, "feature_extractor") or len(x) > SR * 27:
+            raise ValueError("as a whole")
+        n = int(max(len(x) / SR + 1.0, 2.0) * 100)                     # its pictures of sound: 10 ms each, and it wants a little silence after
+        feats = model.feature_extractor(np.pad(x, (0, n * 160 - len(x))))[:, :n]
+        tok = Tokenizer(model.hf_tokenizer, model.model.is_multilingual, task="transcribe", language="en")
+        ask = model.get_prompt(tok, tok.encode(" " + prompt) if prompt else [], without_timestamps=True, hotwords=hotwords or None)
+        most = min(448, 2 * (len(ask) + int(6 * len(x) / SR) + 10))      # (it counts double) nobody says more than 6 pieces of words a second
+        got = model.model.generate(model.encode(feats), [ask], beam_size=beam, max_length=most, return_scores=True, return_no_speech_prob=True)[0]
+        return ("" if got.no_speech_prob > 0.7 else unloop(tok.decode(got.sequences_ids[0]).strip())), float(got.scores[0]) * len(got.sequences_ids[0]) / (len(got.sequences_ids[0]) + 1)
+    except Exception as e:
+        if hasattr(model, "feature_extractor") and str(e) != "as a whole":
+            log.debug("the quick way failed (%s): the usual one", e)
+    segs, _ = model.transcribe(x, beam_size=beam, language="en", without_timestamps=True, condition_on_previous_text=False, hotwords=hotwords or None,
+                               **({"initial_prompt": prompt} if prompt else {}))
+    segs = [g for g in segs if getattr(g, "no_speech_prob", 0) < 0.7]
+    size = sum(getattr(g, "end", 1) - getattr(g, "start", 0) for g in segs) or 1
+    return (" ".join(g.text.strip() for g in segs).strip(),
+            sum(getattr(g, "avg_logprob", 0) * (getattr(g, "end", 1) - getattr(g, "start", 0)) for g in segs) / size)
+
+
+class Captions:
+    """One phrase being written down while it is said. What is settled (up to a pause) stays; only the last few seconds are heard again."""
+    LONG = 5 * SR // FRAME
+
+    def __init__(self):
+        self.pause = 0.1
+        self.begin(None)
+
+    def begin(self, utt):
+        self.utt, self.at, self.kept, self.seen = utt, 0, "", 0
+
+    def read(self, frames: list, loud: list, words) -> str:
+        n = len(frames)
+        if n - self.at > self.LONG:
+            cut = self._gap(loud, n)
+            if cut is None and n - self.at > 2 * self.LONG:
+                cut = n                                                    # no pause for ten seconds: it can't be helped
+            if cut is not None:
+                self.kept = f"{self.kept} {words(np.concatenate(frames[self.at:cut]))}".strip()
+                self.at = cut
+        if n - self.at < 4:
+            return self.kept
+        piece = words(np.concatenate(frames[self.at:])).rstrip(" .\u2026")    # it isn't over: no full stop
+        return f"{self.kept} {'' if piece.lower() + '.' in HALLUCINATIONS and self.kept else piece}".strip()
+
+    def _gap(self, loud: list, n: int) -> int | None:
+        """The middle of the last pause, at least half a second ago."""
+        quiet = 0
+        for i in range(min(n, len(loud)) - 6, self.at + 12, -1):
+            quiet = 0 if loud[i] else quiet + 1
+            if quiet == 2:
+                return i + 1
+        return None
+
+
 class Listener:
+    # talking over me: how much of your voice before I go nearly silent, and before I hold (x 80 ms)
+    DUCK, HOLD = 2, 4
+    _tiny = threading.Lock()
+    echo = None                                   # takes my own voice out of the microphone's sound (echo.py), when I know what I play
+    wary, rest, ring = 1.0, 0, ()
+    b_stage, b_run, b_quiet, b_start, b_sent, b_sure = 0, 0, 0, None, False, False
+    checking, shown, utt, cloud_off = None, "", 0, 0.0
+
     def __init__(self, hud, cfg: dict):
         h = cfg.get("hud", {})
         self.hud = hud
@@ -124,9 +211,16 @@ class Listener:
         self.convo_until = 0.0                # until then, you can keep talking without saying "Junior"
         self.cap: list[np.ndarray] | None = None
         self.ring: collections.deque = collections.deque(maxlen=400)   # last ~32 s of audio: (index, frame, loud)
+        self._tiny = threading.Lock()         # the small model does one thing at a time
+        self.who: tuple | None = None         # (start of the phrase, is it you, score): judged while you still talk
+        from .echo import Echo, Reference
+        ref = getattr(getattr(hud, "speaker", None), "reference", None)
+        if isinstance(ref, Reference):
+            self.echo = Echo(ref)
         self.fidx = 0
         self.seg_start = 0
         self.strip_name = False
+        self.guest, self.guest_until = "", 0.0          # a guest I know is talking to me (guests.py), and until when without my name
         self.how = "mic"                      # what made me listen: "name", "mic", "over", "talk" or "request" (forme.py)
         self.name_only = False                # you asked me to answer only to my name
         self.live_words = bool(h.get("live_words", True))
@@ -135,6 +229,7 @@ class Listener:
         self.max_request = float(h.get("max_request_seconds", 40))
         self.use_vad = bool(h.get("vad", True))           # Silero speech detection (else loudness)
         self.vad = None
+        self._lost = False                                # frames of the microphone were dropped
         self.speech_prev = False
         self.barge_in = bool(h.get("barge_in", True))     # your voice interrupts me while I'm talking
         # ~0.9 s of your speech: the voiceprint needs that much to tell you from my own voice (measured: mine
@@ -154,45 +249,88 @@ class Listener:
             threading.Thread(target=self._live, name="live-words", daemon=True).start()
 
     def _live(self):
-        """While you talk: about every second the small model on this laptop writes down what it has heard so far, so you see your
-        words at once. Only for show: what I act on is the exact transcript at the end."""
-        turn, at, kept, seen, shown = None, 0, "", 0, ""
+        """Your words while you say them, about twice a second, from the small model on this laptop: from half a second into the phrase,
+        before it is settled whether it is for me (then only in your voice, see _yours_to_see). Only for show: what I act on is the
+        exact transcript at the end, which takes their place."""
+        view = Captions()
         while True:
-            time.sleep(0.25)
-            if self.mode != "record" or self._trigger is None:
-                turn = None
-                continue
-            with self._lock:
-                t0, buf, voiced, early = self.t0, list(self.buf), self.voiced, self._early
-            if t0 != turn:
-                turn, at, kept, seen, shown = t0, 0, "", 0, ""
-            if voiced < 5 or voiced == seen:
-                continue
-            seen = voiced
-            better = early and early[1] and early[1].get("text")          # the exact words of everything up to your last pause
+            time.sleep(view.pause)
             try:
-                if better and early[0] == voiced:
-                    text = better
-                else:
-                    audio = np.concatenate(buf[at:]).astype(np.float32) / 32768.0
-                    segs, _ = self._trigger.transcribe(audio, beam_size=1, language="en", without_timestamps=True, condition_on_previous_text=False, hotwords="Junior")
-                    piece = " ".join(s.text.strip() for s in segs if s.no_speech_prob < 0.7).strip()
-                    text = f"{kept} {piece}".strip()
-                    if len(buf) - at > 9 * SR // FRAME:                    # long talk: what is written stays, only the new part is heard again
-                        at, kept = len(buf), text
+                self._live_once(view)
             except Exception:
                 log.exception("live words failed")
-                return
+                view.pause = 2.0
+
+    def _live_once(self, view: "Captions"):
+        view.pause = 0.08
+        if self._trigger is None:
+            return
+        with self._lock:
+            sure = self.mode == "record"
+            if sure:
+                utt, frames, early = self.utt, list(self.buf), self._early
+                loud = [x for _, _, x in list(self.ring)[-len(frames):]] if frames else []
+                voiced = self.voiced
+            else:
+                seg = self.seg if self.mode == "wake" else None
+                utt, frames, early = self.seg_start, list(seg or ()), None
+                loud, voiced = [x for _, _, x in list(self.ring)[-len(frames):]] if frames else [], self.seg_voiced
+        if not frames:
+            if self.shown and self.mode == "wake" and self.checking is None:
+                self._show("")                                 # it wasn't for me after all
+            return
+        if utt != view.utt:
+            view.begin(utt)
+        if voiced < 4 or voiced == view.seen:
+            return
+        view.seen, t = voiced, time.perf_counter()
+        exact = early and early[0] == voiced and early[1] and early[1].get("text")     # the exact words of everything up to your pause
+        text = exact or view.read(frames, loud, lambda a: self._tiny_words(a)[0])
+        if sure:
             if self.strip_name:
                 rest = find_trigger(text)
                 text = rest if rest is not None else text
-            if self.mode == "record" and self.t0 == turn and text != shown and text.lower() not in HALLUCINATIONS:
-                shown = text
-                self.hud.on_words(text)
+        elif not self._yours_to_see(text, utt, frames, voiced):
+            return
+        if (self.mode == "record" if sure else self.mode in ("wake", "record", "busy")) and text.lower() not in HALLUCINATIONS:
+            self._show(text)
+        view.pause = max(0.35, 1.5 * (time.perf_counter() - t))        # never more than two fifths of one core's time
+
+    def _show(self, text: str):
+        if text != self.shown:
+            self.shown = text
+            self.hud.on_words(text)
+
+    def _tiny_words(self, audio: np.ndarray, hotwords: str = "Junior") -> tuple[str, float]:
+        with self._tiny:
+            return quick(self._trigger, audio, hotwords)
+
+    def _yours_to_see(self, text: str, start: int, frames: list, voiced: int) -> bool:
+        """It isn't settled yet that this is for me. Shown already if it is you and it looks like it; what others say never is."""
+        if self.only_my_voice and self.vid is not None and self.vid.enrolled:
+            if self.who is None or self.who[0] != start or self.who[1] is False and voiced >= self.who[3] + 8:
+                if voiced < 8:
+                    return False
+                try:
+                    score = self.vid.is_owner(voice_part(np.concatenate(frames)))[1]
+                except Exception:
+                    return False
+                # so little speech scores lower than a whole phrase does: seen from a little under the mark, acted on only above it
+                self.who = (start, score is not None and score >= getattr(self.vid, "threshold", 0.4) - 0.08, score, voiced)
+            if not self.who[1]:
+                return False
+        if find_trigger(text) is not None:
+            return True
+        if self.hud.busy is True:
+            return CORRECTION.match(text) is not None or not self.name_only and COMMAND.match(text) is not None and time.time() - self.others_at > 20
+        if self.name_only:
+            return False
+        return time.time() < self.convo_until and time.time() - self.others_at > 20 or self.commands_without_name and COMMAND.match(text) is not None
 
     def _model(self, name: str):
         from faster_whisper import WhisperModel
-        kw = dict(device="cpu", compute_type="int8", cpu_threads=2, download_root=str(DATA / "models"))
+        kw = dict(device="cpu", compute_type="int8", cpu_threads=1 if name == self.trigger_model_name else 2,      # (the small one runs while you talk)
+                  download_root=str(DATA / "models"))
         try:
             return WhisperModel(name, local_files_only=True, **kw)
         except Exception:
@@ -228,10 +366,11 @@ class Listener:
             return
         self.mode = "wake"
         self.hud.config_changed()
+        from .. import instant, voice  # noqa: F401 - now: loaded in the middle of your first request they kept the ears waiting for two seconds
         while True:
-            frame = self.q.get()
+            item = self.q.get()                        # (the frame, when it ended); a test may feed plain frames
             try:
-                self._process(frame)
+                self._process(*item if isinstance(item, tuple) else (item,))
             except Exception:
                 log.exception("audio processing error")
 
@@ -239,9 +378,9 @@ class Listener:
         if getattr(self, "test_feed", False):
             return  # a debug test is feeding audio instead of the microphone
         try:
-            self.q.put_nowait(indata[:, 0].copy())
+            self.q.put_nowait((indata[:, 0].copy(), time.perf_counter()))
         except queue.Full:
-            pass
+            self._lost = True
 
     @property
     def wake_ready(self) -> bool:
@@ -267,8 +406,10 @@ class Listener:
                     self.q.get_nowait()
                 except queue.Empty:
                     break
+            self._lost = True
             self.buf: list[np.ndarray] = []
             self.t0 = time.time()
+            self.utt, self.shown = -self.fidx - 1, ""
             self.voiced = 0
             self.silent = 0.0
             self._early = None
@@ -313,8 +454,18 @@ class Listener:
     def resume(self):
         if self.barging and self.mode == "record":
             return          # you're talking over me: keep recording you
+        if self.mode == "wake":
+            return          # I'm listening already: what you have begun to say isn't thrown away
         if self.mic_ok:
+            start = self.b_start if self.mode == "barge" and self.b_run >= 2 else None
             self._reset_segment()
+            if start is not None:                           # I had just finished when you began: nothing you said is lost
+                items = [(f, x) for i, f, x in list(self.ring) if i >= start]
+                self.seg, self.seg_start = [f for f, _ in items], start
+                self.seg_voiced, self.seg_silent = sum(x for _, x in items), self.b_quiet
+            if self.b_stage:
+                self._mouth("resume")
+            self._reset_barge()
             self.mode = "wake"
 
     def barge(self):
@@ -325,6 +476,8 @@ class Listener:
             self.pause()
             return
         self._reset_barge()
+        self.b_sure = False
+        self.wary = max(1.0, self.wary * 0.8)
         self.mode = "barge"
 
     def _reset_barge(self):
@@ -332,6 +485,16 @@ class Listener:
         self.b_run = 0
         self.b_quiet = 0
         self.b_sent = False
+        self.b_stage = 0                                  # 1: I've gone nearly silent, 2: I hold until I know who that is
+
+    def _mouth(self, what: str, *a):
+        """My own voice, now: "duck", "pause", "resume" (when the speaker can)."""
+        do = getattr(getattr(self.hud, "speaker", None), what, None)
+        if callable(do):
+            try:
+                do(*a)
+            except Exception:
+                log.exception("couldn't %s my voice", what)
 
     # ── per-frame work ──
     def _reset_segment(self):
@@ -340,7 +503,7 @@ class Listener:
         self.seg_voiced = 0
         self.seg_silent = 0
         self.run = 0
-        self.peeked = False
+        self.peeked = 0
 
     def _is_speech(self, frame: np.ndarray, rms: float, threshold: float) -> bool:
         """Silero says it's speech (with a little hysteresis so short gaps between words don't split it).
@@ -357,13 +520,22 @@ class Listener:
         self.speech_prev = speech
         return speech
 
-    def _process(self, frame: np.ndarray):
+    def _process(self, frame: np.ndarray, when: float | None = None):
+        heard = frame
+        if self.echo is not None and self.cap is None:
+            if self._lost:
+                self._lost = False
+                self.echo.lost()
+            left = self.echo.clean(frame, when or time.perf_counter())
+            if self.echo.active and self.echo.found:
+                frame = (np.clip(left, -1, 1) * 32767).astype(np.int16)
+                heard = (np.clip(self.echo.sharp, -1, 1) * 32767).astype(np.int16)
         rms = float(np.sqrt(np.mean((frame.astype(np.float32) / 32768.0) ** 2)))
         self.stats["frames"] += 1
         self.stats["peak"] = max(self.stats["peak"] * 0.999, rms)
         self.fidx += 1
         threshold = max(self.noise * 3.0, 0.010)
-        speech = self._is_speech(frame, rms, threshold)
+        speech = self._is_speech(heard, rms, threshold)
         self.ring.append((self.fidx, frame, speech))
         if self.cap is not None:
             self.cap.append(frame)
@@ -377,12 +549,31 @@ class Listener:
 
     # ── talking over me ──
     def _barge_frame(self, speech: bool):
+        """Two steps. First, within a quarter of a second of somebody else's voice, I go nearly silent, and soon after I hold: that costs
+        nothing if it was a cough. Then _barge_checker finds out who it is, and I stop for good or go on where I was."""
+        singing = getattr(self.hud, "singing", False) is True
+        e = self.echo
+        sure = e is not None and e.ready and not singing    # can I trust what is left after my own voice is taken out?
+        clear = False
+        if sure and speech and e.active:                    # louder than what may still be left of it? (less so while the room is new)
+            most = (0.35 if e.learned > 25 else 0.7) * self.wary * (e.own + 0.002)
+            speech, clear = e.left > max(0.004, most), e.left > max(0.012, 3 * most)
+        if self.b_start is not None and self.b_sure != sure:
+            if self.b_sure and e is not None and not singing and e.since <= 12:
+                return                                      # my next sentence has just begun: a moment, until it is found in the sound
+            if sure:                                        # what came before was perhaps my own voice: it doesn't count
+                self.b_start = None
+                self.b_run = self.b_quiet = 0
+            self.b_sure = sure
         if speech:
             if self.b_start is None:
-                self.b_start = self.fidx - 1        # keep the frame before, so the first word isn't clipped
-            self.b_run += 1
+                self.b_start, self.b_sure = self.fidx - (3 if sure else 1), sure       # keep a little before it, so the first word isn't clipped
+            self.b_run += 2 if clear and not self.b_run else 1         # beyond doubt: a twelfth of a second sooner
             self.b_quiet = 0
-            if self.b_run >= self.barge_frames and not self.b_sent:
+            if sure and self.b_stage < 2 and self.fidx >= self.rest and self.b_run >= (self.HOLD if self.b_stage else self.DUCK):
+                self.b_stage += 1
+                self._mouth(*(("duck", True) if self.b_stage == 1 else ("pause",)))
+            if self.b_run >= (7 if self.b_stage == 2 else self.barge_frames) and self.fidx - self.b_start >= 10 and not self.b_sent:
                 self._send_barge()                  # a longer stretch of talking
             return
         if self.b_start is None:
@@ -390,18 +581,22 @@ class Listener:
         self.b_quiet += 1
         if self.b_quiet == 4 and self.b_run >= 3 and not self.b_sent:
             self._send_barge()                      # a short word, then quiet: "stop!", "wait!"
-        if self.b_quiet > 4:
+        if self.b_quiet > (2 if self.b_run < 3 else 4) and not self.b_sent:
+            if self.b_stage:
+                self._mouth("resume")
             self._reset_barge()
 
     def _send_barge(self):
-        need = int(0.85 * SR / FRAME) + 1           # the voiceprint needs about 0.8 s of audio
-        first = min(self.b_start, self.fidx - need + 1)
-        audio = np.concatenate([f for i, f, _ in list(self.ring) if i >= first])
         try:
-            self.barge_q.put_nowait((audio, self.b_start))
+            self.barge_q.put_nowait((self._said_over(self.b_start), self.b_start))
             self.b_sent = True
         except queue.Full:
             pass
+
+    def _said_over(self, start: int) -> np.ndarray:
+        need = int(0.85 * SR / FRAME) + 1           # the voiceprint needs about 0.8 s of audio
+        first = min(start, self.fidx - need + 1)
+        return np.concatenate([f for i, f, _ in list(self.ring) if i >= first] or [np.zeros(FRAME, np.int16)])
 
     def _barge_checker(self):
         """Is the voice talking over me yours (not my own voice from the speakers, not someone else)?
@@ -412,42 +607,63 @@ class Listener:
             audio, start = self.barge_q.get()
             if self.mode != "barge":
                 continue
-            owner, score, why = None, None, ""
-            try:
-                owner, score, _ = self.vid.is_owner(audio)
-            except Exception:
-                log.exception("voice ID failed during barge-in")
-            singing = getattr(self.hud, "singing", False) is True       # people sing along and talk to each other during a song
-            yours = owner is True and not singing
-            why = f"voice score {score:.2f}" if score is not None else "voice score n/a"
-            if not yours and self._trigger is not None:
-                try:
-                    segs, _ = self._trigger.transcribe(audio.astype(np.float32) / 32768.0, beam_size=1,
-                                                       language="en", without_timestamps=True,
-                                                       condition_on_previous_text=False,
-                                                       hotwords="Junior stop wait")
-                    text = " ".join(s.text for s in segs).strip()
-                except Exception:
-                    log.exception("barge-in word check failed")
-                    text = ""
-                ctrl = BARGE_WORDS.search(text)
-                if singing and ctrl and ctrl.group(1).lower() in ("no", "enough"):       # words people sing
-                    ctrl = None
-                if ctrl:
-                    mine = ctrl.group(1).lower() in (self.hud.now_saying() or "").lower()
-                    need = 0.4 if mine else 0.2       # my own voice scores ~0.05
-                    yours = score is None and not mine or (score is not None and score >= need)
-                    why += f", heard {text[:30]!r}" + (" (a word I'm saying too)" if mine else "")
+            yours, unsure, why = self._judge(audio)
+            for _ in range(3):                      # I'm silent and it is nearly you: a little more of it will tell
+                if yours or not unsure or self.b_stage < 2 or self.b_quiet > 8 or self.mode != "barge":
+                    break
+                time.sleep(0.25)
+                yours, unsure, why = self._judge(self._said_over(start))
             if self.mode != "barge":
                 continue
             if not yours:
                 log.debug("speech while I talk, not yours (%s): ignored", why)
+                if self.b_stage:                    # a needless pause: for a while it takes more to make me hold
+                    self.wary = min(3.0, self.wary * 1.4)
+                    self.rest = self.fidx + int(12 * self.wary ** 2)
+                    self._mouth("resume")
                 self._reset_barge()
                 continue
             log.info("you talked over me (%s): stopping and listening", why)
-            self.barging = True
+            self.barging, self.wary = True, 1.0
             self.hud.on_barge_in()
             self._continue(start, strip_name=False, how="over")
+
+    def _judge(self, audio: np.ndarray) -> tuple[bool, bool, str]:
+        """(is it you talking to me, could it still turn out to be, why)."""
+        owner, score = None, None
+        try:
+            owner, score, _ = self.vid.is_owner(voice_part(audio))
+        except Exception:
+            log.exception("voice ID failed during barge-in")
+        singing = getattr(self.hud, "singing", False) is True       # people sing along and talk to each other during a song
+        yours = owner is True and not singing
+        why = f"voice score {score:.2f}" if score is not None else "voice score n/a"
+        held, short, text = self.b_stage > 0, self.b_run < 10, ""     # held: something louder than what is left of my own voice made me wait
+        if not yours and self._trigger is not None:
+            try:
+                text = self._tiny_words(audio, "Junior stop wait")[0]
+            except Exception:
+                log.exception("barge-in word check failed")
+                text = ""
+            ctrl = BARGE_WORDS.search(text)
+            if singing and ctrl and ctrl.group(1).lower() in ("no", "enough"):       # words people sing
+                ctrl = None
+            if ctrl:
+                word = ctrl.group(1).lower()
+                mine = word in (self.hud.now_saying() or "").lower() and not (held and not self._i_said(word, len(audio)))
+                need = 0.4 if mine else 0.2       # my own voice scores ~0.05
+                yours = score is None and not mine or (score is not None and score >= need)
+                if held and short and not mine and word not in ("no", "enough"):
+                    yours = True                  # one word is too short for the voiceprint (a "stop!" scores 0.1): better to stop once too often
+                why += f", heard {text[:30]!r}" + (" (a word I'm saying too)" if mine else "")
+        return yours, not singing and (score is not None and score >= 0.2 or held and short and len(text) > 1), why
+
+    def _i_said(self, word: str, n: int) -> bool:
+        """Did I say that word myself in the last n samples? Listened to what I played, not guessed from the text of my answer."""
+        x = self.echo.played(n) if self.echo is not None else None
+        if x is None:
+            return True
+        return float(np.abs(x).max()) > 0.01 and re.search(rf"\b{re.escape(word)}\b", self._tiny_words(x, "Junior stop wait")[0], re.I) is not None
 
     def _wake_frame(self, frame, rms, speech: bool):
         if not (self._trigger is not None and self.wake_enabled and self.hud.wake_allowed()):
@@ -472,10 +688,10 @@ class Listener:
         else:
             self.seg_silent += 1
         length = len(self.seg) * FRAME / SR
-        if self.seg_voiced >= 24 and not self.peeked:       # 2 s of talking: is it for me? Then your words show while you talk
-            self.peeked = True
+        if self.seg_voiced >= (24 if self.peeked else 12) and self.peeked < 2:       # 1 s of talking, and at 2 s: is it for me?
             try:
                 self.checks.put_nowait((np.concatenate(self.seg), self.seg_start, False))
+                self.peeked += 1
             except queue.Full:
                 pass
         if self.seg_silent >= 8 or length >= 10:  # 0.64 s pause, or 10 s of talking
@@ -485,22 +701,24 @@ class Listener:
             self.stats["phrases"] += 1
             if voiced >= 4 and length >= 0.45:
                 try:
+                    self.checking = self.seg_start                  # your words stay on the screen until this is settled
                     self.checks.put_nowait((np.concatenate(seg), self.seg_start, True))
                 except queue.Full:
+                    self.checking = None
                     log.debug("still checking the previous phrase; skipped")
 
     def _checker(self):
+        ended = False
         while True:
+            if ended:
+                self.checking = None
             audio, start, ended = self.checks.get()
             if self.mode != "wake" or not self.hud.wake_allowed():
                 log.debug("phrase ignored (mode %s, state %s, busy %s)", self.mode, self.hud.state, self.hud.busy)
                 continue
             try:
-                head = audio[: SR * 2].astype(np.float32) / 32768.0
                 # hotwords nudges the model towards hearing the name (tested: 1/6 -> 5/6 caught over the air)
-                segs, _ = self._trigger.transcribe(head, beam_size=1, language="en", without_timestamps=True,
-                                                   condition_on_previous_text=False, hotwords="Junior")
-                text = " ".join(s.text for s in segs).strip()
+                text = self._tiny_words(audio[: SR * 2])[0]
             except Exception:
                 log.exception("trigger check failed")
                 continue
@@ -519,6 +737,14 @@ class Listener:
                 self.stats["you" if owner else "others"] += 1
             log.debug("phrase check: %r (voice score %s)", text, None if score is None else round(score, 2))
             if self.mode != "wake" or not self.hud.wake_allowed():
+                continue
+            known = self.hud.guests.match(emb, score) if emb is not None and hasattr(self.hud, "guests") else None
+            if known:                                       # somebody you let me know: they can talk with me, nothing more
+                if self.hud.busy or rest is None and time.time() > self.guest_until:
+                    continue
+                log.info("a guest is talking to me (score %.2f, yours %s)", known[1], None if score is None else round(score, 2))
+                self.guest, self.mode = known[0], "busy"
+                self._continue(start, strip_name=rest is not None, how="guest")
                 continue
             if owner is False and self.only_my_voice:
                 if rest is not None:
@@ -542,6 +768,15 @@ class Listener:
                 from .. import instant
                 in_convo = unsure = False
                 command = owner is True and (CORRECTION.match(text) is not None or instant.is_side_request(text))
+                if owner is True and not command and self.commands_without_name and not self.name_only and time.time() - self.others_at > 20:
+                    # nobody else has been talking here: what you ask or tell me now is an extra request, not chatter
+                    if COMMAND.match(text) and len(re.findall(r"\w+", text)) >= 2:
+                        command = True
+                    elif ended and len(re.findall(r"\w+", text)) >= 3:
+                        try:
+                            command = addressed(self._local(audio))
+                        except Exception:
+                            log.exception("couldn't tell whether that was for me")
             if unsure and not ended:
                 continue                                                       # judged on the whole phrase, when you pause
             if unsure:
@@ -592,6 +827,7 @@ class Listener:
             self.follow_up = False
             self.how = how
             self.strip_name = strip_name
+            self.utt = start
             self.no_speech_timeout = 7.0
             self.mode = "record"
         self.hud.set_state("listening")
@@ -638,6 +874,7 @@ class Listener:
                 words = find_trigger(box["text"])
                 box["complete"] = instant.is_complete(words if words is not None else box["text"])
             except Exception as e:
+                self.cloud_off = time.time() + 15
                 log.info("early transcript failed: %s", e)
             finally:
                 box["done"].set()
@@ -650,12 +887,10 @@ class Listener:
             self.hud.on_heard_nothing(follow_up)
             return
         chime(False)
-        self.hud.set_state("thinking", "Understanding")
+        self.hud.set_state("thinking", "Understanding")      # (the panel keeps your words up meanwhile: panel.js)
         self.unclear = False
         try:
-            if early is not None:
-                early["done"].wait(12)
-            text = early["text"] if early and early.get("text") else self.transcribe(audio)
+            text = self._exact(audio, early)
         except Exception as e:
             log.exception("transcription failed")
             self.hud.on_heard_error(str(e))
@@ -669,6 +904,9 @@ class Listener:
         if self.unclear:                                 # better to ask again than to do something you never said
             self.hud.on_unclear(text)
             return
+        if self.how == "guest":
+            self.hud.on_guest(self.guest, text)          # never the way your own words go
+            return
         if not self.hud.meant_for_me(text, self.how, self.since(), time.time() - self.others_at):
             log.info("you were talking, but not to me (%s)", self.how)          # (what was said isn't kept)
             self.hud.on_not_for_me()
@@ -677,8 +915,28 @@ class Listener:
         self.hud.on_heard(text)
 
     # ── speech to text ──
+    def _exact(self, audio: np.ndarray, early: dict | None) -> str:
+        """The transcript that was started during your pause; when the internet is slow or gone, the laptop's own (and the other one still,
+        if it comes in meanwhile, or if the laptop isn't sure)."""
+        if early is None:
+            return self.transcribe(audio)
+        early["done"].wait(5)
+        if early.get("text"):
+            return early["text"]
+        if early["done"].is_set():                         # it came back empty (heard once more), or there is no internet
+            return self.transcribe(audio)
+        log.info("online speech-to-text is slow; using local Whisper")
+        text = self._local(audio)
+        if self.unclear and not early["done"].is_set():
+            early["done"].wait(7)
+        if early.get("text"):
+            self.unclear, text = False, early["text"]
+        return text
+
     def transcribe(self, audio: np.ndarray) -> str:
         try:
+            if time.time() < self.cloud_off:
+                raise ConnectionError("it failed a moment ago")    # (asked again it would keep you waiting for nothing)
             return self._cloud(audio)
         except Exception as e:
             log.info("cloud speech-to-text unavailable (%s); using local Whisper", e)
@@ -701,11 +959,16 @@ class Listener:
     def _local(self, audio: np.ndarray) -> str:
         if self._whisper is None:
             self._whisper = self._model(self.local_model_name)
+        from ..voice import tidy
+        if self.local_model_name.endswith(".en") and hasattr(self._whisper, "feature_extractor") and len(audio) < SR * 25:
+            text, sure = quick(self._whisper, voice_part(audio), prompt=KNOWS, beam=2)       # (half a second instead of three)
+            if text and (sure > -0.3 or BARGE_WORDS.fullmatch(text.strip(" .!"))):
+                self.unclear = False
+                return tidy(text)                                        # else the slow way, which hears better in noise
         # hand Whisper the samples directly: its file decoder breaks with newer PyAV versions
         samples = audio.astype(np.float32) / 32768.0
-        from ..voice import tidy
         segments, _ = self._whisper.transcribe(samples, beam_size=2, vad_filter=True, condition_on_previous_text=False,
-                                               initial_prompt="Junior, open Chrome. Set an alarm for 2:51 a.m. Write a note in Notepad.",
+                                               initial_prompt=KNOWS,
                                                language="en" if self.local_model_name.endswith(".en") else None)
         got = list(segments)
         size = sum(s.end - s.start for s in got) or 1

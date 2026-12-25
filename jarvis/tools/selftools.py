@@ -34,7 +34,7 @@ def self_status(ctx):
     names = [n + ("" if n in installed._ready else " (not in use: its files changed)") for n in installed.records()]
     lines.append(f"Skills from GitHub ({len(names)}): {', '.join(names) or 'none'}")
     st = ctx.memory.stats()
-    lines.append(f"Memory: {st['facts']} facts, {st['messages']} messages")
+    lines.append(f"Memory: {st['facts']} facts, {st['messages']} messages, {st['bytes'] / 1024:.0f} KB on disk, compressed and encrypted")
     return "\n".join(lines)
 
 
@@ -140,3 +140,24 @@ def laptop_care(ctx, action: str = "report"):
     if care is None:
         return "Not available right now."
     return care.round() if action == "now" else care.report()
+
+
+@tool("my_manner", "Change how YOU sound, address the user, or think, when they ask (also when their words came out garbled by speech-to-text: \"speak bridge ish\" = British). "
+      "accent: british, american, nigerian. call_them: sir, ma, boss, name. brain: a model's name, local, automatic. show: map = your inner workings, full screen.",
+      {"accent": {"type": "string", "enum": ["british", "american", "nigerian"]}, "call_them": {"type": "string"}, "brain": {"type": "string"}, "show": {"type": "string", "enum": ["map"]}}, group="self")
+def my_manner(ctx, accent: str = "", call_them: str = "", brain: str = "", show: str = ""):
+    from .. import instant, manners, mind
+    hud, said = ctx.extra.get("hud"), []
+    if hud is None:
+        return "Error: my voice and body aren't running."
+    if accent:
+        said.append(hud.set_accent(accent))
+    if call_them:
+        got = manners.parse(f"call me {call_them}")
+        said.append(hud.set_title(*got) if got else "Error: call_them is sir, ma, boss or name.")
+    if brain:
+        said.append(mind.answer(hud, ctx.router, "go back to automatic" if brain.lower().startswith("auto") else "use your local brain" if brain.lower() in ("local", "offline") else
+                                f"switch your brain to {brain}", instant._model_name) or f"Error: I have no brain called {brain}.")
+    if show:
+        said.append(mind.answer(hud, ctx.router, "show me your architecture", instant._model_name) or "Error: the map didn't open.")
+    return " ".join(said) or "Error: say what to change."

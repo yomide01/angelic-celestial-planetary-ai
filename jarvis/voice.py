@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -69,6 +70,7 @@ def transcribe(wav: bytes, cfg: dict) -> str:
         _client = (key, OpenAI(api_key=key, base_url=v.get("stt_base_url", "https://api.groq.com/openai/v1"),
                                max_retries=0, timeout=12))
     daily, last = int(v.get("stt_daily", 100)), None
+    _how_it_sounded(wav)
     for model in [m for m in _models(v) if _left(m, daily) >= 1]:
         try:
             r = _client[1].audio.transcriptions.with_raw_response.create(
@@ -86,6 +88,19 @@ def transcribe(wav: bytes, cfg: dict) -> str:
     raise last or RuntimeError("today's free recordings are used up")
 
 
+def _how_it_sounded(wav: bytes):
+    """One line in the log: how loud the voice was and how far above the room's noise, so "is it my microphone?" has an answer."""
+    import numpy as np
+    x = np.frombuffer(wav[44:], np.int16).astype(np.float32) / 32768
+    x = x[:len(x) // 480 * 480].reshape(-1, 480)
+    if len(x) < 10:
+        return
+    db = 20 * np.log10(np.sqrt((x ** 2).mean(axis=1)) + 1e-7)
+    voice, room = np.percentile(db, 90), np.percentile(db, 8)
+    clipped = float((np.abs(x) > 0.985).mean())
+    logging.getLogger("junior.listen").info("sound: voice %.0f dB, room %.0f dB, %.1f s%s", voice, room, len(x) * 0.03, f", too loud ({clipped:.1%} cut off)" if clipped > 0.002 else "")
+
+
 _CLOCK = re.compile(r"\b(1[0-2]|0?[1-9])[ .:]?([0-5]\d)[\s.,]*([aeip])[\s.\-]*m\b\.?", re.I)
 _ALARM = re.compile(r"(\b(?:alarm|remind|wake|timer|schedule)\w*\b[^.?!\n]{0,60}?\b(?:for|at|by|to)\s+)(1[0-2]|0?[1-9])[ .]?([0-5]\d)\b(?![\d:%])", re.I)
 
@@ -93,10 +108,13 @@ _ALARM = re.compile(r"(\b(?:alarm|remind|wake|timer|schedule)\w*\b[^.?!\n]{0,60}
 def tidy(text: str) -> str:
     """Times the way they were meant: "251 E.M." is 2:51 a.m., "an alarm for 2.51" is 2:51."""
     text = _CLOCK.sub(lambda m: f"{int(m[1])}:{m[2]} {'p' if m[3].lower() == 'p' else 'a'}.m.", text.strip())
-    return _ALARM.sub(lambda m: f"{m[1]}{int(m[2])}:{m[3]}", text)
+    from . import heard
+    return heard.fix(_ALARM.sub(lambda m: f"{m[1]}{int(m[2])}:{m[3]}", text))
 
 
 _hint_cache: tuple[float, str] = (0.0, "")
+SPOKEN = ("A Nigerian man talks to his assistant Junior. Junior, are you there? I said, are you there? Talk to me. How far? Can you hear me? "
+          "Junior, abeg open Chrome. What are you doing there? Speak British English. Speak Nigerian English.")
 
 
 def speech_hint(cfg: dict) -> str:
@@ -105,23 +123,22 @@ def speech_hint(cfg: dict) -> str:
     global _hint_cache
     if time.time() - _hint_cache[0] < 600:
         return _hint_cache[1]
-    words = ["Junior", "AAT Junior"]
-    for folder in (Path.home() / "Desktop", Path.home() / "Documents", Path.home() / "Downloads"):
+    # the way he is really spoken to comes last: Whisper follows the end of the note most, and copies its style (whole words, no made-up initials)
+    v, me = cfg.get("voice", {}), str((cfg.get("assistant") or {}).get("user_name") or "")
+    words = ["AAT Junior", me] + list(v.get("vocabulary", []))
+    for folder in (Path.home() / "Desktop", Path.home() / "Documents"):
         try:
-            items = sorted(folder.iterdir(), key=lambda p: -p.stat().st_mtime)
+            items = sorted((p for p in folder.iterdir() if p.is_dir()), key=lambda p: -p.stat().st_mtime)
             # folder names only (never file names), and nothing that sounds private
-            words += [p.name for p in items if p.is_dir() and not re.search(
-                r"pass|secret|recover|backup code|token|key|bank|wallet|private|crack|activator|^\$|^\.", p.name, re.I)][:20]
+            words += [p.name for p in items if not re.search(r"pass|secret|recover|backup code|token|key|bank|wallet|private|crack|activator|^\$|^\.", p.name, re.I)][:5]
         except OSError:
             pass
-    words += cfg.get("voice", {}).get("vocabulary", [])
     seen, out = set(), []
     for w in words:
         w = re.sub(r"[_\-]+", " ", str(w)).strip()
         if w and len(w) < 40 and w.lower() not in seen:
             seen.add(w.lower())
             out.append(w)
-    hint = ("Junior, a laptop assistant, hears requests in Nigerian English. Names it may hear: "
-            + ", ".join(out))[:700]
+    hint = ("Names: " + ", ".join(out))[:330] + ". " + SPOKEN
     _hint_cache = (time.time(), hint)
     return hint

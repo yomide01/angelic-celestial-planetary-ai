@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import socket
 import sys
-import sqlite3
 import time
 from pathlib import Path
 
@@ -37,9 +36,11 @@ def tasks(n: int = 3) -> list[dict]:
 
 
 def last_reply() -> str:
-    db = sqlite3.connect(str(DB))
-    row = db.execute("select content from messages where role='assistant' order by rowid desc limit 1").fetchone()
-    return row[0] if row else ""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from jarvis.memory_vault import Vault
+    v = Vault(DB.with_suffix(".vault"), write=False)
+    return next((m[3] for m in reversed(v.msgs) if m[2] == "assistant"), "")
 
 
 def wait_idle(timeout: float = 240) -> float:

@@ -21,7 +21,7 @@ function add(node) {
   toEnd();
   return node;
 }
-function addMsg(who, text, { voice = false, kind = '', when = new Date(), quiet = false } = {}) {
+function addMsg(who, text, { voice = false, kind = '', when = new Date(), quiet = false, at = null } = {}) {
   text = String(text || ''); if (!text.trim()) return null;
   const m = el(`article.msg.${who}`, { 'aria-label': who === 'you' ? 'You' : 'Junior' }), body = el('div.body'), foot = el('div.foot');
   if (who === 'you') {
@@ -35,7 +35,7 @@ function addMsg(who, text, { voice = false, kind = '', when = new Date(), quiet 
     foot.append(copyButton(() => text), ...(asked && !kind && !quiet ? [iconButton('retry', 'Ask this again', () => ask(asked))] : []), ...(when ? [el('time', null, clockTime(when))] : []));
   }
   m.append(body, foot);
-  if (!quiet) { if (who === 'you') stick = true; add(m); }
+  if (!quiet) { if (who === 'you') stick = true; if (at && at.isConnected) { at.replaceWith(m); toEnd(); } else add(m); }
   return m;
 }
 // the words while you are still talking: rough at first, replaced by the exact ones when you stop
@@ -47,8 +47,12 @@ function hearing(text) {
     const empty = $('empty'); if (empty) empty.remove();
     saying = el('article.msg.you.saying', { 'aria-label': 'You, still talking' }, el('div.body')); stick = true; add(saying);
   }
-  saying.firstElementChild.textContent = text; toEnd();
+  saying.firstElementChild.textContent = text; saying.classList.remove('wait'); toEnd();
   sayingOff = setTimeout(() => hearing(''), 30000);
+}
+// you have stopped talking and the exact words are on their way: what you said stays up (or its place, if nothing is there yet)
+function writing() {
+  if (!saying || !saying.isConnected) { hearing('\u2026'); saying.classList.add('wait'); }
 }
 function welcome() {
   if ($('thread').children.length) return;
@@ -137,13 +141,14 @@ function reply(e) {
 }
 
 function setState(s, text) {
-  const was = state; state = s;
-  $('status').textContent = text || LABELS[s] || '';
+  const was = state, ears = s === 'thinking' && text === 'Understanding'; state = s;     // ears: still turning your voice into words, no work yet
+  $('status').textContent = ears ? '' : text || LABELS[s] || '';
+  if (ears) writing();
   document.body.dataset.state = s;
   $('mic').classList.toggle('on', s === 'listening');
   $('mic').title = s === 'listening' ? 'Stop listening' : 'Speak instead';
   $('stop').hidden = !['thinking', 'speaking', 'asking', 'listening'].includes(s);
-  if (s === 'thinking' && !(turn && turn.live)) { if (was !== 'asking') turn = null; activity(); }
+  if (s === 'thinking' && !ears && !(turn && turn.live)) { if (was !== 'asking') turn = null; activity(); }
   if (s === 'idle' || s === 'error' || s === 'speaking') finish();
   if (turn && turn.live) paintHead(turn);
 }
@@ -281,7 +286,7 @@ window.junior = {
         if ($('empty')) { $('empty').remove(); welcome(); }
         break;
       case 'hearing': hearing(e.text); break;
-    case 'you': hearing(''); addMsg('you', e.text, { voice: !!e.voice }); if (!topCard('question')) { lastAsk = e.text; if (!['thinking', 'asking'].includes(state)) newTurn(); } break;
+      case 'you': addMsg('you', e.text, { voice: !!e.voice, at: saying }); hearing(''); if (!topCard('question')) { lastAsk = e.text; if (!['thinking', 'asking'].includes(state)) newTurn(); } break;
       case 'delta': delta(e); break;
       case 'reply': reply(e); break;
       case 'tool': $('status').textContent = e.label; stepOn(e); break;

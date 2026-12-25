@@ -45,7 +45,7 @@ Keys live in `.env` on this laptop only. To change them: tray icon > **Connect /
 | Move the orb | Drag it anywhere; it remembers the spot |
 | Settings, hide the orb, voice on/off, quit | Right-click Junior's icon in the tray (bottom-right, by the clock; maybe under the ^ arrow) |
 
-The face is a see-through orb of moving light. When nothing is open on screen (or you haven't touched the
+The face is a small globe of dark glass with a galaxy and orbiting rings inside; each state moves differently. When nothing is open on screen (or you haven't touched the
 laptop for 3 minutes) it rests, full-size, in the middle of the screen. While you work it's a small faint orb in
 the corner that steps aside while you're typing or clicking (it comes back when you pause, or when you move the
 mouse towards it).
@@ -128,7 +128,7 @@ blue = listening, purple = working, teal = speaking, amber = needs you, red = pr
   AI model: they happen at once and use no quota (`instant_answers` in `config.yaml`).
 - **Documents:** Word, PDF, PowerPoint and Excel files, made properly ("make me a 2-page PDF about...", "put this in
   a spreadsheet"), and it reads them too. It also copies, zips and unzips, and finds big, old or duplicate files.
-- **Memory:** permanent, on this laptop (`data/memory.db`): facts about you ("remember that..."), and every
+- **Memory:** permanent, on this laptop (`data/memory.vault`: compressed and encrypted, only this Windows account can open it; `python -m jarvis.memory backup <file>` makes a copy with a passphrase of yours): facts about you ("remember that..."), and every
   conversation, searched each time you talk.
 - **Power and updates:** sleep, lock, sign out, restart, shut down, cancel, check/install Windows updates,
   update all apps.

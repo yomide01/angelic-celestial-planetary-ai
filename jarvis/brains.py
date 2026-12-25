@@ -599,6 +599,7 @@ class BrainRouter:
         self._switched = ""
         self.effort = "low"             # "medium" while the job is a hard one (core/effort.py)
         self.local_first = False        # this job is for the laptop's own model (long quiet work, or you asked for it)
+        self.pinned = ""                # the brain they chose by name ("local" = the laptop's own), "" = I choose
         self.pretend_spent = False      # testing
         self._load_rests()
         net.on_back.append(self._back_online)
@@ -749,6 +750,10 @@ class BrainRouter:
         model that did the work."""
         from .core import models
         now = time.time()
+        if self.pinned and not background and not only:         # their choice comes first, as long as it can do it
+            b = next((x for x in self.brains if x.name == self.pinned), None)
+            if b and b.name not in skip and b.ready(now) and (b.vision or not need_vision) and b.model not in prefer_not:
+                return b
         if stick and self.active_name and now - self.active_at < self.stick_for and not avoid_groups:
             # keep a task on the brain that just answered (fast, and it knows the conversation's details)
             b = next((x for x in self.brains if x.name == self.active_name), None)
@@ -972,7 +977,7 @@ class BrainRouter:
                     return
                 if cancel is None:
                     time.sleep(max(0.0, end - time.time()))
-        if self.local_first and not (need_vision or background or only) and role in (None, "executor", "coder"):
+        if (self.local_first or self.pinned == "local") and not (need_vision or background or only) and role in (None, "executor", "coder"):
             got = self._own_model(build_messages, tools, max_tokens, cancel)
             if got is not None:
                 return got

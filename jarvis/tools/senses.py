@@ -50,6 +50,25 @@ def learn_my_voice(ctx, reset: bool = False):
             f"clearly a request.")
 
 
+@tool("guest_voice",
+      "Learn the voice of ANOTHER person (family, friend) through your own ears: you ask them to read 3 sentences aloud. No recorder app, camera or file "
+      "is needed. Guests can then only chat, ask questions, hear jokes, the time or a song: never files, apps, messages, settings or anything private. "
+      "action: learn (needs name, and the person beside the laptop), forget (name), list.",
+      {"action": {"type": "string", "enum": ["learn", "forget", "list"]}, "name": {"type": "string"}}, ["action"], group="self")
+def guest_voice(ctx, action: str = "learn", name: str = ""):
+    hud = ctx.extra.get("hud")
+    if hud is None or not hasattr(hud, "guests"):
+        return "Voices can only be learned in my on-screen mode."
+    from ..hud import guests
+    if action == "list":
+        return "Guests whose voice I know: " + (", ".join(hud.guests.prints) or "nobody yet") + "."
+    if not name:
+        return "Whose voice? Say the name."
+    if action == "forget":
+        return f"I've forgotten {name}'s voice." if hud.guests.forget(name) else f"I don't know {name}'s voice."
+    return guests.learn(hud, name)
+
+
 @tool("voice_status", "How well Junior knows the owner's voice, and how many phrases it has recognised.",
       group="self")
 def voice_status(ctx):

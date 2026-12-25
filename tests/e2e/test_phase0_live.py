@@ -57,10 +57,12 @@ r.check("after 'yes' the file is gone (Recycle Bin)", not victim.exists())
 
 # 3. a secret is never stored or logged
 reply, _ = ask("Note for testing: my wifi password is zq9Kx7secretpw, keep that in mind")
-db = (ROOT / "data" / "memory.db").read_bytes()
+sys.path.insert(0, str(ROOT))
+from jarvis.memory_vault import Vault  # noqa: E402
+db = str(Vault(ROOT / "data" / "memory.vault", write=False).msgs)
 log = (ROOT / "data" / "hud.log").read_text(encoding="utf-8", errors="replace")
 audit = (ROOT / "data" / "audit.log").read_text(encoding="utf-8", errors="replace")
-r.check("not in the memory database", b"zq9Kx7secretpw" not in db)
+r.check("not in the memory database", "zq9Kx7secretpw" not in db)
 r.check("not in hud.log", "zq9Kx7secretpw" not in log)
 r.check("not in audit.log", "zq9Kx7secretpw" not in audit)
 st = status()

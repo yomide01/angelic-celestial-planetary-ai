@@ -103,6 +103,16 @@ def _model(run, m):
     return " ".join(parts) + " All of them are free."
 
 
+_WHICH_BRAIN = re.compile(r"\W*(?:(?:junior|hey|please|so|and|now|tell me|say)\W+)*(?:what|which)(?:'?s| is)? (?:your )?(?:\w+ ){0,4}?(?:brains?|models?|llm|ai)\b(?: \w+){0,2}? "
+                          r"(?:(?:are|do|is|have) (?:you|junior|it)|you(?:'re| are)?|powers? you|runs? you|(?:is )?(?:your|this))\b[\w' ]{0,60}\W*", re.I)
+
+
+def _asks_brain(text: str) -> bool:
+    """"What AI brain model are you currently using for your brain?" """
+    return bool(len(text or "") < 130 and _WHICH_BRAIN.fullmatch(text) and re.search(r"\b(?:using|use|run(?:ning)?|on|with|power|brain|thinking|current\w*|behind|now)\b", text, re.I)
+                and not re.search(r"\b(?:car|phone|laptop|train\w*|build\w*|image|video|song|sing\w*|voice|recommend\w*|best|should|speech|camera)\b", text, re.I))
+
+
 def _hello(run, m):
     import random
     h = datetime.datetime.now().hour
@@ -166,6 +176,54 @@ def _accent(run, m):
     if which == "which":
         return f"I'm speaking {now.capitalize()} English. I can also do {' and '.join(k.capitalize() for k in accent.VOICES if k != now)}: just say \"speak British English\"."
     return hud.set_accent(which)
+
+
+def _manners(run, m):
+    """"Call me ma", "call me by my name": how he addresses you, for good."""
+    from . import manners
+    hud, got = run.ctx.extra.get("hud"), manners.parse(run.text)
+    if hud is None or not got:
+        return None
+    return hud.set_title(*got)
+
+
+_KEYS = re.compile(r"\W*(?:(?:junior|please|hey|i want to|let me|can i|help me)\W+)*(?:add|enter|put(?: in)?|change|connect|open|show(?: me)?|paste|update|replace)\b[\w' ]{0,24}?\b(?:api )?keys?(?: page)?"
+                   r"(?: (?:for|of|from) [\w ]{2,30})?(?:\W+(?:please|now|junior|page))*\W*", re.I)
+
+
+def _guest_voice(run, m):
+    """"Recognise my sister Eunice's voice as well": his own ears learn it, there and then (hud/guests.py)."""
+    from .hud import guests
+    hud, (what, name) = run.ctx.extra.get("hud"), guests.wanted(run.text)
+    if hud is None:
+        return None
+    if not name:                                     # "my sister": the name is known, or asked for
+        kin = re.search(r"\b(sister|brother|mum|mom|mother|dad|father|wife|husband|friend|cousin|aunt|uncle|son|daughter|girlfriend|boyfriend|roommate)\b", run.text, re.I)
+        named = [f[2].split(": ", 1)[1] for f in run.ctx.memory.profile_facts(200) if kin and re.search(rf"\b{kin[1]}'s name: \w+", f[2], re.I)]
+        if len(named) != 1:
+            return f"Of course. What is your {kin[1].lower() if kin else 'guest'}'s name? Say it like this: learn Mary's voice."
+        name = named[0]
+    return run("guest_voice", {"action": what, "name": name}).removeprefix("Error: ")
+
+
+def _asks_keys(text: str) -> bool:
+    return bool(len(text or "") < 90 and _KEYS.fullmatch(text) and re.search(r"\b(?:api|fish|gemini|groq|nvidia|open ?router|my|your|new)\b", text, re.I)
+                and not re.search(r"\b(?:product|windows|house|car|short ?cut|registry|public|ssh|piano|answer|arrow|board)\b", text, re.I))
+
+
+def _key_page(run, m):
+    """"Add my Fish Audio key": the page where keys are typed; they never go through a chat or a model."""
+    hud = run.ctx.extra.get("hud")
+    if hud is None:
+        return None
+    hud.open_setup()
+    return "The key page is open. Paste the key there and press Save: it stays on this laptop, and I never read it out."
+
+
+def _brain(run, m):
+    """"Switch to Gemini", "use your local brain", "show me your architecture"."""
+    from . import mind
+    return mind.answer(run.ctx.extra.get("hud"), run.ctx.router, run.text, _model_name)
 
 
 def _song_again(run, m):
@@ -539,8 +597,9 @@ def find(text: str):
         m = pat.fullmatch(text or "")
         if m:
             return fn, _Match(m)
-    from . import accent, guard, songs
-    for asked, fn in ((guard.wanted, _guard), (accent.parse, _accent), (songs.again, _song_again), (songs.wanted, _song)):
+    from . import accent, guard, manners, mind, songs
+    from .hud import guests
+    for asked, fn in ((guests.wanted, _guest_voice), (guard.wanted, _guard), (accent.parse, _accent), (manners.parse, _manners), (_asks_keys, _key_page), (_asks_brain, _model), (mind.parse, _brain), (songs.again, _song_again), (songs.wanted, _song)):
         if asked(text):
             return fn, _Match(re.match(r"", ""))
     t = re.sub(r"(\d)\s*e\.?\s?m\b\.?", r"\1 am", _clean(text))                  # "251 E.M.": a.m., misheard

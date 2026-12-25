@@ -2,7 +2,8 @@
 assistant:
   name: AAT Junior
   short_name: Junior       # what it mostly calls itself
-  user_name: Ayomide            # what Junior should call you
+  user_name: Ayomide            # your name; he says "sir" (owner_title), not the name, until you say "call me by my name"
+  owner_title: sir              # sir, ma, boss... or name. Changed by asking: "call me ma"
   instant_answers: true    # battery, time, volume, "open Notepad"...: done at once, without an AI model
   max_tool_steps: 30       # most actions Junior may take for one request
   history_messages: 16     # recent chat messages sent along with each request (fewer = fewer rate limits)
@@ -228,16 +229,15 @@ hud:
   you_idle_seconds: 10          # ...and comes back after this many seconds without input
   hide_while_working: true      # hide the dot/panel while Junior uses the screen, apps or browser
   hide_in_fullscreen: true      # hide the dot during full-screen videos, games and slideshows
-  voice: en-NG-AbeoNeural       # a Nigerian man's; Junior's one voice (needs internet); without internet: offline_voice. Before: en-US-BrianMultilingualNeural
-  offline_voice: David          # the Windows voice used only when there's no internet (a man's too)
+  voice: en-GB-OliverNeural     # British, the calm butler (needs internet). "Speak Nigerian English" / "speak American English" switches, for good
+  voice_style: machine          # a refined machine sound on the British voice; plain = without it
+  offline_voice: David          # without internet John speaks (data/models/piper), in the same accent; this Windows voice only if John can't
   voice_rate: "+0%"
   # Songs: first a free open music model on Hugging Face (only the lyrics and the style are sent; about one song a day, more with
   # a free HF_TOKEN in .env), then Junior's own singing. false = always its own singing, nothing sent.
   sing_studio: true
-  # Fish Audio S3 Pro (free, through OpenRouter): a more expressive voice. It shares OpenRouter's 50 free requests
-  # a day with the OpenRouter brains, so Junior uses it for at most `fish_daily` replies a day and only while
-  # OpenRouter has requests left; otherwise (or if it fails) the Microsoft voice above speaks. 0 = off.
-  fish_voice: {model: 'fish-audio/s3-pro:free', voice: default, fish_daily: 0}   # off: its default voice is a woman's, so Junior changed voice
+  # Fish Audio's free voice model (s3-pro-free): more human. Speaks when FISH_API_KEY is in .env; otherwise, or when it fails, the voice above
+  fish_voice: {on: true}
   speak_typed_replies: false    # typed questions get typed answers only
   initiative: true              # Junior notices things by itself and says something when it's worth it
   initiative_a_day: 36          # at most this many remarks and thoughts of his own a day

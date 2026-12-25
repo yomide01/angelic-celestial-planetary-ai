@@ -80,6 +80,7 @@ class Speaker:
         self.voice = h.get("voice", "en-US-BrianMultilingualNeural")
         # the same man in Microsoft's other set of voices: when one set has a bad moment, the voice stays the same
         self.twin = self.voice.replace("Multilingual", "") or self.voice
+        self.style = str(h.get("voice_style", "machine"))          # "machine": hud/tone.py; "plain": the voices as they come
         self._voices, self._windows_only = set(), False
         self.sing_studio = bool(h.get("sing_studio", True))
         self.rate = str(h.get("voice_rate", "+4%"))
@@ -87,14 +88,16 @@ class Speaker:
         self.offline_rate = int(cfg.get("voice", {}).get("tts_rate", 185))
         self.on_level = on_level
         self.on_song = lambda style, bpm=0: None         # a song starts (its style and beats a minute) or is over (""): he dances to it
+        self.polish = lambda text: text                 # (the app adds "sir" here, the same as on the screen)
         self._stop = threading.Event()
+        from .echo import Player
+        self.player = Player()                          # plays, goes quiet, holds and carries on; the ears read what it plays (echo.py)
+        self.reference = self.player.reference
         self._engine = None
         self._sing_lock = threading.Lock()
         self.speaking = False
         self.now_saying = ""
         self.fish = dict(h.get("fish_voice") or {})
-        self.fish_used: dict[str, int] = {}     # day -> replies spoken with Fish
-        self.fish_off_until = 0.0
         threading.Thread(target=self._warm, name="voice-warm", daemon=True).start()
 
     def set_voice(self, voice: str):
@@ -111,8 +114,10 @@ class Speaker:
         except Exception as e:
             log.info("voice not loaded early: %s", e)
         try:
-            from . import offline_voice
+            from . import offline_voice, piper
             offline_voice.raw("Yes.")           # made, not played: the first words without internet come at once
+            if net.offline() and piper.installed():
+                piper.load()
         except Exception as e:
             log.info("offline voice not loaded early: %s", e)
 
@@ -131,25 +136,26 @@ class Speaker:
 
     def say(self, text: str):
         """Speak (blocking). Returns early if stop() is called."""
-        text = clean_for_speech(text)
+        text = self.polish(clean_for_speech(text))
         if not text:
             return
         self._stop.clear()
+        self.player.resume()            # a hold from the last reply never silences this one
         self.speaking = True
         self.now_saying = text          # so the ears can tell my own words (echo) from yours
         try:
-            fish = None if net.offline() else self._fish(text)
-            if fish is not None:
-                self._play(*fish)
-                return
             # Start speaking after the first sentence is ready, while the rest is still being made.
             chunks = _chunks(text)
             ready: list = [None] * len(chunks)
             events = [threading.Event() for _ in chunks]
 
             def make():
+                fish = True                     # its voice from the first sentence on, or not at all in this reply
                 for i, c in enumerate(chunks):
-                    ready[i] = self._first_voice(c)
+                    ready[i] = self._fish(c) if fish and not net.offline() else None
+                    if ready[i] is None:
+                        fish = False
+                        ready[i] = self._first_voice(c)
                     if ready[i] is None:
                         break                       # the rest of this reply stays in the offline voice: no switching back
                     events[i].set()
@@ -179,7 +185,7 @@ class Speaker:
 
         def ask(v, limit, n):
             try:
-                got.put(self._neural(text, timeout=limit, voice=v))
+                got.put(self._toned(*self._neural(text, timeout=limit, voice=v)))
             except Exception as e:
                 log.info("neural voice failed, try %d (%s: %s)", n, type(e).__name__, str(e)[:100])
                 got.put(None)
@@ -345,6 +351,7 @@ class Speaker:
     def play_song(self, pcm: np.ndarray, sr: int, style: str, bpm: float = 0) -> bool:
         """A song that is ready. False = you stopped it."""
         self._stop.clear()
+        self.player.resume()            # a hold from the last reply never silences this one
         self.speaking, self.now_saying = True, ""
         try:
             self._keep_song(pcm, sr, style.split("+")[0])
@@ -364,6 +371,7 @@ class Speaker:
         import queue
         from . import dances, naija, singer, studio
         self._stop.clear()
+        self.player.resume()            # a hold from the last reply never silences this one
         self.speaking, self.now_saying = True, lyrics
         self._voices, self._windows_only = set(), False
         quit_own = threading.Event()
@@ -483,48 +491,42 @@ class Speaker:
             log.info("the song had to wait %.1fs for its next lines", waited)
         return played
 
+    def _accent(self) -> str:
+        from .. import accent
+        return accent.of(self.voice)
+
+    def _toned(self, pcm: np.ndarray, sr: int) -> tuple[np.ndarray, int]:
+        """The British voice speaks as the calm machine butler (tone.py)."""
+        if self.style != "machine" or self._accent() != "british":
+            return pcm, sr
+        from . import tone
+        return tone.machine(pcm, sr), sr
+
     def _fish(self, text: str):
-        """Fish Audio S3 Pro through OpenRouter, within its small daily share; None = use the usual voice."""
-        import os
-        day = time.strftime("%Y-%m-%d")
-        cap = int(self.fish.get("fish_daily", 0) or 0)
-        key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
-        if not (cap and key and str(self.fish.get("model") or "").endswith(":free")) or self.fish_used.get(day, 0) >= cap or len(text) > 400:
-            return None       # (long replies: the usual voice starts sooner, sentence by sentence)
-        from ..brains import PROVIDER_REST
-        base = "https://openrouter.ai/api/v1"
-        if time.time() < self.fish_off_until or (PROVIDER_REST.get(base) or (0,))[0] > time.time():
-            return None      # OpenRouter's free requests are used up for now: don't waste one finding out
-        try:
-            import httpx
-            import miniaudio
-            body = {"model": self.fish["model"], "input": text, "response_format": "mp3"}
-            if self.fish.get("voice") and str(self.fish["voice"]).lower() != "default":
-                body["voice"] = self.fish["voice"]      # a Fish voice id; none = the model's own voice
-            r = httpx.post(base + "/audio/speech", timeout=8, headers={"Authorization": f"Bearer {key}"}, json=body)
-            ctype = r.headers.get("content-type", "")
-            if r.status_code != 200 or "json" in ctype or len(r.content) < 500:
-                body = r.text[:200] if "json" in ctype else ""
-                self.fish_off_until = time.time() + (6 * 3600 if r.status_code == 429 else 1800)
-                log.info("Fish voice unavailable (%s %s); using the usual voice", r.status_code, body)
-                return None
-            dec = miniaudio.decode(r.content, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1,
-                                   sample_rate=24000)
-            self.fish_used[day] = self.fish_used.get(day, 0) + 1
-            return np.frombuffer(dec.samples.tobytes(), dtype=np.int16), 24000
-        except Exception as e:
-            self.fish_off_until = time.time() + 1800
-            log.info("Fish voice failed (%s); using the usual voice", e)
+        """Fish Audio's free voice, when its key is there (fish.py). None = use the usual voice."""
+        from . import fish, naija
+        if not self.fish.get("on", True) or not fish.ready():
             return None
+        t = time.time()
+        made = fish.make(naija.spoken(text), self._accent())
+        if made is None:
+            return None
+        log.info("Fish voice: %.1fs of speech after %.1fs", len(made[0]) / made[1], time.time() - t)
+        return self._toned(*made)
 
     def _neural(self, text: str, rate: str | None = None, pitch: str = "+0Hz", timeout: float = 20, voice: str = ""):
         import edge_tts
         import miniaudio
         from . import naija
 
+        from .. import accent
+        pace, deep = accent.MANNERS[accent.of(voice or self.voice)]
+        if self.style != "machine":
+            pace, deep = "+0%", "+0Hz"
+
         async def fetch() -> bytes:
             buf = bytearray()
-            comm = edge_tts.Communicate(naija.spoken(text), voice or self.voice, rate=rate or self.rate, pitch=pitch)
+            comm = edge_tts.Communicate(naija.spoken(text), voice or self.voice, rate=rate or (self.rate if pace == "+0%" else pace), pitch=deep if pitch == "+0Hz" else pitch)
             async for chunk in comm.stream():
                 if chunk.get("type") == "audio":
                     buf += chunk["data"]
@@ -536,23 +538,59 @@ class Speaker:
         dec = miniaudio.decode(mp3, output_format=miniaudio.SampleFormat.SIGNED16, nchannels=1, sample_rate=24000)
         return np.frombuffer(dec.samples.tobytes(), dtype=np.int16), 24000
 
+    def duck(self, on: bool = True):
+        self.player.duck(on)
+
+    def pause(self):
+        self.player.pause()
+
+    def resume(self):
+        self.player.resume()
+
     def _play(self, pcm: np.ndarray, sr: int):
-        import sounddevice as sd
-        hop = int(sr * 0.05)
-        f = pcm.astype(np.float32) / 32768.0
-        env = np.array([np.sqrt(np.mean(f[i:i + hop] ** 2)) for i in range(0, len(f), hop)] or [0.0])
-        peak = max(float(np.percentile(env, 95)), 1e-4)
-        env = np.clip(np.sqrt(env / peak) * 0.95, 0, 1)
-        sd.play(pcm, sr)
-        t0, dur = time.time(), len(pcm) / sr
+        """Everything he says goes through here: a sound played another way can't be taken out of what the microphone hears."""
+        self.player.play(pcm, sr, self._stop, self.on_level)
+
+    def _john(self, text: str):
+        """Sentence by sentence: the next one is made while this one is heard. Raises only if nothing was said yet."""
+        import queue
+        from . import piper
+        parts, accent = [p.strip() for p in re.findall(r".+?(?:[.!?]+(?=\s|$)|$)", text) if re.search(r"\w", p)], self._accent()
+        made: queue.Queue = queue.Queue()
+
+        def work():
+            for p in parts:
+                if self._stop.is_set():
+                    break
+                try:
+                    made.put(self._toned(*piper.make(p, accent, 0.96 if accent == "british" else 1.0, self._stop.is_set)))
+                except Exception as e:
+                    made.put(e)
+                    break
+            made.put(None)
+        threading.Thread(target=work, name="john", daemon=True).start()
+        said = False
         while not self._stop.is_set():
-            el = time.time() - t0
-            if el > dur + 0.1:
-                break
-            i = int(el / 0.05)
-            self.on_level(float(env[i]) if i < len(env) else 0.0)
-            time.sleep(0.04)
-        sd.stop()
+            try:
+                x = made.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            if x is None:
+                return
+            if isinstance(x, Exception):
+                if not said:
+                    raise x
+                log.info("offline voice John stopped early (%s)", x)
+                return
+            self._play(*x)
+            said = True
+
+    @staticmethod
+    def _room() -> bool:
+        """John is loaded already, or there is memory enough for him (about 0.2 GB)."""
+        import psutil
+        from . import piper
+        return bool(piper._ENGINE) or psutil.virtual_memory().available > 450e6
 
     def _offline_engine(self):
         """The Windows voice, always the same one (a man's), whatever this laptop's own default is."""
@@ -567,7 +605,15 @@ class Speaker:
         return e
 
     def _offline(self, text: str):
-        """Without internet: the Windows voice, smoothed (offline_voice.py); straight from Windows only if that fails."""
+        """Without internet: John, in the accent that is set (piper.py); then the Windows voice, smoothed (offline_voice.py); straight
+        from Windows only if that fails."""
+        try:
+            from . import naija, piper
+            if piper.installed() and self._room():
+                self._john(naija.spoken(text))
+                return
+        except Exception as e:
+            log.info("offline voice John failed (%s: %s); the Windows voice speaks", type(e).__name__, str(e)[:100])
         try:
             from . import naija, offline_voice
             made = offline_voice.make(naija.spoken(text), self.offline_voice, self.offline_rate, self._stop.is_set)

@@ -148,14 +148,14 @@ GROUPS = {
                 r"scien(ce|tist|tific)|engineer(ing)?|convert|units?|stress|torque|beams?|bolts?|gears?|shafts?|pressure|velocity|voltage|"
                 r"resistors?|capacitors?|circuits?|concrete|steel|alumini?um|density|melting|boiling|element|constant|plot|graph|histogram|"
                 r"data ?sets?|csv|citations?|cite|references|doi|journal|papers?|literature|peer.?reviewed)\b|\d\s*[-+*/^x×÷]\s*\d|\bsquare root\b"),
-    "skills": ("skills from GitHub: find, check, install and use them",
-               r"\b(skills?|plug-?ins?|add-?ons?|(new|extra) abilit(y|ies)|(from|on|off) github|github (skill|tool|project)s?)\b"),
+    "skills": ("skills from GitHub: find, check, install and use them; MCP servers (outside tools): connect and use them",
+               r"\b(mcp|model context protocol|connect (yourself )?to|connectors?|integrations?|deepwiki|context7|hugging ?face|skills?|plug-?ins?|add-?ons?|(new|extra) abilit(y|ies)|(from|on|off) github|github (skill|tool|project)s?)\b"),
     "self": ("the user's day (what they did, how long); being quiet; about yourself: status, lessons / rules you follow, new skills, forgetting memories, your ears and "
              "voice learning",
              r"\b(my day|been (doing|working)|(seen|read|saw|noticed) (on )?(my|the) screen|on my screen|unfinished|abandon\w*|left off|"
              r"was i (doing|working)|did i do|how long (have|did) i|spent|leave me alone|disturb|interrupt\w*|quiet|"
-             r"yourself|accents?|(british|american|nigerian) (english|voice)|your (skills?|status|brains?|memory|voice|ears|lessons?|rules?)|skills?|forget|"
-             r"learn my|listen(ing)?|always|never|from now on|next time|remember (this|that) rule|teach)\b"),
+             r"yourself|accents?|(speak|talk) (like|in)|(ai |your )?(brain|model)s?|architecture|address me|call me|(british|american|nigerian) (english|voice)|your (skills?|status|brains?|memory|voice|ears|lessons?|rules?)|skills?|forget|"
+             r"learn my|(recogni[sz]e|learn|know|hear|listen to|forget)\b.{0,40}\bvoice|listen(ing)?|always|never|from now on|next time|remember (this|that) rule|teach)\b"),
 }
 
 
@@ -418,7 +418,7 @@ def load_builtin_tools():
     from . import apps, browser, files, memory_tools, orchestration, power, screen, selftools, shell, system, web  # noqa: F401,E501
     import importlib
     for mod in ("senses", "coding", "trading", "google", "eyes", "fun", "pc_settings", "desktop", "productivity",
-                "computer", "code_agent", "documents", "subagents", "windows_skills", "video", "blender", "github_skills", "science", "games"):  # optional: a missing package mustn't stop Junior
+                "computer", "code_agent", "documents", "subagents", "windows_skills", "video", "blender", "github_skills", "connect", "science", "games"):  # optional: a missing package mustn't stop Junior
         try:
             importlib.import_module(f"{__name__}.{mod}")
         except Exception as e:

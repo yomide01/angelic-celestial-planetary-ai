@@ -78,6 +78,7 @@ _SOFT = {}                                                                      
 _MU = np.linspace(-1, 1, 11)                                                                 # across the mouth
 _MARC = (1 - _MU ** 2) ** 0.42
 _FOLD = 0.03 + 0.10 * _SV
+_ORBITS = ((1.38, 0.30, -0.46), (1.84, 0.24, -0.20))                                         # the orb's rings: how wide, how round they look, where they lean
 _RING = 7.0 * np.cos(np.linspace(0, np.pi, 16)) + 1.8j * np.sin(np.linspace(0, np.pi, 16))       # the front half of the halo
 
 
@@ -99,10 +100,44 @@ class Spirit:
         self.phase, self.pace, self.size = _u(total) * 6.283, 0.6 + _u(total) * 1.6, _u(total)
         self.big = np.nonzero(self.size > 0.86)[0]
         self._still()
-        k = np.arange(total)
-        a = k * 2.39996
-        self.orb = (np.sqrt((k + 0.5) / total) * np.cos(a)).astype(np.float32), (np.sqrt((k + 0.5) / total) * np.sin(a)).astype(np.float32)
         self.total = total
+        self._orbit()
+
+    def _orbit(self):
+        """Where the grains gather when he is the orb (as web/dot.js draws it): two arms of a galaxy in a globe, some on the rings round it."""
+        k = np.arange(self.total)
+        far, ring = np.sqrt((k * 0.618034) % 1), k % 5 == 4
+        a = 2.7 * np.log(far + 0.10) + np.pi * (k % 2) + (self.size - 0.5) * 1.5 + 2.2 * (self.phase / 6.283 - 0.5) ** 3
+        lane = np.where(ring, 1 + k // 5 % 2, 0)                                # 0 in the globe, 1 and 2 on a ring
+        wide, flat, lean = np.array([(0.93, 0.72, -0.42), *_ORBITS]).T[:, lane]
+        far, a = np.where(ring, 1.0, far) * wide, np.where(ring, self.phase, a)
+        self.orb = a.astype(np.float32), np.array([-0.9, 0.7, -0.5], np.float32)[lane], *((far * m).astype(np.float32) for m in (np.cos(lean), flat * np.sin(lean), np.sin(lean), flat * np.cos(lean)))
+        self.glint = np.where(ring, 0.13, (k % 3 == 0) * (0.09 + 0.40 * np.exp(-9 * far) + 0.6 * (self.size > 0.90))).astype(np.float32)      # (so many on so few pixels: a third is enough)
+
+    def _gather(self, t: float, radius: float):
+        """(x, y) of every grain while he is the orb: the galaxy turns, the rings run the other way."""
+        a, pace, xc, xs, yc, ys = self.orb
+        a = a + pace * float(t)
+        c, s = np.cos(a) * radius, np.sin(a) * radius
+        return CX + c * xc - s * xs, ORB_Y + c * yc + s * ys
+
+    def _globe(self, out, px: int, tint, r: float, much: float):
+        """The orb itself, under its grains: dark glass with a rim of light, and the rings, which pass behind it and in front."""
+        x0, y0, x1, y1 = self._box(px, CX - r * 2.1, ORB_Y - r * 2.1, CX + r * 2.1, ORB_Y + r * 2.1)
+        lay, o = np.zeros((y1 - y0, x1 - x0, 4), np.uint8), complex(CX - x0 / px, ORB_Y - y0 / px)
+        half = np.exp(1j * np.linspace(0, np.pi, 17))
+        rings = [((half.real * w + 1j * half.imag * w * k) * r * complex(math.cos(a), math.sin(a)), _ink(_mix(tint, NIGHT, 0.15 + 0.2 * i), 0.9)) for i, (w, k, a) in enumerate(_ORBITS)]
+        for z, ink in rings:
+            cv2.polylines(lay, [self._pts(o - z, px)], False, ink, 1, cv2.LINE_AA, 4)
+        self._ball(lay, px, o, r, _ink(_mix(tint, WHITE, 0.25)))
+        self._ball(lay, px, o, r - 0.9 / px, _ink(_mix(tint, (6, 10, 26), 0.72)))
+        self._ball(lay, px, o, r - 2.2 / px, _ink(_mix(tint, (4, 7, 18), 0.93)))
+        shine = o + 0.84 * r * np.exp(1j * np.linspace(-2.9, -1.8, 7))
+        cv2.polylines(lay, [self._pts(shine, px)], False, _ink(WHITE, 0.8), 1, cv2.LINE_AA, 4)
+        for z, ink in rings:
+            cv2.polylines(lay, [self._pts(o + z, px)], False, ink, 1, cv2.LINE_AA, 4)
+        b, lay = out[y0:y1, x0:x1], lay.astype(np.float32) * much
+        b[:] = b * (1 - lay[..., 3:] * np.float32(1 / 255)) + lay
 
     def _still(self):
         """What never changes about the grains: how bright they are, how much they are tinted, how far they drift."""
@@ -223,8 +258,9 @@ class Spirit:
         return x, y, light * (0.72 + 0.38 * np.sin(t * 1.9 * self.pace + self.late)), self.tone, at
 
     # ── light ──
-    def _lay(self, x, y, light, k, px: int, tint, body: float = 1.0) -> np.ndarray:
-        """Grains to a picture: float layers (blue, green, red, alpha), multiplied by the alpha."""
+    def _lay(self, x, y, light, k, px: int, tint, body: float = 1.0, globe: tuple = (0.0, 0.0)) -> np.ndarray:
+        """Grains to a picture: float layers (blue, green, red, alpha), multiplied by the alpha.
+        `body`: how solid the light between them is; `globe`: the orb under them (its size, how much of it)."""
         w, h = W * px, H * px
         xi, yi = (x * px).astype(np.int32), (y * px).astype(np.int32)
         big = self.size > 0.80
@@ -247,6 +283,8 @@ class Spirit:
         under = [halo * k1 * c + edge * k2 * c * 0.36 + fill * (255 * (1 - 0.6 * part) + c * 0.6 * part) for c in map(float, tint[::-1])]
         under.append(255 * (1 - (1 - halo) * k1))
         out = cv2.resize(cv2.merge([a.astype(np.float32) for a in under]), (w, h), interpolation=cv2.INTER_LINEAR)
+        if globe[1] > 0.02:
+            self._globe(out, px, tint, *globe)
         ys, xs = np.nonzero(dust > 0.02)                                      # the grains themselves, sharp
         a = np.minimum(dust[ys, xs] * 0.95, 1)[:, None]
         q = (0.5 * np.minimum(hue[ys, xs] / dust[ys, xs], 1))[:, None]
@@ -704,15 +742,18 @@ class Spirit:
     def folding(self, p: dict, t: float, k: float, px: int, tint, radius: float = 9.5) -> np.ndarray:
         """Between the orb (k = 0) and him (k = 1): every grain flies to its own place, and then he takes shape."""
         p, t, tint = _plain(p), float(t), tuple(map(float, tint))
+        r, glass = radius * 0.74, max(0.0, 1 - k / 0.38)                       # (as big as the orb he becomes: web/dot.js at rest)
+        if k <= 0:                                                            # still the orb: nothing of him to work out
+            return self._done(self._lay(*self._gather(t, r), self.glint, np.full(self.total, 0.75, np.float32), px, tint, 0.0, (r, glass)))
         x0, y0, light, hue, at = self.place(p, t)
         late = self.size * 0.4
         e = np.clip(k * 1.4 - late, 0, 1)
         e = e * e * (3 - 2 * e)
         swirl = np.sin(np.pi * e) * 9
-        ox, oy = CX + self.orb[0] * radius, ORB_Y + self.orb[1] * radius
+        ox, oy = self._gather(t, r)
         x = ox + (x0 - ox) * e + swirl * np.cos(self.phase + k * 5)
         y = oy + (y0 - oy) * e + swirl * np.sin(self.phase + k * 5)
-        out = self._lay(x, y, light * e + 0.8 * (1 - e), hue * e + 0.75 * (1 - e), px, tint)
+        out = self._lay(x, y, light * e + (self.glint + 0.5 * min(1.0, k * 3)) * (1 - e), hue * e + 0.75 * (1 - e), px, tint, min(1.0, k * 2.5), (r, glass))
         if k > 0.55:
             f = min(1.0, (k - 0.55) / 0.42)
             f = f * f * (3 - 2 * f)

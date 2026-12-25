@@ -49,6 +49,24 @@ def _keep(name: str, entry: dict):
         os.replace(tmp, STORE)
 
 
+def servers() -> dict[str, str]:
+    """The connected ones: {name: where it is}."""
+    return {n: e.get("command") or urlparse(e.get("url", "")).netloc for n, e in _all().items()}
+
+
+def forget(name: str) -> bool:
+    with _LOCK:
+        d = _all()
+        if name not in d:
+            return False
+        close(name)
+        del d[name]
+        tmp = STORE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, indent=1), encoding="utf-8")
+        os.replace(tmp, STORE)
+    return True
+
+
 def signed_in(name: str) -> bool:
     return bool(_all().get(name, {}).get("access"))
 
@@ -149,6 +167,10 @@ class Server:
     def _key(self, renew: bool = False) -> dict:
         with _LOCK:
             e = _all().get(self.name) or {}
+            if e.get("open"):               # everyone may use it: no key
+                if renew:
+                    raise NeedsSignIn(self.name)
+                return e
             if not e.get("access"):
                 raise NeedsSignIn(self.name)
             if renew or e["until"] < time.time() + 60:
@@ -166,8 +188,8 @@ class Server:
         e = self._key()
         self.n += 1
         body = {"jsonrpc": "2.0", "method": method, **({"params": params} if params is not None else {}), **({} if note else {"id": self.n})}
-        head = {"Accept": "application/json, text/event-stream", "Authorization": f"Bearer {e['access']}", "MCP-Protocol-Version": VERSION,
-                **({"Mcp-Session-Id": self.session} if self.session else {})}
+        head = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": VERSION,
+                **({"Authorization": f"Bearer {e['access']}"} if e.get("access") else {}), **({"Mcp-Session-Id": self.session} if self.session else {})}
         r = self.http.post(_safe(e["url"]), json=body, headers=head)
         if r.status_code == 401 and again:
             self._key(renew=True)
@@ -217,6 +239,128 @@ class Server:
             except ValueError:
                 data = None
         return {"text": text, "data": data}
+
+
+class Program(Server):
+    """A server that is a program on this laptop: it is spoken to through its input and output, one line of JSON at a time."""
+
+    def __init__(self, name: str, timeout: float = 60):
+        self.name, self.n, self.about, self.timeout = name, 0, {}, timeout
+        import queue
+        import shlex
+        import shutil
+        import subprocess
+        args = [a.strip('"') for a in shlex.split((_all().get(name) or {})["command"], posix=False)]
+        args[0] = shutil.which(args[0]) or args[0]
+        # (it gets none of Junior's keys)
+        env = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|PASSWORD", k, re.I)}
+        self.p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, creationflags=0x08000000)
+        self.got: "queue.Queue" = queue.Queue()
+        threading.Thread(target=self._read, name=f"mcp-{name}", daemon=True).start()
+
+    def _read(self):
+        for line in self.p.stdout:
+            try:
+                self.got.put(json.loads(line.decode("utf-8", "replace")))
+            except ValueError:
+                pass
+        self.got.put(None)
+
+    def _send(self, method: str, params: dict | None = None, note: bool = False, again: bool = True):
+        import queue
+        self.n += 1
+        body = {"jsonrpc": "2.0", "method": method, **({"params": params} if params is not None else {}), **({} if note else {"id": self.n})}
+        try:
+            self.p.stdin.write((json.dumps(body) + "\n").encode())
+            self.p.stdin.flush()
+        except OSError:
+            raise RuntimeError(f"{self.name} stopped") from None
+        end = time.time() + self.timeout
+        while not note:
+            try:
+                m = self.got.get(timeout=max(0.1, end - time.time()))
+            except queue.Empty:
+                raise RuntimeError(f"{self.name} didn't answer in time") from None
+            if m is None:
+                raise RuntimeError(f"{self.name} stopped")
+            if m.get("id") == body["id"] and "method" not in m:
+                if "error" in m:
+                    raise RuntimeError(str(m["error"].get("message") or m["error"])[:300])
+                return m.get("result") or {}
+            if "method" in m and "id" in m:         # it asks something of us: we offer nothing of that kind
+                self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": m["id"], "error": {"code": -32601, "message": "not supported"}}) + "\n").encode())
+                self.p.stdin.flush()
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+            self.p.wait(3)
+        except Exception:
+            self.p.kill()
+
+
+_OPEN: dict[str, tuple[Server, list[dict]]] = {}          # connections in use, and what each one offers
+
+
+def _link(name: str) -> tuple[Server, list[dict]]:
+    if name not in _OPEN:
+        s = (Program if (_all().get(name) or {}).get("command") else Server)(name).open()
+        _OPEN[name] = s, s.tools()
+    return _OPEN[name]
+
+
+def close(name: str):
+    s = _OPEN.pop(name, (None,))[0]
+    if isinstance(s, Program):
+        s.close()
+
+
+def tools_of(name: str) -> list[dict]:
+    return _link(name)[1]
+
+
+def notes_of(name: str, tool: str) -> dict:
+    """What a server says about one of its tools (readOnlyHint, destructiveHint); {} when it isn't known yet."""
+    try:
+        return next((t.get("annotations") or {} for t in tools_of(name) if t["name"] == tool), {}) if name in _all() else {}
+    except Exception:
+        return {}
+
+
+def use(name: str, tool: str, args: dict) -> dict:
+    s, offered = _link(name)
+    if tool not in {t["name"] for t in offered}:
+        raise RuntimeError(f"it has no tool called {tool}. It has: {', '.join(t['name'] for t in offered)}")
+    try:
+        return s.call(tool, args)
+    except (httpx.HTTPError, NeedsSignIn, RuntimeError) as e:
+        if isinstance(e, RuntimeError) and not isinstance(e, NeedsSignIn) and "stopped" not in str(e):
+            raise
+        close(name)                         # the line broke: once more on a new one
+        return _link(name)[0].call(tool, args)
+
+
+def connect(name: str, url: str = "", command: str = "") -> list[dict]:
+    """Remember a server and say what it offers. Its own sign-in page opens only if it wants one."""
+    before = _all().get(name)
+    close(name)
+    if before and before.get("access") and before.get("url") == url:
+        return tools_of(name)
+    _keep(name, {"command": command} if command else {"url": _safe(url), "open": True})
+    try:
+        return tools_of(name)
+    except NeedsSignIn:
+        forget(name)
+        if before:
+            _keep(name, before)
+        if not sign_in(name, url):
+            raise RuntimeError("nobody signed in on its page") from None
+        return tools_of(name)
+    except Exception:
+        forget(name)
+        if before:
+            _keep(name, before)
+        raise
 
 
 def _messages(r) -> list[dict]:

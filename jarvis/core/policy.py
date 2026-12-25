@@ -26,7 +26,7 @@ TIERS = ["read", "change", "destructive", "external", "financial"]
 DEFAULT_ASK = ["destructive", "external", "financial"]
 
 READ_TOOLS = {
-    "list_folder", "read_file", "find_files", "scan_folder", "laptop_info", "look_at_screen", "recall", "self_status", "my_body",
+    "list_folder", "read_file", "find_files", "scan_folder", "laptop_info", "look_at_screen", "recall", "self_status", "my_body", "my_manner", "guest_voice",
     "voice_status", "web_search", "read_webpage", "use_tools", "ui_tree", "ui_wait", "ask_user", "plan", "step",
     "code_proposal", "code_look", "game_move", "calculate", "engineering", "science_data", "papers",
 }
@@ -237,7 +237,7 @@ def protected(path: Path | None) -> bool:
         if path == root or root in path.parents:
             return True
     from ..config import DATA
-    return DATA.resolve() in path.parents and path.suffix.lower() in (".json", ".db", ".token", ".db-wal")      # my memory and state
+    return DATA.resolve() in path.parents and (path.suffix.lower() in (".json", ".db", ".token", ".db-wal", ".vault", ".key", ".backup") or path.name.startswith("memory."))      # my memory and state
 
 
 def workspace(cfg: dict) -> Path:
