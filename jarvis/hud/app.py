@@ -107,6 +107,11 @@ _SOFT = (r"it|that|this|now|please|pls|abeg|junior|o+|jare|joor|sha|sir|right no
          r"thanks|thank you|again|already")
 _TAIL = rf"\W*(?:(?:{_SOFT})\b\W*)*$"
 _WHY = rf"(?:{_TAIL}|(?:\W+(?:{_SOFT}))*\W+(?:because|cos|until|till|while|for|when|i|i'm|i am|let me|someone|there)\b[^.;]*$)"
+_PLEASE = r"\W*(?:(?:junior|please|okay|ok|hey|can you|i want you to|you should|from now on)\W+)*"
+TYPED_QUIET = re.compile(_PLEASE + r"(?:(?:don'?t|do not|never|stop) (?:speak|talk|speaking|talking|say anything|read)(?: (?:out loud|aloud|it|your (?:answers?|replies)))* when i(?:'m| am)? typ(?:e|ing)|only (?:speak|talk)(?: to me)? when i (?:speak|talk)(?: to you)?|"
+                         r"(?:only )?(?:answer|reply)(?: me)?(?: only)? (?:in (?:text|writing)|with text)(?: only)?(?: when i type)?)\W*", re.I)
+TYPED_ALOUD = re.compile(_PLEASE + r"(?:(?:always )?(?:speak|talk|answer aloud|reply aloud|say your (?:answers?|replies))(?: (?:out loud|aloud|to me|back))* (?:(?:even |also )?when i(?:'m| am)? typ(?:e|ing))|always (?:speak|talk|answer aloud|say your (?:answers?|replies)|talk back)(?: (?:out loud|aloud|to me|back))*|"
+                         r"(?:speak|say|read)(?: out)? your (?:answers?|replies)(?: (?:out loud|aloud|to me))*)\W*", re.I)
 EARS_OFF = re.compile(_LEAD + r"(?:(?:stop|quit|no more|cease) (?:listening|hearing)(?: (?:to )?(?:me|us|my voice))?|"
                       r"(?:don'?t|do not) (?:keep )?(?:listen|hear)(?:ing)?(?: (?:to )?(?:me|us|my voice))?|"
                       r"(?:mute|turn off|switch off|disable|close|off) (?:your |ur )?(?:own )?(?:ears|mic(?:rophone)?|listening)|"
@@ -1123,6 +1128,12 @@ class Hud:
             self.listener.convo_until = 0.0
             self.listener.others_at = time.time()
             return True
+        for rule, on, said in ((TYPED_QUIET, False, "Okay. When you type, I'll answer in writing only."), (TYPED_ALOUD, True, "Okay. From now on I always say my answers, also when you type.")):
+            if rule.fullmatch(text):
+                self._state_set("speak_typed", on)
+                self.memory.add_message("user", text)
+                self._quick_reply(said, voice)
+                return True
         for rule, only, said in ((forme.NAME_ONLY, True, f"Okay. From now on I only answer when you say {self.short}."), (forme.NAME_FREE, False, "Okay. You can talk to me without my name.")):
             if rule.match(text):
                 self.listener.name_only = only
@@ -1220,13 +1231,18 @@ class Hud:
             return "I couldn't close my browser."
         return "Closed my browser (its pages are kept for next time)."
 
+    def aloud(self, voice: bool) -> bool:
+        """Does he say this answer? Always when you spoke; when you typed, unless you told him not to."""
+        kept = self._state_get("speak_typed")
+        return voice or bool(self.hcfg.get("speak_typed_replies", True) if kept is None else kept)
+
     def _quick_reply(self, text: str, voice: bool):
         """Answer straight away (no AI needed), even in the middle of a task."""
         self.listener.keep_open()
         self.emit(type="reply", text=text)
         self.memory.add_message("assistant", text)
         self.listener.resume()
-        if voice and not self.busy:
+        if self.aloud(voice) and not self.busy:
             self.say(text.split(". ")[0] + ".")
         elif not self.busy:
             self.set_state("idle")
@@ -1383,7 +1399,7 @@ class Hud:
                  f"Still on it: {(self._current or 'your request')[:100]}")
         self.memory.add_message("assistant", reply)
         self.emit(type="reply", text=reply)
-        if voice:
+        if self.aloud(voice):
             self._announce(reply)
         self.listener.resume()
 
@@ -1399,7 +1415,7 @@ class Hud:
                 self.memory.add_message("user", text)
                 self.memory.add_message("assistant", reply)
                 self.emit(type="reply", text=reply)
-                if voice:
+                if self.aloud(voice):
                     self._announce(reply)
         threading.Thread(target=run, name="side-answer", daemon=True).start()
         self.listener.resume()
@@ -1528,7 +1544,7 @@ class Hud:
             self.set_state("error")
         if stopped:
             return False
-        if voice or self.hcfg.get("speak_typed_replies", False):
+        if self.aloud(voice):
             self.listener.barge()           # my own voice is ignored; yours interrupts me
             self.set_state("speaking")
             self.replying = True

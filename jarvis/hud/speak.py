@@ -142,7 +142,7 @@ class Speaker:
         self._stop.clear()
         self.player.resume()            # a hold from the last reply never silences this one
         self.speaking = True
-        self.now_saying = text          # so the ears can tell my own words (echo) from yours
+        self.now_saying, began = text, time.time()          # so the ears can tell my own words (echo) from yours
         try:
             # Start speaking after the first sentence is ready, while the rest is still being made.
             chunks = _chunks(text)
@@ -172,6 +172,7 @@ class Speaker:
                 else:
                     self._offline(c)
         finally:
+            log.info("spoke for %.1fs (%d characters%s)", time.time() - began, len(text), ", cut short" if self._stop.is_set() else "")
             self.speaking = False
             self.now_saying = ""
             self.on_level(0.0)

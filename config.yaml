@@ -126,6 +126,8 @@ local_brain:
   context: 6144
   idle_minutes: 5
   min_free_ram_gb: 1.8        # it won't start with less free memory than this (it uses about 2.7 GB)
+  load_early_free_ram_gb: 3.5 # offline with this much free: it is loaded before you need it, and stays while there is room
+  flags: []                   # extra llama-server settings, e.g. ["-ub", "512"] (changing them means one slow first read)
 
 # --- Helpers ----------------------------------------------------------------
 # Smaller, fast (still very capable) models for side jobs that happen by themselves: condensing very long tool
@@ -238,7 +240,7 @@ hud:
   sing_studio: true
   # Fish Audio's free voice model (s3-pro-free): more human. Speaks when FISH_API_KEY is in .env; otherwise, or when it fails, the voice above
   fish_voice: {on: true}
-  speak_typed_replies: false    # typed questions get typed answers only
+  speak_typed_replies: true     # he also says his answer when you typed ("only speak when I speak" / "always speak" changes it)
   initiative: true              # Junior notices things by itself and says something when it's worth it
   initiative_a_day: 36          # at most this many remarks and thoughts of his own a day
   chat_every_minutes: 45        # after this long without a word he may start a conversation

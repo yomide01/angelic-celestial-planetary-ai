@@ -140,3 +140,22 @@ for line in sys.stdin:
         assert connect.mcp(None, "remove", "demo") == "Forgot demo."
     with pytest.raises(ValueError):
         mcp_link.connect("bad", url="http://example.com/mcp")
+
+
+@pytest.mark.parametrize("text, on", [("don't speak when I type", False), ("Junior, only speak when I speak", False), ("reply in text only", False), ("only talk to me when I talk to you", False),
+                                      ("always speak", True), ("speak when I type", True), ("say your answers out loud", True), ("Junior, always talk back to me", True),
+                                      ("speak to me", None), ("read my email aloud", None), ("type a note", None), ("speak British English", None), ("answer the question", None)])
+def test_speaking_when_typed(text, on):
+    from jarvis.hud import app
+    assert (True if app.TYPED_ALOUD.fullmatch(text) else False if app.TYPED_QUIET.fullmatch(text) else None) is on
+
+
+def test_typed_requests_are_answered_aloud():
+    import types
+    from jarvis.hud import app
+    Hud = next(v for v in vars(app).values() if isinstance(v, type) and hasattr(v, "aloud"))
+    kept = {}
+    h = types.SimpleNamespace(_state_get=kept.get, hcfg={"speak_typed_replies": True})
+    assert Hud.aloud(h, False) and Hud.aloud(h, True)
+    kept["speak_typed"] = False
+    assert not Hud.aloud(h, False) and Hud.aloud(h, True)
