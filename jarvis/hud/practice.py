@@ -152,9 +152,11 @@ def _run(hud, ears, every: list[str]) -> str:
 
     def writer():
         """Written while you read the next one, with none of his own corrections."""
+        last = 0.0
         while (item := todo.get()) is not None:
-            for wait in (0, 7, 14):                       # (ten a minute are free)
-                time.sleep(wait)
+            for wait in (0, 30, 40):                       # (ten a minute are free: never faster than that)
+                time.sleep(max(wait, 6.3 - (time.monotonic() - last)) if last else wait)
+                last = time.monotonic()
                 try:
                     item["wrote"] = transcribe(item.pop("wav"), hud.cfg, raw=True)
                     break
@@ -191,7 +193,10 @@ def _run(hud, ears, every: list[str]) -> str:
             break
     hud.set_state("thinking", "Comparing what I heard")
     todo.put(None)
-    t.join(75)
+    if t.is_alive() and todo.qsize() > 3:
+        hud.say_plain("Thank you. Give me half a minute to compare what I heard.")
+        hud.set_state("thinking", "Comparing what I heard")
+    t.join(110)
     return finish(hud, [d for d in done if d.get("wrote")], len(every))
 
 
@@ -223,8 +228,10 @@ def finish(hud, done: list[dict], asked: int) -> str:
     seen = list(dict.fromkeys(f"\u201c{m}\u201d came out as \u201c{w}\u201d" for w, m in wrong if w))[:5]
     said = f"Thank you, we're done. I got {score} percent of your words right"
     said += ". " if not seen else f", and I've learned from the ones I missed. For example: {'; '.join(seen)}. "
-    if gap < 15:
-        said += "Your voice was not much louder than the room, so the microphone is part of the trouble: sit closer, or use an earphone with a microphone."
+    loud = float(np.median([d["voice"] for d in done]))
+    # (this laptop's microphone silences the room between words, so a very quiet room says nothing: then only the voice's own loudness counts)
+    if gap < 15 or loud < -46:
+        said += "Your voice was too quiet against the room, so the microphone is part of the trouble: sit closer, or use an earphone with a microphone."
     elif score >= 95:
         said += "I understand you well."
     else:

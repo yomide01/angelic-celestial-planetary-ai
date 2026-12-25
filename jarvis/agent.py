@@ -368,7 +368,9 @@ class Agent:
                          "detail. Their words come from speech-to-text and may be misheard (their th sounds like t or d; initials that mean nothing are "
                          "usually a quick phrase: 'AIDI' = 'are you there'): work out the most likely "
                          "meaning from context (e.g. 'OpenSaaS 2.0' = open the 'SaaS 2.0' folder; 'close the "
-                         "currents' may be 'close the current one') and act on it; only ask if it's really unclear." + heard.note())
+                         "currents' may be 'close the current one') and act on it; only ask if it's really unclear. If the words make no sense together "
+                         "('where is my laptop pot'), don't answer them as they stand: say to yourself what sounds alike and would be asked "
+                         "('why is my laptop hot')." + heard.note() + self._heard_twice(user_text))
         else:
             parts.append("Reply in the chat panel: concise plain text, short lists are fine.")
         for g in [g for g in GROUP_ORDER if g in self.groups and g in GROUP_GUIDES][:2 if small else None]:
@@ -803,6 +805,19 @@ class Agent:
                        name == "browser" and args.get("action") in ("snapshot", "read", "tour")):
             out += (f"\n[This is the same call with the same result {n} times. Don't make it again: use what you have, "
                     "or try a different way.]")
+        return out
+
+    def _heard_twice(self, text: str) -> str:
+        """What else is known about the words of a spoken request: the other speech model's version, and what was misheard just before."""
+        from .voice import other_hearing
+        out, alt = "", other_hearing(text)
+        if alt:
+            out += f" Another speech model heard this request as: \"{alt[:300]}\". Take from the two what makes sense."
+        if re.match(r"\W*(?:(?:no|junior|ah|listen)\W+)*(?:i said|i'm saying|i meant|i mean)\b", text, re.I):
+            before = [m["content"] for m in self.memory.recent_messages(8) if m["role"] == "user" and str(m["content"]).strip() != text.strip()][-2:]
+            if before:
+                out += (" They are repeating themselves because you misheard: before, you heard " + " and ".join(f'"{str(b)[:160]}"' for b in before) +
+                        ". Those are rough hearings of the same request: find the words that sound like all of them and make sense, and do that.")
         return out
 
     def handle(self, user_text: str, voice: bool = False, context: str = "") -> str:

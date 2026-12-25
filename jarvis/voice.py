@@ -72,6 +72,7 @@ def transcribe(wav: bytes, cfg: dict, raw: bool = False) -> str:
                                max_retries=0, timeout=12))
     daily, last = int(v.get("stt_daily", 100)), None
     _how_it_sounded(wav)
+    second = None if raw else _second_opinion(wav, cfg, daily)
     for model in [m for m in _models(v) if _left(m, daily) >= 1]:
         try:
             r = _client[1].audio.transcriptions.with_raw_response.create(
@@ -85,7 +86,11 @@ def transcribe(wav: bytes, cfg: dict, raw: bool = False) -> str:
             raise
         told = str(r.headers.get("x-ratelimit-remaining-requests", ""))
         _note_left(model, float(told) if told.isdigit() else _left(model, daily) - 1)
-        return (r.parse().text or "").strip() if raw else tidy(r.parse().text or "")
+        if raw:
+            return (r.parse().text or "").strip()
+        text = tidy(r.parse().text or "")
+        _compare(text, model, second)
+        return text
     raise last or RuntimeError("today's free recordings are used up")
 
 
@@ -102,6 +107,56 @@ def _how_it_sounded(wav: bytes):
     logging.getLogger("junior.listen").info("sound: voice %.0f dB, room %.0f dB, %.1f s%s", voice, room, len(x) * 0.03, f", too loud ({clipped:.1%} cut off)" if clipped > 0.002 else "")
 
 
+_other: tuple[float, str, str] = (0.0, "", "")            # when, what was heard, and what the other model heard instead
+
+
+def _second_opinion(wav: bytes, cfg: dict, daily: int) -> dict | None:
+    """The other free speech model hears the same recording at the same time. Each says it is just as sure when it is wrong, but they are
+    seldom wrong in the same way (measured on the owner's voice). Only while it has recordings to spare."""
+    models = _models(cfg.get("voice", {}))
+    if len(models) < 2 or not cfg.get("voice", {}).get("second_opinion", True) or _left(models[0], daily) < 1 or _left(models[1], daily) < 25:
+        return None
+    box: dict = {"model": models[1], "done": threading.Event()}
+    client = _client[1]
+
+    def ask():
+        try:
+            r = client.audio.transcriptions.with_raw_response.create(model=models[1], file=("speech.wav", wav), language=cfg.get("voice", {}).get("language", "en"),
+                                                                     prompt=speech_hint(cfg), temperature=0)
+            told = str(r.headers.get("x-ratelimit-remaining-requests", ""))
+            _note_left(models[1], float(told) if told.isdigit() else _left(models[1], daily) - 1)
+            box["text"] = tidy(r.parse().text or "")
+        except Exception as e:
+            logging.getLogger("junior.listen").info("no second opinion: %s", type(e).__name__)
+        finally:
+            box["done"].set()
+    threading.Thread(target=ask, name="second-opinion", daemon=True).start()
+    return box
+
+
+def _compare(text: str, model: str, second: dict | None):
+    global _other
+    _other = (0.0, "", "")
+    if second is None or second["model"] == model:
+        return
+    second["done"].wait(0.7)                                # (it is usually there first; never worth a longer wait)
+    alt = second.get("text", "")
+    if alt and _plain(alt) != _plain(text):
+        _other = (time.time(), text, alt)
+        logging.getLogger("junior.listen").info("the two speech models heard it differently")
+
+
+def _plain(s: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", s.lower().replace("'", "")))
+
+
+def other_hearing(text: str) -> str:
+    """What the other model heard, when it wasn't the same as this request ("" otherwise)."""
+    at, first, alt = _other
+    said = _plain(text)
+    return alt if said and time.time() - at < 90 and _plain(first).endswith(said) and _plain(alt) != said else ""
+
+
 _CLOCK = re.compile(r"\b(1[0-2]|0?[1-9])[ .:]?([0-5]\d)[\s.,]*([aeip])[\s.\-]*m\b\.?", re.I)
 _ALARM = re.compile(r"(\b(?:alarm|remind|wake|timer|schedule)\w*\b[^.?!\n]{0,60}?\b(?:for|at|by|to)\s+)(1[0-2]|0?[1-9])[ .]?([0-5]\d)\b(?![\d:%])", re.I)
 
@@ -115,7 +170,8 @@ def tidy(text: str) -> str:
 
 _hint_cache: tuple[float, str] = (0.0, "")
 SPOKEN = ("A Nigerian man talks to his assistant Junior. Junior, are you there? I said, are you there? Talk to me. How far? Can you hear me? "
-          "Junior, abeg open Chrome. What are you doing there? Speak British English. Speak Nigerian English.")
+          "Junior, abeg open Chrome. Abeg, no wahala. Wetin dey happen? How una dey? What are you doing there? Why is my laptop hot? Check the gold chart. "
+          "Speak British English. Speak Nigerian English.")
 
 
 def speech_hint(cfg: dict) -> str:

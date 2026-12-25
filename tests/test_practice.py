@@ -63,3 +63,33 @@ def test_nobody_reads(monkeypatch):
     hud = types.SimpleNamespace(listener=types.SimpleNamespace(mic_ok=True, vid=None, cap=None, pause=lambda: None, resume=lambda: None), cfg={}, agent=types.SimpleNamespace(cancel=types.SimpleNamespace(is_set=lambda: False)),
                                 show_panel=lambda focus: None, say_plain=n.append, emit=lambda **k: None, show_words=lambda *a: None, set_state=lambda *a: None)
     assert "Come closer" in p.run(hud) and len(n) < 5
+
+
+def test_two_models_disagree(monkeypatch):
+    """The other speech model's version reaches the brain, but only for that very request."""
+    import threading
+    from jarvis import voice
+    done = threading.Event()
+    done.set()
+    voice._compare("Where is my laptop pot?", "a", {"model": "b", "done": done, "text": "Why is my laptop hot?"})
+    assert voice.other_hearing("Where is my laptop pot?") == "Why is my laptop hot?" and voice.other_hearing("open Chrome") == ""
+    voice._compare("Open Chrome.", "a", {"model": "b", "done": done, "text": "open chrome"})
+    assert voice.other_hearing("Open Chrome.") == ""
+    voice._compare("Open Chrome.", "a", None)
+    assert voice.other_hearing("Open Chrome.") == ""
+
+
+def test_internet_gone_wakes_the_offline_brain():
+    import time
+    from jarvis.net import Net
+    n, told = Net(), []
+    n.on_gone.append(lambda: told.append(n.offline()))         # asks about the internet itself: must not lock up
+    n.forced = True
+    n.online()
+    n.forced = False
+    n.online()
+    for _ in range(50):
+        if told:
+            break
+        time.sleep(0.02)
+    assert told == [True]

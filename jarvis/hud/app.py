@@ -2289,6 +2289,8 @@ class Hud:
         local = self.router.local
         if not local.installed:
             return
+        from ..net import net
+        net.on_gone.append(lambda: local.preload(self.agent.system_prompt(local.brain, ""), self.agent.local_kit()))
         system, kit = self.agent.system_prompt(local.brain, ""), self.agent.local_kit()
         while not self.quitting and not local.is_warm(system, kit):
             time.sleep(60)

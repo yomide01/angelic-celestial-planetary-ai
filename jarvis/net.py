@@ -33,6 +33,7 @@ class Net:
         self.checked_at = 0.0
         self.forced: bool | None = None    # testing: pretend to be offline / online
         self.on_back: list = []            # called (no arguments) when the internet returns
+        self.on_gone: list = []            # ... and when it drops: each on a thread of its own (they may ask about the internet themselves)
         self._lock = threading.Lock()
         self._watching = False
 
@@ -62,9 +63,19 @@ class Net:
                     fn()
                 except Exception:
                     log.exception("after the internet came back")
-        elif self.forced is None and not self._watching:
+            return
+        for fn in self.on_gone:
+            threading.Thread(target=self._gone, args=(fn,), name="net-gone", daemon=True).start()
+        if self.forced is None and not self._watching:
             self._watching = True
             threading.Thread(target=self._watch, name="net-watch", daemon=True).start()
+
+    @staticmethod
+    def _gone(fn):
+        try:
+            fn()
+        except Exception:
+            log.exception("after the internet went")
 
     def _watch(self):
         try:
