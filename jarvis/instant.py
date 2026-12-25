@@ -206,6 +206,13 @@ def _guest_voice(run, m):
     return run("guest_voice", {"action": what, "name": name}).removeprefix("Error: ")
 
 
+def _practice(run, m):
+    """"Voice practice", "learn my accent": sentences read aloud, compared with what was heard (hud/practice.py)."""
+    from .hud import practice
+    hud = run.ctx.extra.get("hud")
+    return practice.run(hud) if hud is not None else None
+
+
 def _asks_keys(text: str) -> bool:
     return bool(len(text or "") < 90 and _KEYS.fullmatch(text) and re.search(r"\b(?:api|fish|gemini|groq|nvidia|open ?router|my|your|new)\b", text, re.I)
                 and not re.search(r"\b(?:product|windows|house|car|short ?cut|registry|public|ssh|piano|answer|arrow|board)\b", text, re.I))
@@ -598,8 +605,8 @@ def find(text: str):
         if m:
             return fn, _Match(m)
     from . import accent, guard, manners, mind, songs
-    from .hud import guests
-    for asked, fn in ((guests.wanted, _guest_voice), (guard.wanted, _guard), (accent.parse, _accent), (manners.parse, _manners), (_asks_keys, _key_page), (_asks_brain, _model), (mind.parse, _brain), (songs.again, _song_again), (songs.wanted, _song)):
+    from .hud import guests, practice
+    for asked, fn in ((practice.wanted, _practice), (guests.wanted, _guest_voice), (guard.wanted, _guard), (accent.parse, _accent), (manners.parse, _manners), (_asks_keys, _key_page), (_asks_brain, _model), (mind.parse, _brain), (songs.again, _song_again), (songs.wanted, _song)):
         if asked(text):
             return fn, _Match(re.match(r"", ""))
     t = re.sub(r"(\d)\s*e\.?\s?m\b\.?", r"\1 am", _clean(text))                  # "251 E.M.": a.m., misheard
@@ -616,7 +623,7 @@ def is_side_request(text: str) -> bool:
     """A quick question or setting that can be handled while another task keeps running. Opening, closing and
     locking things could be a correction of that task, so those aren't."""
     hit = find(text)
-    if hit and hit[0] is _song:
+    if hit and hit[0] in (_song, _practice, _guest_voice):
         return False
     return hit is not None and not re.match(r"(open|launch|start|close|quit|exit|lock|put|sleep|play|skip)\b",
                                             _clean(text)) or bool(hit and hit[0] in (_timer, _alarm))

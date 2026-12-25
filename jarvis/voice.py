@@ -57,7 +57,8 @@ def stt_left(cfg: dict) -> int:
 _client: tuple[str, OpenAI] | None = None      # kept open: a new connection costs ~0.5 s on every request
 
 
-def transcribe(wav: bytes, cfg: dict) -> str:
+def transcribe(wav: bytes, cfg: dict, raw: bool = False) -> str:
+    """raw: exactly as the speech model wrote it, without the corrections (for practice.py)."""
     global _client, _quiet_until
     v = cfg.get("voice", {})
     env = v.get("stt_api_key_env", "GROQ_API_KEY")
@@ -84,7 +85,7 @@ def transcribe(wav: bytes, cfg: dict) -> str:
             raise
         told = str(r.headers.get("x-ratelimit-remaining-requests", ""))
         _note_left(model, float(told) if told.isdigit() else _left(model, daily) - 1)
-        return tidy(r.parse().text or "")
+        return (r.parse().text or "").strip() if raw else tidy(r.parse().text or "")
     raise last or RuntimeError("today's free recordings are used up")
 
 

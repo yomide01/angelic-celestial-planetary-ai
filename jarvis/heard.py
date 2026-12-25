@@ -15,6 +15,8 @@ from .config import DATA
 
 log = logging.getLogger("junior.listen")
 FILE = DATA / "heard.json"
+MIXED = DATA / "heard_mixups.json"
+_told: str | None = None
 names: list[str] = []                   # the owner's own name first, then people they told him about (set by the app; stays on this laptop)
 _pairs: dict[str, str] | None = None
 
@@ -58,6 +60,52 @@ def _name_like(said: str, after_cue: bool) -> str:
     return ""
 
 
+def teach(pairs: list[tuple[str, str]]) -> int:
+    """From voice practice: (what was written, what was read). Initials and names nobody says are put right from now on; ordinary words are
+    only remembered as mix-ups for the brain (note). Returns how many are new."""
+    known, new = _load(), 0
+    mixed = _mixups()
+    for wrong, right in pairs:
+        wrong, right = wrong.strip(" .,'"), right.strip(" .,'")
+        if not wrong or not right or wrong.lower() == right.lower() or re.search(r"\d", wrong):
+            continue
+        made_up = re.fullmatch(r"[A-Z]{2,6}", wrong) and wrong not in _REAL and wrong != "OK"
+        a_name = right in names and re.fullmatch(r"[A-Z][\w']+(?: [A-Z][\w']+)?", wrong) and wrong not in names
+        if made_up or a_name:
+            new += wrong not in known
+            known[wrong] = right
+        elif len(wrong) > 1 and len(wrong.split()) <= 2 and len(right.split()) <= 3:
+            new += mixed.pop(wrong.lower(), None) is None
+            mixed[wrong.lower()] = right.lower()
+    _write(FILE, known)
+    _write(MIXED, dict(list(mixed.items())[-40:]))
+    return new
+
+
+def _mixups() -> dict[str, str]:
+    try:
+        return {str(k): str(v) for k, v in json.loads(MIXED.read_text(encoding="utf-8")).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _write(path, pairs: dict):
+    global _told
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(pairs, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+    _told = None
+
+
+def note() -> str:
+    """For the brain, with a spoken request: words of this owner that speech-to-text mixes up."""
+    global _told
+    if _told is None:
+        got = list(_mixups().items())[-14:]
+        _told = " In their voice, these were misheard before (written = meant): " + ", ".join(f"{w} = {r}" for w, r in got) + "." if got else ""
+    return _told
+
+
 def fix(text: str) -> str:
     """The same text with what was surely misheard put right."""
     if not text:
@@ -99,8 +147,6 @@ def learn(text: str) -> tuple[str, str] | None:
     pairs[wrong] = right
     while len(pairs) > 200:
         pairs.pop(next(iter(pairs)))
-    tmp = FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(pairs, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, FILE)
+    _write(FILE, pairs)
     log.info("learned how you say something (%d corrections)", len(pairs))
     return wrong, right

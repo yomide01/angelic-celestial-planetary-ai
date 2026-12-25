@@ -14,7 +14,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 
-from . import accent, instant, laptop, lessons, local_tools, manners, skills
+from . import accent, heard, instant, laptop, lessons, local_tools, manners, skills
 from .tools.science_equations import readable
 from . import tools as toolreg
 from .brains import AllBrainsBusy, Brain
@@ -368,7 +368,7 @@ class Agent:
                          "detail. Their words come from speech-to-text and may be misheard (their th sounds like t or d; initials that mean nothing are "
                          "usually a quick phrase: 'AIDI' = 'are you there'): work out the most likely "
                          "meaning from context (e.g. 'OpenSaaS 2.0' = open the 'SaaS 2.0' folder; 'close the "
-                         "currents' may be 'close the current one') and act on it; only ask if it's really unclear.")
+                         "currents' may be 'close the current one') and act on it; only ask if it's really unclear." + heard.note())
         else:
             parts.append("Reply in the chat panel: concise plain text, short lists are fine.")
         for g in [g for g in GROUP_ORDER if g in self.groups and g in GROUP_GUIDES][:2 if small else None]:
