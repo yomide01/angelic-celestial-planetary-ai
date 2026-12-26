@@ -27,12 +27,6 @@ def sing(ctx, style: str = "pop", lyrics: str = "", delivery: str = "auto", beat
     hud = ctx.extra.get("hud")
     if hud is None:
         return "I can only sing in my on-screen mode."
-    from .. import config
-    from ..hud import acemusic, studio
-    if not beatbox and not own_voice and not (config.keys().get("HF_TOKEN") or studio.ready() or acemusic.ready()):
-        return ("No studio singing API key (HF_TOKEN) is set up yet. Ask the user whether they want to add a free "
-                "Hugging Face API key for studio vocals, or use the pre-installed built-in singing voice right now "
-                "(if they choose the built-in voice, call `sing` again with own_voice=true).")
     from ..songs import feel
     known = feel(like)
     if known:

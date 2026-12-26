@@ -344,8 +344,8 @@ WORDS = 'root ::= [^@\\n "] [^@]*'          # an explanation or a text to write:
 ENDS = {"find", "reminders", "more", "controls", "search_inside", "find_program", "mail", "mcp_tools", "mcp_servers", "browse", "web"}
 
 
-def grammar(tools: list, extra: tuple | list = ()) -> str:
-    """What it may write: up to four valid actions, or words. Words never begin with @, so the two can't be mixed up."""
+def grammar(tools: list, extra: tuple | list = (), single: bool = False) -> str:
+    """What it may write: one valid action (or up to four for multi-step asks), or words. Words never begin with @, so the two can't be mixed up."""
     rules, names, ends = [], [], []
     for i, (n, (ps, _, _)) in enumerate(offered(tools, extra).items()):
         kinds = ["str" if k == "text" else "int" if k == "int" else "(" + " | ".join(_word(c) for c in k) + ")" for _, k, _ in ps]
@@ -358,7 +358,10 @@ def grammar(tools: list, extra: tuple | list = ()) -> str:
         (ends if n in ENDS else names).append(f"c{i}")
     if not names and not ends:
         return ""
-    many = [f'root ::= (act "\\n"){{0,3}} (act{" | end" if ends else ""}) | words', 'act ::= "@" (' + " | ".join(names) + ")"] if names else ["root ::= end | words"]
+    if single:
+        many = [f'root ::= act{" | end" if ends else ""} | words', 'act ::= "@" (' + " | ".join(names) + ")"] if names else ["root ::= end | words"]
+    else:
+        many = [f'root ::= (act "\\n"){{0,3}} (act{" | end" if ends else ""}) | words', 'act ::= "@" (' + " | ".join(names) + ")"] if names else ["root ::= end | words"]
     return "\n".join([*many, "words ::= [^@\\n ] .*", *(['end ::= "@" (' + " | ".join(ends) + ")"] if ends else []), *rules,
                       'str ::= "\\"" ([^"\\\\\\x00-\\x1F] | "\\\\" ["\\\\/nt])+ "\\""', "int ::= [0-9]{1,4}"])
 
@@ -612,6 +615,9 @@ _RULES: list[tuple[str, Callable]] = [
     (r"(?:remind me|don'?t let me forget|make sure i (?:don'?t forget|remember))(?: (?:to|about))? (?P<x>.+)", _d_remind),
     (r"(?:set|start|put|give me|i need)(?: me)? (?:a |an )?(?:(?P<w>[\w ]{1,20}?(?:seconds?|minutes?|mins?|hours?|hrs?)) timer|timer (?:for|of) (?P<w2>[\w ]{1,20}?(?:seconds?|minutes?|mins?|hours?|hrs?)))(?: for (?:my |the )?(?P<x>.+))?", _d_timer),
     (r"(?:what|which|show(?: me)?|list|do i have any)(?: are)?(?: my| the| all)* (?:reminders|alarms|timers)(?: (?:have i got|do i have|are set|set|are there))?(?: (?:for )?(?:today|now))?", lambda m: ("reminders",)),
+    (r"(?:what(?:'s| is)|how(?:'s| is)|check)(?: my| the)? battery(?: level| percent(?:age)?| status)?|how much battery(?: (?:do i have|is left))?", lambda m: ("laptop", "battery")),
+    (r"(?:how much )?(?:free )?(?:disk|storage|drive)(?: space)?(?: do i have| is left| left)?|(?:what(?:'s| is)|check)(?: my| the)? (?:disk|storage)(?: space| usage)?", lambda m: ("laptop", "storage")),
+    (r"(?:what(?:'s| is| are)|check|show(?: me)?)(?: my| the)? (?:ram|memory|cpu|processor|specs|specifications)", lambda m: ("laptop", "specs")),
     (r"(?:cancel|delete|remove|stop|turn off) (?:my |the )?(?:.{1,30} )?(?:reminder|alarm|timer)(?: .{1,40})?", lambda m: ("reminders",)),        # which number is it? the model picks it from the list
 ]
 _COMPILED = [(re.compile(p, re.I | re.S), fn) for p, fn in _RULES]

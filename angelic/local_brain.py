@@ -424,7 +424,9 @@ class LocalBrain:
                 body = {"prompt": self._prompt(system, messages[1:] if system else messages, tools), "n_predict": max_tokens or self.brain.max_output_tokens,
                         "temperature": 0, "cache_prompt": True, "stream": True, "return_tokens": True}
                 if tools:
-                    body["grammar"] = local_tools.WORDS if plain else local_tools.grammar(tools, extra + self._found)
+                    user_text = next((m.get("ask") or m.get("content") or "" for m in reversed(messages) if m.get("role") == "user"), "")
+                    single = not bool(re.search(r"\b(?:and|then|also|after)\b|[,;]", str(user_text), re.I))
+                    body["grammar"] = local_tools.WORDS if plain else local_tools.grammar(tools, extra + self._found, single=single)
                 t0, before = time.time(), []
                 got = self._answer(body, cancel)
                 for _ in range(2):                           # it looked for another action: show what there is, and let it go on
