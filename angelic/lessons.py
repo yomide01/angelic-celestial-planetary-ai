@@ -13,12 +13,14 @@ it before every request. That's this file: data/lessons.json.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import time
 
 from .config import DATA
 
+log = logging.getLogger(__name__)
 FILE = DATA / "lessons.json"
 MAX = 40          # kept on disk
 SHOWN = 12        # always put in the instructions (newest first)...
@@ -111,6 +113,36 @@ def from_correction(previous_request: str, correction: str) -> str:
     if not rule or len(rule.split()) < 2:
         return ""
     return rule if add(rule[:1].upper() + rule[1:], source="told").startswith(("Lesson saved", "Updated")) else ""
+
+
+# Only messages that could be a rule are put to a model, so that most cost nothing extra
+_MAYBE = re.compile(r"\b(?:don'?t|do not|never|always|stop|quit|no more|prefer|please|remember|keep|instead|from now|when(?:ever)?|i (?:like|hate|want|need)|"
+                    r"you|your|me|my|use|answers?|replies|shorter|longer)\b", re.I)
+_JUDGE = ("Someone said this to their computer assistant. Is it a LASTING instruction about how the assistant should behave from now on "
+          "(a do, a don't or a preference)? A question, a remark, a job to do now, or something meant only for this moment is not.\n"
+          "Message: {said}\nAnswer with one word: YES or NO.")
+
+
+def worth_asking(text: str) -> bool:
+    from . import manners
+    t = (text or "").replace("\u2019", "'").strip()
+    return (2 <= len(t.split()) <= 60 and not t.endswith("?") and bool(_MAYBE.search(t)) and not PASSING.search(t)
+            and not SECRET.search(t) and not manners.parse(t))
+
+
+def judge(router, text: str) -> str:
+    """For a rule the patterns don't know: a model says whether it is one. Their own words are kept, never the model's. "" = none."""
+    if not worth_asking(text):
+        return ""
+    try:
+        ask = _JUDGE.format(said=json.dumps(text.strip(), ensure_ascii=False))
+        _, resp = router.complete(lambda b: [{"role": "user", "content": ask}], role="fast", max_tokens=300)
+        if not re.match(r"\W*yes\b", resp.choices[0].message.content or "", re.I):
+            return ""
+    except Exception as e:                    # no model free: the patterns have already had their say
+        log.info("could not judge a possible rule: %s", e)
+        return ""
+    return text.strip() if add(text, source="told").startswith(("Lesson saved", "Updated")) else ""
 
 
 def remove(index: int) -> str:

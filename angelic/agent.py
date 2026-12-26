@@ -5,6 +5,7 @@ conversation go to whichever model answers, and the user never hears about the s
 """
 from __future__ import annotations
 
+import copy
 import datetime
 import json
 import logging
@@ -1015,6 +1016,10 @@ class Agent:
             log_.exception("learning from the correction failed")
         self.memory.add_message("user", user_text)
         self.ctx.extra.update(step_idx=0, request=words or user_text)      # their words: my_manner opens the map only if asked
+        theirs = words or user_text
+        if not self.ctx.extra["ruled"] and not outside and self.router.mode == "online" and lessons.worth_asking(theirs):
+            # beside the reply, so nothing waits for it; a copy of the router, as helpers have
+            threading.Thread(target=lessons.judge, args=(copy.copy(self.router), theirs), name="rule-judge", daemon=True).start()
         if wishes.just_a_rule(user_text, self.ctx.extra["ruled"]):       # all they said is kept: no model needed to say so
             self.task_id = self.ctx.extra["task_id"] = self.db.new_task(user_text, kind="instant", voice=voice)
             return self._finish(f"Okay, that's a rule from now on: \"{self.ctx.extra['ruled']}\". Tell me to drop it whenever you like.", "done")
