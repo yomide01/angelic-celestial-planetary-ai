@@ -463,7 +463,7 @@ class Agent:
             parts.append(CODERS[self.ctx.extra["coder"]])
         learned = lessons.for_prompt(self.groups)
         if learned:
-            parts.append(truncate(learned, 700) if small else learned)
+            parts.append(truncate(learned, 1500) if small else learned)
         installed = skills.overview()     # one line for each skill from GitHub; nothing when there are none
         if installed:
             parts.append(truncate(installed, 600) if small else installed)

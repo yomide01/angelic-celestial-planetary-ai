@@ -21,7 +21,8 @@ from .config import DATA
 
 FILE = DATA / "lessons.json"
 MAX = 40          # kept on disk
-SHOWN = 12        # put in the instructions (newest first)
+SHOWN = 12        # always put in the instructions (newest first)...
+ROOM = 2500       # ...and older ones too while they fit in this many characters
 _lock = threading.Lock()
 
 # what an instruction begins with ("always USE ...", not "always wanted to ...")
@@ -36,9 +37,17 @@ LASTING = re.compile(
     rf"\b(?:next time|every ?time|each time|any ?time|when(?:ever)?) (?:i|you)\b(?:(?!\b(?:i|we|he|she|they)\b)[^.!?\n]){{2,120}}?[\s,]{_YOU}|"        # when I say "chart", open MT5
     rf"^(?:please )?{_DO}[^.!?\n]{{2,160}}\b(?:from now on|going forward|in (?:the )?future|every time|next time|at all times)$|"
     r"\b(?:new|my|the|a|this) rule(?: is)?\s*:|\bmake (?:it|this|that) a rule\b|\b(?:this|here) is (?:a|the|my) (?:new )?rule\b", re.I)
+# Plain do's and don'ts, the way people say them: "don't open YouTube", "no more jokes", "I prefer short answers"
+PLAIN = re.compile(
+    r"^(?:(?:don'?t|do not)\s+(?!worry\b|mind\b|forget\b|bother\b|know\b|think\b)[a-z]+|"
+    r"(?:stop|quit)\s+(?:calling me|saying|telling me|asking me|using|interrupting|joking|swearing|repeating|apologi[sz]ing)\b|"
+    r"no more\s+\w+|use\s+(?:celsius|fahrenheit|metric|imperial)\b|keep (?:your|the) (?:answers?|replies)\b|remember (?:not )?to\b|"
+    r"i (?:don'?t|do not) (?:want|like) you (?:to\b|\w+ing\b)|i (?:told|asked) you (?:not )?to\b|i prefer\b)", re.I)
+# ...unless it points at something in front of them: that is for this moment only
+ONE_OFF = re.compile(r"\b(?:it|that|this|these|those|them|one|yet|now|the|here|there)\b", re.I)
 PASSING = re.compile(r"\b(?:today|tonight|for now|this (?:time|once|morning|afternoon|evening|week)|just now|right now|at the moment|for the moment|until|only once)\b|\bnever ?mind\b|"
                      r"\b(?:every|each|any) ?time (?:i|we|you) (?:\w+ )?(?:feel|think|remember|get|am|laugh|cry)\b", re.I)
-_LEAD = re.compile(r"^\W*(?:(?:angelic|hey|please|pls|ok(?:ay)?|and|also|so|but|no+|nope|yes|yeah|well|wrong|actually|sorry|listen|look)\b\W*)*", re.I)
+_LEAD = re.compile(r"^\W*(?:(?:angelic|hey|please|pls|ok(?:ay)?|and|also|so|but|no+(?!\s+more\b)|nope|yes|yeah|well|wrong|actually|sorry|listen|look)\b\W*)*", re.I)
 SECRET = re.compile(r"pass(word|code)|\bpin\b|otp|cvv|card number|one-time code", re.I)
 
 
@@ -46,6 +55,8 @@ def lasting(text: str) -> str:
     """The sentence in which the user clearly says how something should always be done, "" = none: a remark, a question or something for now."""
     for s in re.split(r"(?<=[.!?])\s+|\n+", (text or "").replace("’", "'")[:1500]):
         s = _LEAD.sub("", s.strip(), 1).rstrip(" .!")
+        if s and not s.endswith("?") and PLAIN.match(s) and not ONE_OFF.search(s) and not PASSING.search(s):
+            return s
         if s and not s.endswith("?") and not re.match(r"(?:i|we|he|she|they|it|there|people|my \w+)\b(?! (?:want|need|would like|'d like|prefer) you\b)(?! said\b)", s, re.I) \
                 and LASTING.search(s) and not PASSING.search(s):
             return s
@@ -93,8 +104,11 @@ def add(text: str, source: str = "correction") -> str:
 def from_correction(previous_request: str, correction: str) -> str:
     """Learn from the user's message when it states a standing rule, on its own or while correcting what was just done. Everything else counts
     for that moment only. Returns the rule that was kept, "" = none."""
+    from . import manners
+    if manners.parse(correction):      # how to address them is a setting of its own: a kept rule would fight a later change
+        return ""
     rule = lasting(correction)
-    if not rule or len(rule.split()) < 3:
+    if not rule or len(rule.split()) < 2:
         return ""
     return rule if add(rule[:1].upper() + rule[1:], source="told").startswith(("Lesson saved", "Updated")) else ""
 
@@ -146,7 +160,12 @@ def for_prompt(groups: set[str] | frozenset | None = None) -> str:
     items = list(reversed(_load()))
     if groups is not None:
         items = [it for it in items if (it.get("scope") or scope_of(it["text"])) in ("", *groups)]
-    items = items[:SHOWN]
+    size = 0
+    for n, it in enumerate(items):
+        size += len(it["text"])
+        if n >= SHOWN and size > ROOM:
+            items = items[:n]
+            break
     if not items:
         return ""
     return ("Lessons from the user's past corrections (newest first). Follow each one only in the situation it "
