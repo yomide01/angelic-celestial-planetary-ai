@@ -425,7 +425,7 @@ class LocalBrain:
                         "temperature": 0, "cache_prompt": True, "stream": True, "return_tokens": True}
                 if tools:
                     user_text = next((m.get("ask") or m.get("content") or "" for m in reversed(messages) if m.get("role") == "user"), "")
-                    single = not bool(re.search(r"\b(?:and|then|also|after)\b|[,;]", str(user_text), re.I))
+                    single = not bool(re.search(r"\b(?:and|then|also|after|plus)\b|[,;&\n]|[.!?]\s+\S", str(user_text).strip(), re.I))
                     body["grammar"] = local_tools.WORDS if plain else local_tools.grammar(tools, extra + self._found, single=single)
                 t0, before = time.time(), []
                 got = self._answer(body, cancel)

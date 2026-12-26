@@ -136,7 +136,7 @@ def judge(router, text: str) -> str:
         return ""
     try:
         ask = _JUDGE.format(said=json.dumps(text.strip(), ensure_ascii=False))
-        _, resp = router.complete(lambda b: [{"role": "user", "content": ask}], role="fast", max_tokens=300)
+        _, resp = router.complete(lambda b: [{"role": "user", "content": ask}], role="fast", max_tokens=300, background=True)   # never wakes the offline model
         if not re.match(r"\W*yes\b", resp.choices[0].message.content or "", re.I):
             return ""
     except Exception as e:                    # no model free: the patterns have already had their say
@@ -184,6 +184,19 @@ def scope_of(text: str) -> str:
         if pat.search(text):
             return name
     return ""
+
+
+def brief(groups: set[str] | frozenset | None = None, most: int = 600) -> str:
+    """The newest rules that apply, on one line, whole ones only, for the small offline model."""
+    out = ""
+    for it in reversed(_load()):
+        if groups is not None and (it.get("scope") or scope_of(it["text"])) not in ("", *groups):
+            continue
+        more = f"{out}; {it['text']}" if out else it["text"]
+        if len(more) > most:
+            break
+        out = more
+    return out
 
 
 def for_prompt(groups: set[str] | frozenset | None = None) -> str:

@@ -663,6 +663,11 @@ class Agent:
             facts = "; ".join(t for _, _, t in self.memory.profile_facts()[:6])
             if facts:
                 out.append(f"About the user: {truncate(facts, 300)}")
+        # the owner's rules go with every request (short: each word costs this model time). Here, not in the instructions: a new
+        # rule then doesn't throw away what it has already read
+        rules = lessons.brief(self.groups)
+        if rules:
+            out.append(f"Their rules, always follow them: {rules}")
         return f"[{' '.join(out)}]" if out else ""
 
     # ── message building (fits each brain's budget) ──
