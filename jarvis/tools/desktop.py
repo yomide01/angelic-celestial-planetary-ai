@@ -14,16 +14,18 @@ def _err(e: Exception) -> str:
 
 
 @tool("windows", "List and manage app windows: action list (all windows, which monitor, which is in front), focus, "
-      "minimize, maximize, restore, close, snap_left, snap_right, move_to_monitor (monitor=2), move (x, y, width, "
-      "height). `window` = part of its title or the app's process name.",
+      "minimize, maximize, restore, close, snap_left, snap_right, top_left, top_right, bottom_left, bottom_right, center, move_to_monitor (monitor=2), move (x, y, width, "
+      "height), arrange (windows=[2 to 4 titles]: all of them side by side at once). `window` = part of its title or the app's process name.",
       {"action": {"type": "string", "enum": ["list", "focus", "minimize", "maximize", "restore", "close", "snap_left",
-                                              "snap_right", "move_to_monitor", "move"]},
-       "window": {"type": "string"}, "monitor": {"type": "integer"},
+                                              "snap_right", "top_left", "top_right", "bottom_left", "bottom_right", "center", "move_to_monitor", "move", "arrange"]},
+       "windows": {"type": "array", "items": {"type": "string"}}, "window": {"type": "string"}, "monitor": {"type": "integer"},
        "x": {"type": "integer"}, "y": {"type": "integer"}, "width": {"type": "integer"}, "height": {"type": "integer"}},
       ["action"], group="desktop")
 def windows_tool(ctx, action: str, window: str = "", monitor: int = 0, x: int = None, y: int = None,
-                 width: int = None, height: int = None):
+                 width: int = None, height: int = None, windows: list | None = None):
     try:
+        if action == "arrange":
+            return desktop.arrange([str(n) for n in windows or []]) if windows else "Error: give windows = the titles, 2 to 4."
         if action == "list":
             wins = desktop.windows()
             mons = desktop.monitors()

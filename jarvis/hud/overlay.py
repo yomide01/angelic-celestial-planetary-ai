@@ -12,6 +12,9 @@ Commands arrive as JSON lines on stdin; when stdin closes (Junior quit), the ove
   {"cmd": "move", "x": .., "y": .., "ms": 400}   glide the pointer
   {"cmd": "click", "x": .., "y": ..}             ripple
   {"cmd": "text", "text": "..."}   banner text
+  {"cmd": "mark", "items": [{"box": [l, t, r, b], "text": ".."}], "seconds": 14}   rings with a few words, to point things out
+  {"cmd": "unmark"}                rings off
+  {"cmd": "live", "text": "..."}   the LIVE sign ("" = off)
 Run:  pythonw -m jarvis.hud.overlay
 """
 from __future__ import annotations
@@ -69,6 +72,45 @@ def main():
     tag = cv.create_text(0, 0, text="Junior", fill=ACCENT, font=("Segoe UI Semibold", 8), anchor="nw",
                          state="hidden")
     ripples: list = []
+    live_bg = cv.create_rectangle(0, 0, 0, 0, fill="#7a1f1f", outline="#ff6a5a", state="hidden")
+    live = cv.create_text(W / 2, 13, text="", fill="#ffffff", font=("Segoe UI Semibold", 9), state="hidden")
+    marks = {"rings": [], "until": 0.0, "t0": 0.0}
+
+    def live_sign(text: str | None = None):
+        if text is not None:
+            cv.itemconfigure(live, text=text)
+        st = "normal" if cv.itemcget(live, "text") and not shown[0] else "hidden"      # (the banner has its place while he works)
+        x0, _, x1, _ = cv.bbox(live) or (W / 2, 0, W / 2, 0)
+        cv.coords(live_bg, x0 - 12, 2, x1 + 12, 24)
+        for item in (live_bg, live):
+            cv.itemconfigure(item, state=st)
+        if st == "normal":
+            root.attributes("-topmost", True)
+
+    def unmark():
+        cv.delete("mark")
+        marks["rings"], marks["until"] = [], 0.0
+
+    def mark(items, seconds):
+        unmark()
+        for n, it in enumerate(items[:9], 1):
+            l, t, r, b = (float(v) for v in it["box"])
+            ring = cv.create_rectangle(l - 6, t - 6, r + 6, b + 6, outline=ACCENT, width=4, tags="mark")
+            marks["rings"].append((ring, l, t, r, b))
+            words = (f"{n}. " if len(items) > 1 else "") + str(it.get("text") or "")[:160]
+            if not words.strip():
+                continue
+            below = b + 70 < H
+            x = min(max(l - 6, 8), W - 340)
+            note = cv.create_text(x + 10, b + 22 if below else t - 22, text=words, fill="#ffffff", width=310, font=("Segoe UI Semibold", 11),
+                                  anchor="nw" if below else "sw", tags="mark")
+            x0, y0, x1, y1 = cv.bbox(note)
+            bg = cv.create_rectangle(x0 - 10, y0 - 6, x1 + 10, y1 + 6, fill="#1d1e1e", outline=ACCENT, width=1, tags="mark")
+            cv.tag_lower(bg, note)
+        marks["t0"], marks["until"] = time.time(), time.time() + seconds
+        root.attributes("-topmost", True)
+        root.lift()
+
     anim = {"from": pos[:], "to": pos[:], "t0": 0.0, "ms": 1.0}
     cmds: "queue.Queue" = queue.Queue()
 
@@ -87,6 +129,7 @@ def main():
         if on:
             root.attributes("-topmost", True)
             root.lift()
+        live_sign()
 
     def reader():
         for line in sys.stdin:
@@ -111,6 +154,12 @@ def main():
                     say(c.get("text") or cv.itemcget(banner, "text"))
                 elif k == "hide":
                     visible(False)
+                elif k == "mark":
+                    mark(c.get("items") or [], float(c.get("seconds") or 14))
+                elif k == "unmark":
+                    unmark()
+                elif k == "live":
+                    live_sign(str(c.get("text") or ""))
                 elif k == "text":
                     say(c.get("text", ""))
                 elif k == "move":
@@ -139,9 +188,17 @@ def main():
                 continue
             rad = 6 + age * 60
             cv.coords(r[0], r[1] - rad, r[2] - rad, r[1] + rad, r[2] + rad)
+        if marks["rings"]:
+            if time.time() > marks["until"]:
+                unmark()
+            else:                                           # they breathe for the first seconds, so the eye finds them
+                age = time.time() - marks["t0"]
+                pad = 6 + (4 * abs(math.sin(age * 4)) if age < 3 else 0)
+                for ring, l, t, r, b in marks["rings"]:
+                    cv.coords(ring, l - pad, t - pad, r + pad, b + pad)
         cv.tag_raise(arrow)
         cv.tag_raise(tag)
-        root.after(15 if shown[0] or ripples else 80, tick)    # hidden: hardly any work
+        root.after(15 if shown[0] or ripples else 40 if marks["rings"] else 80, tick)    # hidden: hardly any work
     root.after(15, tick)
     root.mainloop()
 

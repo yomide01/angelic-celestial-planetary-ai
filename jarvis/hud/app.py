@@ -56,7 +56,7 @@ TOOL_LABELS = {
     "delete_path": "Deleting", "copy_path": "Copying files", "zip_files": "Working with a zip",
     "scan_folder": "Going through the folder", "run_powershell": "Running a command",
     "web_search": "Searching the web", "read_webpage": "Reading a web page", "browser": "Browsing",
-    "look_at_screen": "Looking at the screen", "computer": "Using the computer", "eyes": "Looking",
+    "look_at_screen": "Looking at the screen", "computer": "Using the computer", "show_where": "Showing you where", "live_mode": "Live mode", "eyes": "Looking",
     "remember": "Remembering", "recall": "Checking memory", "forget": "Forgetting", "lesson": "Learning",
     "self_status": "Checking myself", "create_skill": "Building a new skill", "github_skills": "Looking at skills", "use_skill": "Using a skill", "open_target": "Opening",
     "power": "Power", "updates": "Updates", "pc_settings": "Changing a setting", "clipboard": "Using the clipboard",
@@ -74,7 +74,7 @@ TOOL_LABELS = {
 }
 # Junior steps out of the way only when it needs a clean look at your screen. Its browser lives inside the chat
 # panel, and opening/closing apps leaves the orb where it is.
-HIDE_TOOLS = {"look_at_screen", "take_screenshot", "computer"}
+HIDE_TOOLS = {"look_at_screen", "take_screenshot", "computer", "show_where"}
 # Mid-task, one or two stray words picked up by the microphone aren't a correction unless they sound like one.
 CORRECTS = re.compile(r"\b(no|not|don'?t|wrong|instead|actually|rather|meant|mean|change|make|use|also|and|add|skip|"
                       r"undo|again|faster|slower|bigger|smaller|other|different|open|close|play|try|junior|stop|cancel|"
@@ -511,6 +511,10 @@ class Hud:
         self.listener.name_only = bool(self._state_get("name_only"))
         if self._state_get("ears_off"):
             self.listener.wake_enabled = False            # you told Junior to stop listening: stays off
+        from ..live import Live
+        self.live = Live(self)                            # sees, hears and acts at once, while you want it (live.py)
+        from ..env import computer as pc
+        pc.set_speed(self._state_get("hand_speed") or "balanced")       # "move slower" is kept
         self.recording = None                             # a song being recorded (songs.py): set it to call it off
         self._current: str | None = None                  # the request being worked on right now
         self._chain: list[str] = []                       # that request plus what it corrected, oldest first
@@ -1476,8 +1480,8 @@ class Hud:
         return True
 
     # ── doing the work ──
-    def submit(self, text: str, voice: bool = False, remote: bool = False):
-        """remote: it came through the control socket, so it can never allow anything."""
+    def submit(self, text: str, voice: bool = False, remote: bool = False, from_live: bool = False):
+        """remote: it came through the control socket, so it can never allow anything. from_live: live mode hands a bigger job over."""
         if tells_secret(text):
             # A password / code was said or typed: it goes no further than this line.
             if self.busy:
@@ -1505,6 +1509,8 @@ class Hud:
             self._quick_reply(said, voice)
             return
         self.him("told", text)
+        if not from_live and self._live_word(text, voice):
+            return
         if EARS_OFF.match(text):
             self.memory.add_message("user", text)
             self._quick_reply(self.set_ears(False), voice)
@@ -1592,8 +1598,32 @@ class Hud:
             self.listener.resume()
             self.jobs.put({"kind": "ask", "text": text, "voice": voice, "context": context, "chain": chain})
             return
+        if self.live.on and not from_live:
+            self.live.text(text, remote=remote)
+            return
         mind = self.ctx.extra.get("initiative")
         self.jobs.put({"kind": "ask", "text": text, "voice": voice, "context": mind.about(text) if mind else ""})
+
+    def _live_word(self, text: str, voice: bool) -> bool:
+        """"Go live", "stop live", "you can look at my chats": live mode on and off (live.py)."""
+        from .. import live
+        if self.live.on and live.NOT_LOOK.search(text):
+            self.live.end("you asked")
+            return False                              # (observer.py stops the all-day reading as well)
+        if live.OFF.match(text) and self.live.on:
+            said = self.live.end("you asked")
+        elif live.ON.match(text):
+            said = self.live.start(voice)
+            if self.live.on and self.panel_open and voice:
+                self.hide_panel()
+        elif self.live.on and live.CHATS_OK.match(text):
+            self.live.chats_ok = True
+            said = "Okay, until live mode ends I can see your chats and mail."
+        else:
+            return False
+        self.memory.add_message("user", text)
+        self._quick_reply(said, voice)
+        return True
 
     def _how_far(self, voice: bool):
         """"How far?", "are you done?" in the middle of a task: said from the plan, the work carries on."""
@@ -1773,6 +1803,7 @@ class Hud:
             self._told_slow = time.time()                 # they chose it, and may not know that it is why he is slow
             reply += " That took long because I'm thinking with my small offline brain, as you chose. Say \"go back to automatic\" and I'm quick again."
         self.emit(type="reply", text=reply)
+        self.live.job_done(text, reply)
         if failed:
             self.set_state("error")
         if stopped:
@@ -1962,6 +1993,8 @@ class Hud:
     def stop(self):
         if self.silence_alarm():     # Esc / "stop" while an alarm rings: just the alarm, not your task
             return
+        if self.live.on:
+            self.live.halt()
         try:
             from ..env import computer as pc
             pc.end()                  # the "Junior is using your computer" sign goes away at once
@@ -2100,8 +2133,9 @@ class Hud:
         return [{"role": "you" if m["role"] == "user" else "junior", "text": HISTORY_NOTE.sub("", str(m["content"]))[:6000]} for m in rows]
 
     # ── permissions (buttons in the panel, or say yes/no) ──
-    def request_permission(self, question: str) -> bool:
+    def request_permission(self, question: str, cancel: threading.Event | None = None, by_voice: bool | None = None) -> bool:
         from .speak import clean_for_speech
+        cancel = cancel or (self.agent.cancel if self.agent else threading.Event())       # "stop" while the question is up counts as no
         pid = uuid.uuid4().hex[:10]
         entry = {"ev": threading.Event(), "ok": False, "question": question, "shown_at": time.monotonic()}
         self.permissions[pid] = entry
@@ -2115,7 +2149,7 @@ class Hud:
         self.show_panel(focus=self._hands_free())
         self.set_state("asking")
         self.emit(type="permission", id=pid, question=question)
-        by_voice = bool(self.agent and self.agent.voice)
+        by_voice = bool(self.agent and self.agent.voice) if by_voice is None else by_voice
         if by_voice:
             spoken = clean_for_speech(question.split("--- code ---")[0], limit=200)
             self.speaker.say(f"{spoken} Say yes or no.")
@@ -2128,7 +2162,7 @@ class Hud:
             if entry["ev"].wait(0.25):
                 answered = True
                 break
-            if self.agent and self.agent.cancel.is_set():
+            if cancel.is_set():
                 break
         self.voice_perm = None
         self.listener.cancel()
@@ -2396,6 +2430,7 @@ class Hud:
             Menu.SEPARATOR,
             Item(f'Listen for "{self.short}"', lambda: self.set_ears(not self.listener.wake_enabled),
                  checked=lambda item: self.listener.wake_enabled),
+            Item("Live mode (sees the screen, acts at once)", lambda: self._live_word("stop live" if self.live.on else "go live", False), checked=lambda item: self.live.on),
             Item(f"Show {self.short}", toggle_dot, checked=lambda item: not self.user_hid_dot),
             Item("As the angel", lambda: self.him("heard", "turn into the orb" if self.is_man() else "turn into the angel"),
                  checked=lambda item: self.is_man()),
@@ -2422,6 +2457,10 @@ class Hud:
         except Exception:
             pass
         self.speaker.stop()
+        try:
+            self.live.end("quitting")
+        except Exception:
+            log.exception("ending live mode")
         try:
             self.listener.set_wake(False)
             if hasattr(self.listener, "stop"):
@@ -2929,7 +2968,7 @@ def serve_instance_requests(server: socket.socket, hud: Hud, token: bytes):
                         "listen_log_level": logging.getLogger("junior.listen").level,
                         "queued_jobs": hud.jobs.qsize(), "speaking": getattr(hud.speaker, "speaking", None),
                         "brains": [(b.name, b.model, b.state()) for b in hud.router.brains],
-                        "mode": hud.router.mode, "offline_brain": hud.router.local.state(),
+                        "mode": hud.router.mode, "offline_brain": hud.router.local.state(), "live": hud.live.status(),
                     }).encode())
                 elif cmd in (b"pretend offline", b"pretend spent", b"pretend off"):   # testing the offline brain
                     from ..net import net

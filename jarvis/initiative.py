@@ -348,6 +348,8 @@ class Initiative:
         """Did Junior's own work start this program (a test browser, a coder's tool)? An app it simply opened for you is yours."""
         if pid == os.getpid():
             return True
+        if not pid:                                        # no window is in front (for a moment, while they switch)
+            return False
         try:
             p = psutil.Process(pid)
             born = p.create_time()

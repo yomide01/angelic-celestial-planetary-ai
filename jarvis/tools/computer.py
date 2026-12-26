@@ -184,6 +184,58 @@ def computer(ctx, action: str = "", **a):
         raise
 
 
+@tool("show_where", "Point things out on the user's own screen: a ring round each with a short note beside it, for \"where is...\", \"how do I...\", \"show me "
+      "where to click\" and for teaching an app step by step. Nothing is clicked. window = the app; things = [{on: the words on it or its name, note: a few words}]. "
+      "It opens nothing: get the app and the page in front first.",
+      {"window": {"type": "string"}, "things": {"type": "array", "items": {"type": "object", "properties": {
+          "on": {"type": "string"}, "x": {"type": "integer"}, "y": {"type": "integer"}, "note": {"type": "string"}}}}, "seconds": {"type": "number"}}, ["things"], group="computer")
+def show_where(ctx, things: list, window: str = "", seconds: float = 25):
+    from ..env import computer as pc
+    from ..env.desktop import DesktopError
+    found, missed = [], []
+    try:
+        if window:
+            pc.set_target(window)
+            pc.bring_target()
+        for t in [t for t in things if isinstance(t, dict)][:9]:
+            try:
+                x, y = pc.locate(str(t["on"]), wait=1.0)[:2] if t.get("on") else pc.to_px(t["x"], t["y"])
+                found.append({"box": pc.box_at(x, y), "text": str(t.get("note") or t.get("on") or "")})
+            except (ValueError, KeyError) as e:
+                missed.append(f"{t.get('on') or 'a spot'} ({str(e)[:160]})")
+    except (ValueError, DesktopError) as e:
+        return f"Error: {e}"
+    if found:
+        pc.point_out(found, max(5.0, min(120.0, float(seconds or 25))))
+    out = f"Ringed {len(found)} of {len(things)} on the user's screen: " + "; ".join(f["text"] for f in found) if found else "Error: nothing could be ringed"
+    return out + (f". Not found: {'; '.join(missed)}" if missed else ".")
+
+
+@tool("live_mode", "Your live mode: you see the user's screen, hear them and act within a second or two, in one flowing conversation. It sends their screen and voice "
+      "to Google, so turn it on ONLY when the user's own words in this request ask for it (\"turn on live mode\", \"watch my screen and help me as I go\"), never as your own idea. action: on, off, or speed (deliberate, balanced, fast: how quickly your hand moves and types, in every mode).",
+      {"action": {"type": "string", "enum": ["on", "off", "speed"]}, "speed": {"type": "string", "enum": ["deliberate", "balanced", "fast"]}}, ["action"], group="computer")
+def live_mode(ctx, action: str, speed: str = ""):
+    from ..env import computer as pc
+    hud = ctx.extra.get("hud")
+    if action == "on" and not (hud is not None and hud.live.on):
+        from ..live import asked
+        from . import request_of
+        if not asked(request_of(ctx)):
+            return ("Refused: the user didn't ask for live mode in this request, and it sends their screen and voice to Google. Do the job the normal way. "
+                    "If live mode would really help, tell them they can say \"go live\".")
+    if speed:
+        now = pc.set_speed(speed)
+        if hud is not None:
+            hud._state_set("hand_speed", now)
+        if action == "speed":
+            return f"Your hand is now {now}."
+    if action == "speed":
+        return "Error: say which speed: deliberate, balanced or fast."
+    if hud is None:
+        return "Error: live mode needs the desktop app."
+    return hud.live.start(True, by_tool=True) if action == "on" else hud.live.end("you asked")
+
+
 def _banner(ctx, pc) -> None:
     """The sign on the screen says which step Junior is on (its panel is out of the way meanwhile)."""
     db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
@@ -292,7 +344,7 @@ def _one(ctx, a: dict) -> str:
         refusal = trade_guard.check_point(action, x, y)
         if refusal:
             return refusal
-        if action != "scroll" and not a.get("on") and not a.get("mark"):
+        if action != "scroll" and not a.get("on") and not a.get("mark") and not a.get("sure"):
             kind, name = pc.under(x, y)
             if name and kind not in ("DocumentControl", "EditControl", "PaneControl", "WindowControl", "CustomControl"):
                 if action != "hover":
@@ -301,7 +353,13 @@ def _one(ctx, a: dict) -> str:
                             "guess positions.")
             what += (f" on {name[:60]}" if name.startswith(("the word", "empty space")) else
                      f" in {kind.replace('Control', '')} '{name[:40]}'" if name else "")
-        if not _allowed(ctx, action, what if a.get("on") or a.get("mark") else f"'{pc.name_at(x, y)}'"):
+        if a.get("sure"):                       # live_hands.py found the spot: what the app calls it, what is printed there and what it was taken for all count
+            named = pc.name_at(x, y)
+            labels = [f"'{n}'" for n in dict.fromkeys((named, "" if named else pc.printed_at(x, y), str(a.get("label") or ""))) if n]
+            what = labels[0][:62] if labels else what
+        else:
+            labels = [what if a.get("on") or a.get("mark") else f"'{pc.name_at(x, y)}'"]
+        if not all(_allowed(ctx, action, n) for n in labels):
             return "The user said no to this click. Don't retry it."
         if action == "click":
             pc.click(x, y)

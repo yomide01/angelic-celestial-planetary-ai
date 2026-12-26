@@ -100,7 +100,8 @@ GROUPS = {
                  "MT5 terminal by hand)",
                  r"\b(on (my|the) screen|click|double.?click|right.?click|drag|hover|scroll|mouse|cursor|pointer|"
                  r"press (a |the )?key|hotkey|zoom|calculator|take over|use my (computer|laptop|pc)|control (my|the) (computer|laptop|pc)|"
-                 r"open (the |my )?\w+ and|paint|mt5|metatrader|draw|trend ?line|timeframe|play (the|a) game)\b"),
+                 r"open (the |my )?\w+ and|paint|mt5|metatrader|draw|trend ?line|timeframe|play (the|a) game|live mode|(watch|see) my screen|where (is|are|do|can) .{0,40}(button|setting|option|menu|icon|on (my|the|this) screen|in (this|the) (app|window|program))|"
+                 r"show me (where|how)|point (it |them )?(out|to|at)|teach me (how|to)|(move|type|click) (faster|slower|quicker))\b"),
     "files": ("move, rename, copy, zip and delete files and folders; find duplicates and big files",
               r"\b(move|rename|delete|remove|copy|duplicat\w*|organi[sz]e|clean|sort|files?|folders?|director(y|ies)|recycle|"
               r"zip|unzip|7z|rar|tar|gz|iso|extract|compress|archive|backup|back up|disk space|(recycle )?bin|trash|downloads|desktop|documents|pictures)\b"),

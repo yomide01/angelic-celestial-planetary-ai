@@ -36,6 +36,17 @@ _state = {"active": False, "last": 0.0, "injected_esc": 0.0, "ours": None, "mark
 _lock = threading.RLock()
 on_stop = None          # set by the HUD: what Esc does while Junior is in control (stops the task)
 IDLE_HIDE = 45.0        # seconds without an action before the "Junior is using your computer" sign goes away
+# how fast the hand moves and types: "deliberate" is easy to follow, "fast" only shows where it went
+SPEEDS = {"deliberate": (1.0, 0.075), "balanced": (0.5, 0.03), "fast": (0.2, 0.006)}       # (share of the full glide, seconds a character)
+_speed = {"now": "balanced"}
+
+
+def set_speed(name: str) -> str:
+    name = {"slow": "deliberate", "slower": "deliberate", "normal": "balanced", "medium": "balanced", "quick": "fast", "faster": "fast", "fastest": "fast"}.get(
+        str(name).strip().lower(), str(name).strip().lower())
+    if name in SPEEDS:
+        _speed["now"] = name
+    return _speed["now"]
 
 
 # ── the overlay (border, banner, Junior's pointer) ────────────────────────────────────────────────────────
@@ -107,10 +118,47 @@ def _watch():
                     log.exception("stop handler failed")
             return
         was_down = down
-        if time.time() - _state["last"] > IDLE_HIDE:
+        if time.time() - _state["last"] > (_state.get("hide_after") or IDLE_HIDE):
             end()
             return
         time.sleep(0.03)
+
+
+# ── pointing things out on the screen ─────────────────────────────────────────────────────────────────────
+def box_at(x: int, y: int) -> tuple[int, int, int, int]:
+    """The box round the control at this point (a small one round the point when the app doesn't say)."""
+    from . import desktop
+    w, h = screen_size()
+
+    @desktop.on_uia_thread
+    def probe():
+        with desktop.uia() as auto:
+            c = auto.ControlFromPoint(x, y)
+            r = c.BoundingRectangle if c is not None else None
+            return (r.left, r.top, r.right, r.bottom) if r is not None else None
+    try:
+        r = probe()
+    except Exception:
+        r = None
+    if r and 6 < r[2] - r[0] < w * 0.4 and 6 < r[3] - r[1] < h * 0.3:
+        return r
+    return max(0, x - 45), max(0, y - 20), min(w, x + 45), min(h, y + 20)
+
+
+def point_out(items: list, seconds: float = 14.0) -> None:
+    """Ring things on the screen, each with a few words: items = [{"box": (l, t, r, b), "text": "..."}]. It is only drawn: nothing is clicked."""
+    _overlay_send({"cmd": "mark", "items": items, "seconds": seconds})
+
+
+def clear_marks() -> None:
+    if _state["proc"] is not None:
+        _overlay_send({"cmd": "unmark"})
+
+
+def live_sign(text: str = "") -> None:
+    """The LIVE sign at the top of the screen, for as long as live mode sees it ("" = off)."""
+    if text or _state["proc"] is not None:
+        _overlay_send({"cmd": "live", "text": text})
 
 
 # ── the real mouse, gently ─────────────────────────────────────────────────────────────────────────────────
@@ -159,7 +207,7 @@ def _path(x0, y0, x1, y1, n):
 
 
 def _glide_ms(x0, y0, x1, y1) -> int:
-    return int(min(750, max(220, 200 + math.hypot(x1 - x0, y1 - y0) * 0.45)))
+    return int(min(750, max(220, 200 + math.hypot(x1 - x0, y1 - y0) * 0.45)) * SPEEDS[_speed["now"]][0])
 
 
 def _check(x: int, y: int) -> None:
@@ -183,6 +231,7 @@ def _move_real(x: int, y: int) -> None:
     pts = _path(sx, sy, x, y, max(8, ms // 16))
     _overlay_send({"cmd": "move", "x": x, "y": y, "ms": ms})
     for px, py in pts:
+        _state["last"] = time.time()
         user32.SetCursorPos(px, py)
         time.sleep(ms / 1000 / len(pts))
     _state["ours"] = (x, y)
@@ -202,6 +251,7 @@ def click(x: int, y: int, button: str = "left", count: int = 1, keep: bool = Fal
     time.sleep(0.05)
     down, up = BUTTONS[button]
     for i in range(count):
+        _state["last"] = time.time()             # noted BEFORE the click, or for a moment it looks like yours (user_active)
         user32.mouse_event(down, 0, 0, 0, 0)
         time.sleep(random.uniform(0.05, 0.09))
         user32.mouse_event(up, 0, 0, 0, 0)
@@ -232,16 +282,19 @@ def drag(x1: int, y1: int, x2: int, y2: int, button: str = "left") -> None:
     _wait_for_user()
     _move_real(x1, y1)
     down, up = BUTTONS[button]
+    _state["last"] = time.time()
     user32.mouse_event(down, 0, 0, 0, 0)
     time.sleep(0.12)
     ms = _glide_ms(x1, y1, x2, y2) + 250
     pts = _path(x1, y1, x2, y2, max(12, ms // 15))
     _overlay_send({"cmd": "move", "x": x2, "y": y2, "ms": ms})
     for px, py in pts:
+        _state["last"] = time.time()
         user32.SetCursorPos(px, py)
         user32.mouse_event(0x0001, 0, 0, 0, 0)       # a move event too, for apps that need one (charts, canvases)
         time.sleep(ms / 1000 / len(pts))
     time.sleep(0.1)
+    _state["last"] = time.time()
     user32.mouse_event(up, 0, 0, 0, 0)
     _state["ours"] = _state["pointer"] = (x2, y2)
     _state["last"] = time.time()
@@ -256,6 +309,7 @@ def scroll(x: int, y: int, amount: int) -> None:
     glide(x, y)
     user32.SetCursorPos(x, y)
     for _ in range(min(30, abs(int(amount)))):
+        _state["last"] = time.time()
         user32.mouse_event(0x0800, 0, 0, 120 if amount > 0 else -120, 0)
         time.sleep(random.uniform(0.03, 0.07))
     time.sleep(0.1)
@@ -265,21 +319,21 @@ def scroll(x: int, y: int, amount: int) -> None:
 
 
 # ── the keyboard, at a human pace ──────────────────────────────────────────────────────────────────────────
-def type_human(text: str, pace: float = 0.075) -> None:
+def type_human(text: str, pace: float | None = None) -> None:
     """Character by character as Unicode key events (any language), with a person's uneven rhythm. Long text
     goes faster, so nothing takes more than ~20 s."""
     from .desktop import type_text
     from ..core import runtime
     begin()
     text = text.replace("\r\n", "\n")
-    base = min(pace, 20.0 / max(1, len(text)))
+    base = min(pace or SPEEDS[_speed["now"]][1], 20.0 / max(1, len(text)))
     for ch in text:
         runtime.check()
         type_text(ch, delay=0)
         pause = random.gauss(base, base * 0.35)
         if ch in " .,;:!?\n":
             pause += random.uniform(0.0, base * 1.2)
-        time.sleep(max(0.004, pause))
+        time.sleep(max(0.002, pause))
         _state["last"] = time.time()
 
 
@@ -355,6 +409,31 @@ def set_target(query: str):
     return w
 
 
+def aim(x: int | None = None, y: int | None = None) -> str:
+    """Work in the window at this point, or in the one in front: for live mode, where you say what to do and look on. Returns its title."""
+    from . import desktop
+    h = user32.WindowFromPoint(wintypes.POINT(int(x), int(y))) if x is not None else user32.GetForegroundWindow()
+    h = (user32.GetAncestor(h, 2) or h) if h else 0
+    import os
+    if not h or desktop._pid(h) == os.getpid():              # my own panel, or nothing: the app right behind it
+        w = next((w for w in desktop.windows() if not w.minimized), None)
+        if w is None:
+            raise WrongWindow("no app window is open")
+        h = w.hwnd
+    import psutil
+    pid = desktop._pid(h)
+    try:
+        shared = psutil.Process(pid).name().lower() == "applicationframehost.exe"
+    except Exception:
+        shared = False
+    _state["target"], _state["shared_host"] = (int(h), pid, desktop._title(h)), shared
+    if user32.GetForegroundWindow() != h and not in_target():
+        w = next((w for w in desktop.windows() if w.hwnd == h), None)
+        if w is not None:
+            desktop.focus(w)
+    return _state["target"][2]
+
+
 # ── finding things by what they say ────────────────────────────────────────────────────────────────────────
 def front_rect() -> tuple[int, int, int, int]:
     from . import desktop
@@ -368,7 +447,7 @@ ALSO = {"0": "Zero", "1": "One", "2": "Two", "3": "Three", "4": "Four", "5": "Fi
         "=": "Equals", ".": "Decimal separator", "%": "Percent", "c": "Clear", "ce": "Clear entry"}
 
 
-def locate(name: str, wait: float = 2.5) -> tuple[int, int, str]:
+def locate(name: str, wait: float = 2.5, near: tuple[int, int] | None = None) -> tuple[int, int, str]:
     """Where `name` is in the app in front: an item of an open menu, a control with that name (UI Automation), or
     words printed on the screen (offline text reading). It may still be on its way (a dialog opening), so it looks
     again for a moment. Raises ValueError with what IS there when it can't be found."""
@@ -398,6 +477,8 @@ def locate(name: str, wait: float = 2.5) -> tuple[int, int, str]:
             if spots:
                 break
         exact = [s for s in spots if s.name.lower().replace("&", "").split("\t")[0].strip(". ") == name.lower().strip(". ")]
+        if near and len(exact) > 1:                 # several with that name: the one closest to where it was seen
+            exact.sort(key=lambda s: math.hypot(s.center[0] - near[0], s.center[1] - near[1]))
         for s in exact or spots[:1]:
             if s.enabled and (exact or s.ctype in desktop.INTERACTIVE):
                 return *s.center, f"{desktop_short(s.ctype)} '{s.name[:50]}'"
@@ -536,6 +617,18 @@ def name_at(x: int, y: int) -> str:
     """What the control under this point is called (empty if it doesn't say)."""
     from .trade_guard import _uia_name
     return _uia_name(x, y).split(" | ")[0]
+
+
+def printed_at(x: int, y: int) -> str:
+    """The words printed at this point (for apps that don't name their controls)."""
+    from . import ocr
+    try:
+        for t in ocr.read_screen((x - 150, y - 24, x + 150, y + 24)):
+            if t.rect[0] - 14 <= x <= t.rect[2] + 14 and t.rect[1] - 10 <= y <= t.rect[3] + 10:
+                return t.text
+    except Exception as e:
+        log.debug("printed at: %s", e)
+    return ""
 
 
 def _asks_for(question: str, app: str) -> bool:

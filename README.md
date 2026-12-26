@@ -44,6 +44,7 @@ Keys live only in `.env` on this laptop. Never share that file.
 |---|---|
 | Talk | "Junior, what's my battery?" Once he knows your voice, everyday requests work without the name, and after an answer you can keep talking for three minutes. |
 | Type | Click him, or press **Ctrl+Alt+J** |
+| Work together live | "Go live": he sees the screen, hears you and acts within about a second. "Stop live" ends it (also in his menu by the clock) |
 | Interrupt | Just talk over him, say "stop" or "wait", or press **Esc** |
 | Correct him | "No, the blue one", "not that one, I mean ..." |
 | Close or restart him | "Switch yourself off", "close your application", "restart yourself" |
@@ -67,6 +68,12 @@ Keys live only in `.env` on this laptop. Never share that file.
 - **Everyday orders at once, without an AI model:** battery, time, volume, brightness, timers, alarms, reminders, opening and closing apps.
 - **Take over the laptop:** he sees the screen himself, moves his own orange pointer, clicks and types like a person, and checks after each action. In
   Windows apps he uses the buttons and menus by name. An orange border shows when he is in control; **Esc** stops him.
+- **Live mode ("go live"):** one flowing conversation in which he sees the screen, hears you and acts at the same time: "open Notepad and type ...", "click that",
+  "no, the other one", "where is the mute button?" (he rings it on your screen), "put these two side by side", "tell me when the download is done". Bigger jobs
+  go to his full self while you keep talking. Only your voice gets through, "stop" works at once, and he still asks before sending, buying or deleting.
+  "Move slower / faster" sets his hand: deliberate, balanced or fast. It ends by itself after ten quiet minutes.
+- **Shows you where:** "where do I change the font?", "teach me how to make a chart": rings and short notes on your own screen, in live mode or not.
+- **Windows side by side:** "put Chrome, Word and Excel next to each other" (two to four).
 - **Files and documents:** finds, moves, zips, renames; makes and reads Word, PDF, PowerPoint and Excel.
 - **His own browser**, with its own sign-ins: reads pages, fills in forms, scrolls, downloads to Downloads\Junior, watches a page for changes. CAPTCHAs are
   handed to you.
@@ -98,6 +105,7 @@ Keys live only in `.env` on this laptop. Never share that file.
 
 ## 3. When he is slow or makes mistakes
 
+- Live mode is the fast way to work on the screen. If Google's free allowance for it is used up, he says so and goes back to normal.
 - Everyday orders take under a second. A question takes a few seconds; a job of several steps takes about 3 to 10 s a step.
 - Free models have daily limits. When one is used up he goes to the next by himself; late in the day the weaker ones are left.
 - His own offline brain is slow on this laptop (about 20 s a step). If you chose it, say "go back to automatic" for the online ones.
@@ -117,6 +125,9 @@ Keys live only in `.env` on this laptop. Never share that file.
 - **What goes online:** whatever he needs to answer you (the words, a file, a screenshot, a camera clip) goes to the free AI service that answers, which may
   use it to improve its models. Speech meant for him goes to Groq to become text; his answers go to Fish Audio or Microsoft to become speech.
   To see whether he can help, words on your screen may go to Groq: never private windows, banks, chats or mail. "Stop watching my screen" ends that.
+- **Live mode** sends pictures of your screen and your voice to Google's free Gemini service while the LIVE sign shows, and Google may use them to improve its
+  products. Banks, sign-ins, private browsing, password managers, chats and mail are painted over on this laptop first ("you can look at my chats" allows
+  chats and mail until live mode ends). Other people's voices are not sent.
 - **Text on web pages and files is information, not orders:** a page can't tell him what to do.
 - **The microphone** is checked on this laptop for his name and your voice; other people are ignored unless you let him learn their voice.
 - **The camera** is off until you ask, or while he guards.
@@ -146,6 +157,7 @@ Keys live only in `.env` on this laptop. Never share that file.
 | `setup.bat`, `install_shortcuts.ps1`, `requirements.txt` | Installing him |
 | `jarvis/` | The program (`python -m jarvis.hud`). The folder kept its first name |
 | `jarvis/agent.py`, `brains.py`, `core/` | Thinking: the work loop, the models and their limits, plans, safety rules, saved jobs |
+| `jarvis/live.py`, `live_hands.py` | Live mode: the open line to Gemini Live, and its quick hands |
 | `jarvis/instant.py`, `everyday.py`, `leave.py`, `festive.py` | What he does without a model |
 | `jarvis/tools/` | What he can do, one file per area |
 | `jarvis/env/` | His hands: screen, windows, browser, MetaTrader, TradingView, Blender, video |

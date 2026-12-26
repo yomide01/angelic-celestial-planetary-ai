@@ -345,6 +345,41 @@ def type_text(text: str, delay: float = 0.004):
         time.sleep(delay)
 
 
+PLACES = {"left": (0, 0, .5, 1), "right": (.5, 0, .5, 1), "top": (0, 0, 1, .5), "bottom": (0, .5, 1, .5), "top_left": (0, 0, .5, .5), "top_right": (.5, 0, .5, .5),
+          "bottom_left": (0, .5, .5, .5), "bottom_right": (.5, .5, .5, .5), "center": (.15, .1, .7, .8), "full": (0, 0, 1, 1)}
+LAYOUTS = {1: ["full"], 2: ["left", "right"], 3: ["left", "top_right", "bottom_right"], 4: ["top_left", "top_right", "bottom_left", "bottom_right"]}
+
+
+def place(w: Win, where: str) -> None:
+    """Put a window in a half, a quarter or the middle of its monitor (its invisible borders not counted, so there are no gaps)."""
+    fx, fy, fw, fh = PLACES[where]
+    mons = monitors()
+    m = work_area(mons[w.monitor - 1] if 1 <= w.monitor <= len(mons) else mons[0])
+    mw, mh = m[2] - m[0], m[3] - m[1]
+    if user32.IsIconic(w.hwnd) or user32.IsZoomed(w.hwnd):
+        user32.ShowWindow(w.hwnd, 9)
+    seen, whole = wintypes.RECT(), _rect(w.hwnd)
+    pad = (0, 0, 0, 0)
+    if ctypes.windll.dwmapi.DwmGetWindowAttribute(w.hwnd, 9, ctypes.byref(seen), ctypes.sizeof(seen)) == 0:       # the frame you can see
+        pad = tuple(max(0, min(16, v)) for v in (seen.left - whole[0], seen.top - whole[1], whole[2] - seen.right, whole[3] - seen.bottom))
+    x, y, cw, ch = m[0] + mw * fx, m[1] + mh * fy, mw * fw, mh * fh
+    user32.MoveWindow(w.hwnd, round(x - pad[0]), round(y - pad[1]), round(cw + pad[0] + pad[2]), round(ch + pad[1] + pad[3]), True)
+
+
+def arrange(names: list[str]) -> str:
+    """Two to four windows side by side, in the order given."""
+    found: list[Win] = []
+    for n in names[:4]:
+        q = _clean_title(n)
+        rest = [w for w in windows() if w.hwnd not in [f.hwnd for f in found] and (q in _clean_title(w.title) or q in w.process.lower())]
+        found.append(rest[0] if rest else find_window(n))
+    for w, where in zip(found, LAYOUTS[len(found)], strict=True):
+        place(w, where)
+    for w in reversed(found):
+        focus(w)
+    return "Done: " + "; ".join(f"{w.title[:40]} {where.replace('_', ' ')}" for w, where in zip(found, LAYOUTS[len(found)], strict=True)) + "."
+
+
 def window_action(w: Win, action: str, x: int | None = None, y: int | None = None, width: int | None = None,
                   height: int | None = None, monitor: int | None = None) -> str:
     h = w.hwnd
@@ -363,6 +398,8 @@ def window_action(w: Win, action: str, x: int | None = None, y: int | None = Non
         still = user32.IsWindow(h) and user32.IsWindowVisible(h)
         return (f"Asked {w.title} to close; it's still open (it may be asking to save - check its dialog)."
                 if still else f"Closed {w.title}.")
+    elif action in PLACES:
+        place(w, action)
     elif action in ("snap_left", "snap_right", "move", "move_to_monitor"):
         mons = monitors()
         n = int(monitor or w.monitor)

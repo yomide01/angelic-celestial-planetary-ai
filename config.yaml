@@ -240,6 +240,12 @@ hud:
   # Songs: first a free open music model on Hugging Face (only the lyrics and the style are sent; about one song a day, more with
   # a free HF_TOKEN in .env), then Junior's own singing. false = always its own singing, nothing sent.
   sing_studio: true
+  # Live mode ("go live" / "stop live"): sees the screen, hears you and acts within a second or two, over the free Gemini key.
+  live:
+    models: [gemini-4-live, gemini-live-1]   # tried in this order
+    speed: fast                 # how the hand moves and types: deliberate, balanced or fast ("move slower" changes it too)
+    end_of_speech_seconds: 0.55 # the pause after which he answers
+    off_after_minutes: 10       # nothing said for this long: live mode ends by itself
   # Fish Audio's free voice model (s3-pro-free): more human. Speaks when FISH_API_KEY is in .env; otherwise, or when it fails, the voice above
   fish_voice: {on: true}
   speak_typed_replies: true     # he also says his answer when you typed ("only speak when I speak" / "always speak" changes it)

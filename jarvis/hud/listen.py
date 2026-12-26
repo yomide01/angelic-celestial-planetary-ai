@@ -196,7 +196,10 @@ class Listener:
         self.local_model_name = h.get("local_speech_model", "base.en")
         self.trigger_model_name = h.get("trigger_model", "tiny.en")
         self.mic_ok = False
-        self.mode = "off"          # off | wake | record | busy
+        self.mode = "off"          # off | wake | live | record | barge | busy
+        self.live_to = None                   # live mode (live.py) when it is on: what you say goes straight there
+        self.live_at = 0.0                    # when your voice was last recognised for sure in live mode
+        self.live_pause = max(3, round(float((h.get("live") or {}).get("end_of_speech_seconds", 0.55)) * SR / FRAME))
         self.q: queue.Queue = queue.Queue(maxsize=300)
         self.checks: queue.Queue = queue.Queue(maxsize=1)
         self.noise = 0.004
@@ -429,8 +432,22 @@ class Listener:
         self.hud.set_state("listening")
         return True
 
+    def home(self) -> str:
+        """How I listen when nothing else is going on."""
+        return "live" if self.live_to is not None and self.live_to.on else "wake"
+
     def cancel(self):
         if self.mode == "record":
+            self._reset_segment()
+            self.mode = self.home()
+
+    def go_live(self):
+        self._reset_segment()
+        self.mode = self.home()
+
+    def leave_live(self):
+        if self.mode == "live":
+            self._reset_segment()
             self.mode = "wake"
 
     def keep_open(self):
@@ -461,7 +478,7 @@ class Listener:
     def resume(self):
         if self.barging and self.mode == "record":
             return          # you're talking over me: keep recording you
-        if self.mode == "wake":
+        if self.mode == self.home():
             return          # I'm listening already: what you have begun to say isn't thrown away
         if self.mic_ok:
             start = self.b_start if self.mode == "barge" and self.b_run >= 2 else None
@@ -473,7 +490,7 @@ class Listener:
             if self.b_stage:
                 self._mouth("resume")
             self._reset_barge()
-            self.mode = "wake"
+            self.mode = self.home()
 
     def barge(self):
         """I'm about to talk: listen for YOUR voice only, so you can interrupt me (my own voice is ignored).
@@ -513,6 +530,7 @@ class Listener:
         self.seg_silent = 0
         self.run = 0
         self.peeked = 0
+        self.lv = 0                                       # live mode: is this phrase yours? 0 not known yet, 1 yes, 2 no
 
     def _is_speech(self, frame: np.ndarray, rms: float, threshold: float) -> bool:
         """Silero says it's speech (with a little hysteresis so short gaps between words don't split it).
@@ -555,6 +573,93 @@ class Listener:
             self._record_frame(frame, rms, speech)
         elif self.mode == "barge":
             self._barge_frame(speech)
+        elif self.mode == "live":
+            self._live_frame(frame, rms, speech)
+
+    # ── live mode (live.py) ──
+    def _live_frame(self, frame, rms, speech: bool):
+        """What you say goes to the live model while you are still saying it, from the moment the voiceprint knows that it is you. What anybody
+        else says never leaves the laptop."""
+        to = self.live_to
+        if to is None or not to.on:
+            self.leave_live()
+            return
+        if not self.wake_enabled or self.vid is None or not self.vid.enrolled:
+            self._reset_segment()
+            return
+        if self.seg is None:
+            self.noise = 0.98 * self.noise + 0.02 * min(rms, 0.05)
+            self.pre.append(frame)
+            self.run = self.run + 1 if speech else 0
+            if self.run >= 2:
+                self.seg, self.seg_start = list(self.pre), self.fidx - len(self.pre) + 1
+                self.seg_voiced, self.seg_silent = self.run, 0
+                to.someone()
+            return
+        self.seg.append(frame)
+        self.seg_voiced += speech
+        self.seg_silent = 0 if speech else self.seg_silent + 1
+        if self.lv == 0 and speech and self.seg_voiced in (9, 13, 18, 26, 38):
+            self._live_judge(final=False)
+        elif self.lv == 1:
+            to.audio(frame)
+            self.hud.level(min(1.0, rms * 14))
+        if self.seg_silent == 3 and self.seg_voiced <= 16:
+            threading.Thread(target=self._live_stop, args=(np.concatenate(self.seg), to), name="live-stop", daemon=True).start()
+        if self.seg_silent >= self.live_pause or len(self.seg) * FRAME / SR >= 45:
+            if self.lv == 0 and self.seg_voiced >= 3:
+                self._live_judge(final=True)
+            if self.lv == 1:
+                self.hud.level(0.0)
+                to.finish()
+            self._reset_segment()
+
+    def _live_judge(self, final: bool):
+        """Is it you? A word too short for the voiceprint ("yes", "that one") counts while the two of us are talking and nobody else is."""
+        part = self.seg if len(self.seg) < 26 else self.seg[-22:]
+        try:
+            owner, score, _ = self.vid.is_owner(voice_part(np.concatenate(part)))
+        except Exception:
+            log.exception("voice ID failed in live mode")
+            return
+        now = time.time()
+        talking = now - self.live_at < 40 and now - self.others_at > 12
+        if owner is True or final and talking and self.seg_voiced < 10 and (score is None or score >= 0.2):
+            if owner is True:
+                self.live_at = now
+            self.lv = 1
+            self.live_to.begin(list(self.seg))
+        elif final:
+            if score is not None and score < 0.3 and self.seg_voiced >= 10:
+                self.others_at = now
+            log.info("live: a voice that isn't yours, or too short to tell (score %s): not sent", None if score is None else round(score, 2))
+
+    def _live_stop(self, audio: np.ndarray, to):
+        """"Stop!" while his hands are at work, and "stop live": heard here, on the laptop, so they work whatever the line does."""
+        from ..live import HALT, OFF_WORD
+        try:
+            words = self._tiny_words(audio, "Junior stop live wait")[0] if self._trigger is not None else ""
+            if OFF_WORD.search(words) and to.on:
+                log.info("live: you said stop live")
+                self.hud._quick_reply(to.end("you asked"), True)
+            elif HALT.search(words) and to.working():
+                log.info("live: you said stop")
+                to.halt()
+        except Exception:
+            log.exception("live: couldn't check for a stop")
+
+    def _live_over(self, start: int):
+        """You talked over me in live mode: your words go on to the live model from the first one."""
+        with self._lock:
+            items = [(f, loud) for i, f, loud in list(self.ring) if i >= start]
+            self._reset_segment()
+            self._reset_barge()
+            self.seg, self.seg_start, self.lv = [f for f, _ in items], start, 1
+            self.seg_voiced = max(3, sum(1 for _, loud in items if loud))
+            self.seg_silent = next((n for n, (_, loud) in enumerate(reversed(items)) if loud), 0)
+            self.barging, self.live_at = False, time.time()
+            self.live_to.begin(list(self.seg))
+            self.mode = "live"
 
     # ── talking over me ──
     def _barge_frame(self, speech: bool):
@@ -648,6 +753,9 @@ class Listener:
             log.info("you talked over me (%s): stopping and listening", why)
             self.barging, self.wary = True, 1.0
             self.hud.on_barge_in()
+            if self.home() == "live":
+                self._live_over(start)
+                continue
             self._continue(start, strip_name=False, how="over")
 
     def _judge(self, audio: np.ndarray) -> tuple[bool, bool, str]:
