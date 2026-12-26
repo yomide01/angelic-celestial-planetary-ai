@@ -1,6 +1,9 @@
 # Core
 openai>=1.40          # one client for every OpenAI-compatible provider (Gemini, Groq, OpenRouter...)
 httpx
+httpx2
+requests
+certifi
 python-dotenv
 pyyaml
 psutil
@@ -16,6 +19,7 @@ python-docx           # Word files
 openpyxl              # Excel files
 python-pptx           # PowerPoint files
 reportlab             # PDF files
+comtypes
 uiautomation>=2.0.29  # reads and operates any app's controls by name (Windows UI Automation)
 pycaw                 # volume control
 
@@ -23,7 +27,7 @@ pycaw                 # volume control
 ddgs                  # free DuckDuckGo search, no key needed
 beautifulsoup4
 trafilatura           # the article text of a web page, without menus and ads
-playwright            # Jarvis's own browser window (uses Microsoft Edge that is already on Windows)
+playwright            # Junior's own browser window (uses Microsoft Edge that is already on Windows)
 
 # Senses
 opencv-python         # camera
@@ -31,17 +35,17 @@ sounddevice           # microphone
 numpy
 pyttsx3               # offline text-to-speech (Windows voices)
 
-# On-screen Jarvis (glowing face, voice, tray)
+# On screen: home screen, panel, angel, voice, tray
 pywebview>=6.2        # the see-through face window (uses Edge WebView2, built into Windows)
 pystray               # tray icon
 pywin32               # the taskbar button
 edge-tts              # natural neural voice
 praat-parselmouth     # Junior's singing: moves its recorded voice onto notes (offline)
-pyworld               # its beatbox sounds (offline)
 gradio_client         # whole songs from a free open music model (Hugging Face)
 scipy
 miniaudio             # decodes that voice for playback
 faster-whisper        # offline speech-to-text fallback
+onnxruntime            # runs the small offline models (voice, speech detection)
 sherpa-onnx            # offline voiceprint (recognises your voice)
 MetaTrader5            # trading (MT5)
 pandas

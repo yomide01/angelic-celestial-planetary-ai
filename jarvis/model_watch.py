@@ -1,4 +1,4 @@
-"""Keeps Jarvis's brains on current models.
+"""Keeps Junior's brains on current models.
 
 Every day (or on /refresh) it lists each provider's models, notices when the model
 a brain uses disappears, gets marked deprecated, or is silently redirected by the
@@ -48,7 +48,7 @@ class ModelWatcher:
         self._redirects_seen: set[tuple[str, str]] = set()
         self._asked_left = 0.0
 
-    # ── notices (Jarvis's self-awareness log) ──
+    # ── notices (what he knows about his own models) ──
     def add_notice(self, text: str, level: str = "info"):
         if not any(n["text"] == text for n in self.notices[-30:]):
             self.notices.append({"ts": time.time(), "level": level, "text": text})
@@ -111,7 +111,7 @@ class ModelWatcher:
                 continue
             params = m.get("supported_parameters")
             if params is not None and "tools" not in params:
-                continue  # Jarvis needs tool calling
+                continue  # Junior needs tool calling
             mods = (m.get("architecture") or {}).get("input_modalities") or []
             exp = m.get("expiration_date")
             expiring = False

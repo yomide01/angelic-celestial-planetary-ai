@@ -1,5 +1,5 @@
 @echo off
-rem One-time setup: creates a private Python environment and installs everything Jarvis needs.
+rem One-time setup: creates a private Python environment and installs everything Junior needs.
 cd /d "%~dp0"
 if not exist .venv (
     py -3.12 -m venv .venv || python -m venv .venv

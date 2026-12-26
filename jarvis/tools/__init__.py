@@ -1,4 +1,4 @@
-"""Tool registry: the actions Jarvis can take on your laptop."""
+"""Tool registry: the actions Junior can take on your laptop."""
 from __future__ import annotations
 
 import os

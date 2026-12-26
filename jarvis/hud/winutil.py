@@ -1,4 +1,4 @@
-"""Windows plumbing: global hotkey, lock-screen detection, window tweaks, the Jarvis icon."""
+"""Windows plumbing: global hotkey, lock-screen detection, window tweaks, Junior's icon."""
 from __future__ import annotations
 
 import ctypes

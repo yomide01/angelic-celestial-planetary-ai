@@ -1,4 +1,4 @@
-"""Jarvis's brains: several free AI models with automatic failover.
+"""Junior's brains: several free AI models with automatic failover.
 
 Brains are tried in the order given in config.yaml. A brain that is rate-limited,
 out of daily quota or down "rests" for a while and the next one answers. As soon

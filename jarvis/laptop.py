@@ -1,4 +1,4 @@
-"""Everything Jarvis knows about this laptop."""
+"""Everything Junior knows about this laptop."""
 from __future__ import annotations
 
 import datetime

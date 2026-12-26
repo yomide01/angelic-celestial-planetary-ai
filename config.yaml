@@ -1,4 +1,4 @@
-# =========================== Jarvis configuration ===========================
+# =========================== AAT Junior: settings ===========================
 assistant:
   name: AAT Junior
   short_name: Junior       # what it mostly calls itself
@@ -15,11 +15,11 @@ assistant:
 # over as soon as it recovers. Add more entries for more fallbacks: any
 # OpenAI-compatible provider works.
 #
-# model: auto   Jarvis lists the provider's models every day, skips deprecated
+# model: auto   Junior lists the provider's models every day, skips deprecated
 #               ones, ranks the rest with `prefer` (earlier pattern = better,
 #               newer version = better) and tests the pick with one tiny call.
 #               If a model disappears, gets marked deprecated, or the provider
-#               silently redirects it, Jarvis tells you and switches.
+#               silently redirects it, Junior tells you and switches.
 # model: <id>   Pin an exact model instead (still watched for deprecation).
 brains:
   - name: main
@@ -198,7 +198,7 @@ safety:
   ask_before_new_skills: false     # Junior writing new abilities for itself (code is kept in skills/)
   # MT5 orders: see trading.execution below (off by default; when on, every order asks)
 
-# --- On screen: Junior's glowing dot ----------------------------------------
+# --- On screen: home screen, panel, angel and orb ----------------------------------------
 hud:
   hotkey: ctrl+alt+j            # opens / closes the typing panel (same as clicking the dot)
   voice_trigger: true           # hands-free: start any request with "Junior" ("Junior, open Chrome")
@@ -235,7 +235,7 @@ hud:
   hide_in_fullscreen: true      # hide the dot during full-screen videos, games and slideshows
   voice: en-GB-OliverNeural     # British, the calm butler (needs internet). "Speak Nigerian English" / "speak American English" switches, for good
   voice_style: machine          # a refined machine sound on the British voice; plain = without it
-  offline_voice: David          # without internet John speaks (data/models/piper), in the same accent; this Windows voice only if John can't
+  offline_voice: David          # without internet Supertonic 3 speaks, then Piper's John (both in data/models); this Windows voice only if neither can
   voice_rate: "+0%"
   # Songs: first a free open music model on Hugging Face (only the lyrics and the style are sent; about one song a day, more with
   # a free HF_TOKEN in .env), then Junior's own singing. false = always its own singing, nothing sent.

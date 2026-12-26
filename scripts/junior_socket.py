@@ -1,5 +1,8 @@
-"""Helpers for end-to-end tests: drive the running Junior through its local control socket (127.0.0.1:47391),
-exactly like typing in the panel, pressing Esc or clicking Allow / Deny."""
+"""Talk to the running Junior from a terminal, through his local control socket (127.0.0.1:47391): exactly like typing in the panel,
+pressing Esc or clicking Allow / Deny.
+
+    .venv\\Scripts\\python scripts\\junior_socket.py status | stop | quit | ask "what's my battery?" | tasks 5
+"""
 from __future__ import annotations
 
 import json
@@ -8,8 +11,8 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-DB = ROOT / "data" / "memory.db"
+ROOT = Path(__file__).resolve().parents[1]
+VAULT = ROOT / "data" / "memory.vault"
 
 
 def send(cmd: str, timeout: float = 10) -> str:
@@ -39,7 +42,7 @@ def last_reply() -> str:
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from jarvis.memory_vault import Vault
-    v = Vault(DB.with_suffix(".vault"), write=False)
+    v = Vault(VAULT, write=False)
     return next((m[3] for m in reversed(v.msgs) if m[2] == "assistant"), "")
 
 

@@ -1,1 +1,1 @@
-"""Jarvis's on-screen presence: the glowing face, voice, hotkey and tray icon."""
+"""Junior on screen: home screen, panel, angel, orb, voice, hotkey and tray icon."""

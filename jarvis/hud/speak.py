@@ -1,4 +1,4 @@
-"""Jarvis's voice: a natural Microsoft neural voice (online), or the offline Windows voice as a fallback.
+"""Junior's voice: Fish Audio or Microsoft's neural voice online; without internet Supertonic, Piper's John, or the Windows voice.
 
 While speaking it reports the loudness of the speech so the face can move with it.
 """
