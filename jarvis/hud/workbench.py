@@ -270,7 +270,7 @@ class Workbench:
                     if root:
                         full = Path(os.path.expanduser(str(raw))).resolve()
                         self._keep(root, full.relative_to(root.resolve()).as_posix())
-            elif name in ("code_agent", "ide", "install", "subagents"):
+            elif name in ("code_agent", "install", "subagents"):
                 root = coding.project_root(coding._project(str(args.get("project") or self.ctx.extra.get("last_project") or "")))
                 if root and root.is_dir():
                     self._keep_all(root)

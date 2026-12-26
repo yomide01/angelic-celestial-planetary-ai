@@ -85,10 +85,3 @@ def ui_act(ctx, ref: int, action: str, value: str = ""):
         return desktop.act(int(ref), action, value or "")
     except Exception as e:
         return _err(e)
-
-
-@tool("ui_wait", "Wait until a window (and optionally a control with this exact name in it) appears, e.g. after "
-      "opening an app or a dialog.", {"window": {"type": "string"}, "name": {"type": "string"},
-                                       "seconds": {"type": "number"}}, ["window"], group="desktop")
-def ui_wait(ctx, window: str, name: str = "", seconds: float = 10):
-    return desktop.wait_for(window, name, min(float(seconds or 10), 60))

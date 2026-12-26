@@ -14,7 +14,7 @@ from datetime import datetime
 from ..core import when as when_
 from ..core.scheduler import Scheduler
 from ..util import truncate
-from . import GROUPS, request_of, tool
+from . import request_of, tool
 
 _SCHED: Scheduler | None = None
 

@@ -85,12 +85,3 @@ def play_music(ctx, query: str = "", action: str = "play", sing_along: bool = Fa
         b.show(activate=True)   # on screen, so the words can be read along
         return f"Playing the lyric video on screen: {title}"
     return f"Playing: {title}"
-
-
-@tool("accent", "Change the English you speak from now on, when they ask for it: american, british or nigerian.",
-      {"english": {"type": "string", "enum": ["american", "british", "nigerian"]}}, ["english"], group="self")
-def accent(ctx, english: str):
-    hud = ctx.extra.get("hud")
-    if hud is None or english not in ("american", "british", "nigerian"):
-        return "Error: I can speak american, british or nigerian English, in my on-screen mode."
-    return hud.set_accent(english)

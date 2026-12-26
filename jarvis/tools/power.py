@@ -77,7 +77,7 @@ def power(ctx, action: str, delay_seconds: int = 15):
 
 
 # ── updates ──
-UPDATE_ACTIONS = ["check_windows", "install_windows", "check_apps", "update_apps", "open_settings"]
+UPDATE_ACTIONS = ["check_windows", "install_windows", "check_apps", "update_apps"]
 
 WINDOWS_INSTALL_SCRIPT = r"""
 $log = '{log}'
@@ -110,12 +110,9 @@ def _update_question(a, ctx):
 
 @tool("updates", "Check for or install updates. check_windows lists pending Windows updates (can take a few "
       "minutes); install_windows downloads and installs them (user approves the admin prompt); check_apps lists "
-      "apps with newer versions; update_apps upgrades them all with winget; open_settings opens Windows Update.",
+      "apps with newer versions; update_apps upgrades them all with winget.",
       {"action": {"type": "string", "enum": UPDATE_ACTIONS}}, ["action"], confirm=_update_question, group="pc")
 def updates(ctx, action: str):
-    if action == "open_settings":
-        subprocess.Popen(["explorer.exe", "ms-settings:windowsupdate"])
-        return "Opened Windows Update in Settings."
     if action == "check_windows":
         code, out = run_powershell(
             "$s = New-Object -ComObject Microsoft.Update.Session; "

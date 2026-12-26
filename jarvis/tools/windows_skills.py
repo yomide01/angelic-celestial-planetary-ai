@@ -109,8 +109,6 @@ if ($null -ne $v -and (($o.on -ne 'battery' -and $p[0] -ne $v) -or ($o.on -ne 'c
 $all = powercfg /list | Select-String 'GUID: (\S+)\s+\((.+)\)' | ForEach-Object { [pscustomobject]@{ id=$_.Matches[0].Groups[1].Value; name=$_.Matches[0].Groups[2].Value; on=$_.Line.Trim().EndsWith('*') } }
 if ($o.name) { $p = $all | Where-Object { $_.name -like "*$($o.name)*" } | Select-Object -First 1; if ($p) { powercfg /setactive $p.id; if ((powercfg /getactivescheme) -match [regex]::Escape($p.id)) { "Now: $($p.name)" } else { "Error: the plan didn't change to $($p.name)." }; exit } else { "Error: this laptop has no plan like '$($o.name)'." } }
 $all | ForEach-Object { "$($_.name)$(if ($_.on) {'  <- in use'})" }"""),
-    "battery_health": ("how worn the battery is", {}, r"""
-$f = "$env:TEMP\junior_battery_$PID.xml"; powercfg /batteryreport /xml /output $f | Out-Null; if (-not (Test-Path $f)) { 'Error: Windows made no battery report.'; exit }; [xml]$x = Get-Content $f; [IO.File]::Delete($f); if (-not $x.BatteryReport.Batteries.Battery) { 'This laptop reports no battery.'; exit }; $x.BatteryReport.Batteries.Battery | ForEach-Object { "$($_.Id): holds $([math]::Round(100*$_.FullChargeCapacity/$_.DesignCapacity))% of what it did when new ($($_.FullChargeCapacity) of $($_.DesignCapacity) mWh), $(if ([int]$_.CycleCount) { "$($_.CycleCount) charge cycles" } else { 'charge cycles not counted by this battery' })" }"""),
     # ── health and problems ──
     "health_check": ("a full check-up: disk, space, memory, crashes, restart needed, antivirus, uptime", {}, r"""
 $os = Get-CimInstance Win32_OperatingSystem; $up = (Get-Date) - $os.LastBootUpTime
@@ -214,7 +212,6 @@ foreach ($k in 0x5B,0x11,$v) { [J.K]::keybd_event($k,0,1,0) }; foreach ($k in $v
 if (($o.action -eq 'new' -and $is -le $was) -or ($o.action -eq 'close' -and $is -ge $was)) { "Error: Windows still has $is desktop(s): '$($o.action)' didn't happen." } else { "Pressed the keys for '$($o.action)'; there are $is desktop(s) now." }"""),
 }
 SKILLS.update(MORE)
-SKILLS["data_used"] = SKILLS["data_days"]            # Windows' own count per day; the adapter's counter begins at 0 after every sleep, and was told as "today"
 
 
 def _match(words: str) -> list[str]:

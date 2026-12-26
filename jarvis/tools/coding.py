@@ -1,4 +1,4 @@
-"""Junior's coding workspace: projects in Documents\\Code, VS Code, terminals, and installing tools.
+"""Junior's coding workspace: projects in Documents\\Code, terminals, and installing tools.
 
 Every project gets its own folder, git repository and (for Python) its own virtual environment, so
 projects never break each other. The rest of the workshop is next to this: code_map (understanding), code_edit
@@ -7,7 +7,6 @@ for big builds.
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -184,12 +183,9 @@ def code_project(ctx, action: str, name: str = "", kind: str = "python"):
             code, _ = _run("git init -q; git add -A; git -c user.name=Junior -c user.email=junior@localhost "
                            "commit -q -m 'Project created by Junior'", p, 60)
             log.append("git repository started" if code == 0 else "git init failed")
-        nxt = (" NEXT: build it." if not plans_first(ctx) else "" if _approved(ctx, p) else
-               " NEXT: before writing the code, show the user the plan with code_proposal (the files you'll create, "
-               "the dependencies and the exact install/run/test commands) and wait for their go-ahead.")
         if any("failed" in x for x in log):
             return f"Error: the project folder {p} ({kind}) is there, but not everything worked: " + "; ".join(log)
-        return f"Project ready at {p} ({kind}). " + "; ".join(log) + "." + nxt
+        return f"Project ready at {p} ({kind}). " + "; ".join(log) + ". NEXT: build it."
     if not p.exists():
         return f"Error: no project at {p}. Create it first."
     if action == "open":
@@ -330,7 +326,7 @@ def install(ctx, manager: str, package: str, action: str = "install", project: s
     return f"{'OK' if code == 0 else f'Error: failed (exit {code})'}: {manager} {action} {pkg}\n{tail}"
 
 
-# ── the professional workflow: show the plan, build, check, fix, and only then say it's done ──
+# ── the professional workflow: build, check, fix, and only then say it's done ──
 SKIP_DIRS = {".venv", "venv", "node_modules", ".git", "__pycache__", "dist", "build", ".next", ".pytest_cache", ".mypy_cache", ".ruff_cache", "coverage",
              ".cache", ".turbo", ".parcel-cache", ".svelte-kit", "_preview", "test-results", "playwright-report"}
 
@@ -353,59 +349,7 @@ def project_root(path: str | Path) -> Path | None:
     return CODE / rel.parts[0] if rel.parts else None
 
 
-def _actions(ctx) -> list[dict]:
-    db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
-    return db.actions(tid) if db is not None and tid else []
-
-
-def plans_first(ctx) -> bool:
-    """Should a new build wait for the user's OK on its plan? Off: Junior decides and builds."""
-    return bool((ctx.cfg.get("policy") or {}).get("approve_coding_plans", False))
-
-
-def _approved(ctx, proj: Path) -> bool:
-    for a in _actions(ctx):
-        if a["tool"] == "code_proposal" and a["status"] == "ok" and \
-                (a.get("result") or "").startswith(("Approved", "Plan shown")):
-            try:
-                if _project(json.loads(a["args"]).get("project", "")).resolve() == proj.resolve():
-                    return True
-            except (ValueError, OSError):
-                continue
-    return False
-
-
-def _new_files_written(ctx, proj: Path) -> set[str]:
-    seen = set()
-    for a in _actions(ctx):
-        if a["tool"] == "write_file" and a["status"] == "ok":
-            try:
-                path = json.loads(a["args"]).get("path", "")
-            except ValueError:
-                continue
-            if project_root(path) == proj:
-                seen.add(os.path.normcase(str(Path(os.path.expanduser(path)).resolve())))
-    return seen
-
-
-@gate("write_file")
-def _plan_before_building(args, ctx):
-    """A third new file in a project means a real build: the user sees the structure, dependencies and install
-    commands first (code_proposal)."""
-    if not plans_first(ctx):
-        return None
-    path = args.get("path") or ""
-    proj = project_root(path)
-    if proj is None or Path(os.path.expanduser(path)).exists():
-        return None
-    if len(_new_files_written(ctx, proj)) < 2 or _approved(ctx, proj):
-        return None
-    return (f"Not run: this is turning into a real build in {proj.name}. First show the user the plan with "
-            "code_proposal (project, the files/folders you'll create, the dependencies and the exact install "
-            "commands), wait for their go-ahead, then carry on.")
-
-
-@gate("code_project", "ide")
+@gate("code_project")
 def _editor_only_when_wanted(args, ctx):
     """VS Code takes 1-2 GB of this laptop's memory: it opens when the user wants to see code, not as decoration."""
     if args.get("action") != "open":
@@ -416,48 +360,6 @@ def _editor_only_when_wanted(args, ctx):
                              said, re.I):
         return None
     return "Not run: VS Code isn't needed for this and would slow the laptop down. Carry on with the job itself."
-
-
-@gate("install")
-def _deps_before_installing(args, ctx):
-    if not plans_first(ctx) or args.get("manager") not in ("pip", "npm") or args.get("action", "install") != "install":
-        return None
-    proj = _project(args["project"]) if args.get("project") else (
-        Path(ctx.extra["last_project"]) if ctx.extra.get("last_project") else None)
-    if proj is None or not _new_files_written(ctx, proj) or _approved(ctx, proj):
-        return None       # a plain "install X into my project" request needs no plan
-    return (f"Not run: you're building {proj.name} - show the user the dependencies and install commands with "
-            "code_proposal first, then install.")
-
-
-@tool("code_proposal",
-      "Only when the user asks to see the plan of a build before you make it. structure: files and folders, one per line with a few words. dependencies: the "
-      "packages and why ('none' if none). commands: install / run / test. The user answers on a card.",
-      {"project": {"type": "string"}, "summary": {"type": "string"}, "structure": {"type": "string"},
-       "dependencies": {"type": "string"}, "commands": {"type": "string"}},
-      ["project", "structure"], group="coding")
-def code_proposal(ctx, project: str, structure: str, summary: str = "", dependencies: str = "none",
-                  commands: str = ""):
-    p = _project(project)
-    text = (f"Plan for {p.name}" + (f": {summary}" if summary else "") + "\n\nStructure:\n" + structure.strip()
-            + "\n\nDependencies:\n" + (dependencies.strip() or "none")
-            + ("\n\nCommands:\n" + commands.strip() if commands.strip() else ""))
-    if not plans_first(ctx):
-        return "Plan shown. No approval needed: build it now, exactly like this.\n" + text
-    ask = ctx.extra.get("ask_user")
-    if ask is None:      # nobody to ask (a background run): the plan goes into the answer instead
-        return "Plan shown (no one to ask right now; include it in your answer):\n" + text
-    answer = ask(text + "\n\nShall I go ahead?", ["Go ahead", "Change something"])
-    if answer is None:
-        from ..core import runtime
-        runtime.check()
-        return "Error: stopped before the user answered."
-    if not answer.strip():
-        return "Error: no answer from the user in time. Don't build it yet: tell them the plan waits for their OK."
-    if re.search(r"\b(go ahead|yes|yeah|yep|ok|okay|sure|do it|proceed|fine|looks good|approve)", answer, re.I) \
-            and not re.search(r"\b(change|but|instead|don'?t|no\b|not)\b", answer, re.I):
-        return f"Approved by the user. Build it as planned:\n{text}"
-    return f"The user wants changes: {answer.strip()}. Revise the plan and call code_proposal again."
 
 
 def _node_tests(p: Path) -> list[Path]:
@@ -569,17 +471,6 @@ def code_check(ctx, project: str, tests: bool = True, only: str = "", run: bool 
             results.append(("tests", None, "not run: the code can't even be read yet"))
         else:
             results += _check_tests(p, only)
-    try:
-        from ..env import ide
-        if ide.find(p):
-            errs = [x for x in ide.problems(p) if x["severity"] == "error"]
-            res = "\n".join(f"{Path(x['file']).relative_to(p)}:{x['line']}:{x['col']} {x['message']} "
-                            f"[{x['source']}]" for x in errs[:30])
-            label = f"VS Code problems ({len(errs)} errors" + (", Restricted Mode: syntax only)" if ide.restricted(p)
-                                                               else ")")
-            results.append((label, not errs, res))
-    except Exception as e:
-        results.append(("VS Code problems", None, f"couldn't read them: {e}"))
     if run and results and not broken:
         script = str((prove.cm.package(p).get("scripts") or {}).get("build") or "")
         if script and (p / "node_modules").exists():
@@ -617,89 +508,6 @@ def _still_to_settle(ctx, p: Path) -> str:
     except Exception:
         log.exception("the review didn't work")
         return ""
-
-
-def _decoded_lines(file: Path) -> list[str]:
-    from .code_text import text_of
-    return text_of(file).split("\n")
-
-
-@tool("ide",
-      "Work in VS Code where the user sees it: open (a file at a line), problems (errors the editor found), edit (find -> replace, in a file they have "
-      "open there; else edit_file is quicker), save_all, terminal (a command in its visible terminal), info. Opens VS Code if needed (heavy).",
-      {"action": {"type": "string", "enum": ["open", "problems", "edit", "save_all", "terminal", "info"]},
-       "project": {"type": "string"}, "path": {"type": "string"}, "line": {"type": "integer"},
-       "find": {"type": "string"}, "replace": {"type": "string"}, "start_line": {"type": "integer"},
-       "end_line": {"type": "integer"}, "text": {"type": "string"}, "command": {"type": "string"}},
-      ["action"], group="coding",
-      confirm=lambda a, ctx: ask_if(ctx, "ask_before_shell_commands", f"Run in VS Code: {a.get('command')}")
-      if a.get("action") == "terminal" else None)
-def ide(ctx, action: str, project: str = "", path: str = "", line: int = 1, find: str = "", replace: str = "",
-        start_line: int = 0, end_line: int = 0, text: str = "", command: str = ""):
-    from ..env import ide as vs
-    file = Path(os.path.expanduser(path)) if path else None
-    if file is not None and not file.is_absolute():
-        base = _project(project) if project else (Path(ctx.extra["last_project"]) if ctx.extra.get("last_project")
-                                                  else CODE)
-        file = base / file
-    proj = _project(project) if project else (project_root(file) if file else None) or (
-        Path(ctx.extra["last_project"]) if ctx.extra.get("last_project") else None)
-    if proj is None:
-        return "Error: say which project (or give a file path inside one)."
-    ctx.extra["last_project"] = str(proj)
-    if action == "edit" and vs.find(proj) is None:      # not open there: an edit is no reason to start 1-2 GB of editor
-        if file is None or not (find or start_line):
-            return "Error: give the path, and find + replace or start_line (+ end_line) + text."
-        if not find:
-            rows = _decoded_lines(file)
-            find, replace = "\n".join(rows[int(start_line) - 1:int(end_line or start_line)]), text
-        return code_edit.change(ctx, [{"path": str(file), "old": find, "new": replace, "line": int(start_line or 0)}])
-    w = vs.ensure(proj)
-    if action == "info":
-        r = vs.call(w, "info")
-        return (f"VS Code {r.get('version')} - folders: {', '.join(r.get('folders') or [])}\n"
-                f"active: {r.get('active')}\nunsaved: {r.get('dirty') or 'none'}")
-    if action == "open":
-        if file is None:
-            return "Error: give the path to open."
-        vs.call(w, "open", file=str(file), line=int(line or 1))
-        return f"Opened {file.name} at line {line or 1} in VS Code."
-    if action == "problems":
-        probs = vs.problems(proj, str(file) if file else None)
-        note = ("\n(VS Code has this folder in Restricted Mode, so its language servers only report syntax errors, "
-                "not type errors. The user can choose to trust the folder in VS Code for full checks.)"
-                if vs.restricted(proj) else "")
-        if not probs:
-            return f"No problems reported in {file.name if file else proj.name}." + note
-        rows = [f"{x['severity']}: {Path(x['file']).name}:{x['line']}:{x['col']} {x['message']} [{x['source']}]"
-                for x in probs[:60]]
-        errs = sum(x["severity"] == "error" for x in probs)
-        return f"{errs} errors, {len(probs) - errs} warnings/hints:\n" + "\n".join(rows) + note
-    if action == "edit":
-        if file is None:
-            return "Error: give the path to edit."
-        if find:
-            r = vs.call(w, "edit", file=str(file), find=find, replace=replace)
-        elif start_line:
-            r = vs.call(w, "edit", file=str(file), start_line=int(start_line), end_line=int(end_line or start_line),
-                        text=text)
-        else:
-            return "Error: give find + replace, or start_line (+ end_line) + text."
-        after = file.read_text(encoding="utf-8", errors="replace")
-        landed = (replace in after) if find else (text in after)
-        if not landed:
-            return f"Error: VS Code took the edit, but the new text isn't in {file.name} on disk. Read the file before trying again."
-        return f"Edited and saved {file.name} in VS Code ({r.get('lines')} lines). The new text is in the file."
-    if action == "save_all":
-        vs.call(w, "save_all")
-        return "Saved every open file in VS Code."
-    if action == "terminal":
-        if not command:
-            return "Error: give the command."
-        vs.call(w, "terminal", command=command, cwd=str(proj))
-        return (f"Sent to VS Code's Junior terminal: {command} (the user can watch it there; use code_run when you "
-                "need the output).")
-    return "Error: unknown action."
 
 
 # the rest of the workshop: looking, editing, proving, reviewing, git (they use the project helpers above)

@@ -463,17 +463,6 @@ def _where(ctx, project: str, path: str) -> tuple[Path, Path]:
     return proj, full
 
 
-def unsaved(proj: Path) -> set[str]:
-    """Files with unsaved typing in an open VS Code window: an edit on disk would clash with it."""
-    try:
-        from ..env import ide
-        w = ide.find(proj)
-        dirty = (ide.call(w, "info", timeout=3).get("dirty") or []) if w else []
-        return {os.path.normcase(str(x)) for x in dirty} if isinstance(dirty, list) else set()
-    except Exception:
-        return set()
-
-
 def change(ctx, edits: list[dict], project: str = "", why: str = "") -> str:
     """Make all the edits, or none."""
     plan: dict[Path, dict] = {}
@@ -521,10 +510,6 @@ def change(ctx, edits: list[dict], project: str = "", why: str = "") -> str:
             return f"Error: nothing changed. {who}{e.get('path')} isn't a text file."
     root = next(iter(roots))
     ctx.extra["last_project"] = str(root)
-    typing = unsaved(root) if any(f["raw"] is not None for f in plan.values()) else set()
-    clash = [p.name for p in plan if os.path.normcase(str(p)) in typing]
-    if clash:
-        return f"Error: nothing changed. {', '.join(clash)} has unsaved changes in VS Code. Save there first (ide save_all), then edit."
     before = {}
     for p, f in plan.items():
         try:
@@ -648,9 +633,8 @@ def edit_file(ctx, project: str = "", edits: list | None = None, patch: str = ""
 
 
 @gate("edit_file")
-def _editing_is_not_planning(args, ctx):
-    """With plans shown first, a build can't be slipped in as a pile of new files either. (The first file's full path goes on
-    record too: that is how the panel shows it and how "changed but not checked yet" is known.)"""
+def _full_path_on_record(args, ctx):
+    """The first file's full path goes on record: that is how the panel shows it and how "changed but not checked yet" is known."""
     if not args.get("undo"):
         first = args.get("path") or next((e["path"] for e in args.get("edits") or [] if isinstance(e, dict) and e.get("path")), "") or next(
             (e["path"] for e in from_patch(str(args.get("patch") or "")) if e.get("path")), "")
@@ -661,13 +645,6 @@ def _editing_is_not_planning(args, ctx):
             alone = not any(isinstance(e, dict) and not e.get("path") for e in args.get("edits") or [])
             if alone or args.get("path"):
                 args["path"] = str(first)
-    if not coding.plans_first(ctx):
-        return None
-    for e in args.get("edits") or []:
-        if isinstance(e, dict) and not str(e.get("old") or "").strip():
-            why = coding._plan_before_building({"path": str(coding._project(str(args.get("project") or "")) / str(e.get("path") or ""))}, ctx)
-            if why:
-                return why
     return None
 
 

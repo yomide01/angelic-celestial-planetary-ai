@@ -205,7 +205,6 @@ const Workbench = (() => {
   }
 
   // ── tabs ──
-  const keyOf = (t) => `${t.kind}:${t.base || ''}:${t.path || ''}`;
   async function openFile(path, { line = 0, col = 1, len = 0, quiet = false } = {}) {
     let t = S.tabs.find((x) => x.kind === 'file' && x.path === path);
     if (!t) {

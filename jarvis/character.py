@@ -1112,7 +1112,7 @@ class Character:
         self.feel("done" if ok else "stopped" if ok is None else "failed", text=text, **({} if ok is None else {"seconds": seconds}))
 
     # ── what Junior is doing, in his body ──
-    HANDS = re.compile(r"code_|code$|write_file|edit_file|make_document|install|run_powershell|ide$|create_skill|video|blender")
+    HANDS = re.compile(r"code_|code$|write_file|edit_file|make_document|install|run_powershell|create_skill|video|blender")
 
     def on_state(self, state: str):
         if self.body:

@@ -22,13 +22,12 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-TIERS = ["read", "change", "destructive", "external", "financial"]
 DEFAULT_ASK = ["destructive", "external", "financial"]
 
 READ_TOOLS = {
     "list_folder", "read_file", "find_files", "scan_folder", "laptop_info", "look_at_screen", "recall", "self_status", "my_body", "my_manner", "guest_voice",
-    "voice_status", "web_search", "read_webpage", "use_tools", "ui_tree", "ui_wait", "ask_user", "plan", "step",
-    "code_proposal", "code_look", "game_move", "calculate", "engineering", "science_data", "papers",
+    "web_search", "read_webpage", "use_tools", "ui_tree", "ask_user", "plan", "step",
+    "code_look", "game_move", "calculate", "engineering", "science_data", "papers",
 }
 _GIT = r"\bgit(\s+-c\s+(\"[^\"]*\"|'[^']*'|\S+))*\s+"
 # whole commands, not look-alikes: `docker run --rm`, `del.txt`, the ...\CurrentVersion\Uninstall key (the list of installed
@@ -422,7 +421,7 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
                 if sk == "shortcut" and p is not None and "start menu\\programs\\startup" in str(p).lower():
                     return Decision("destructive", ask=f"Add a Windows Startup shortcut in {p}? Programs there run automatically every time you sign in.")
         return Decision("change")
-    if name in ("run_powershell", "code_run") or (name == "ide" and act == "terminal"):
+    if name in ("run_powershell", "code_run"):
         cmd = str(a.get("command", ""))
         if _reaches_inside(cmd):
             return Decision("destructive", refuse="that goes for my own keys, memory or control line; nothing the user asks for needs it.")

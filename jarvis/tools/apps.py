@@ -104,7 +104,7 @@ def open_app(ctx, name: str, new_window: bool | None = None):
             front = desktop.find_window("") if desktop.windows() else None
             if front is not None and _is_window_of(front, label):
                 return f"{label} is open and in front."
-        return f"Started {label}, but its window hasn't appeared yet (it may still be loading): wait for it, don't open it again."
+        return f"Started {label}, but its window hasn't appeared yet (it may still be loading): look again in a few seconds (windows list), don't open it again."
     if re.fullmatch(r"[\w .+&-]+", name) and os.path.splitext(name)[1].lower() not in RISKY_EXT - {".exe"}:
         try:
             os.startfile(name)  # e.g. "notepad", "calc", "msedge" (a path or script goes through open_target)

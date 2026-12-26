@@ -1,6 +1,6 @@
 """`code_agent`: Junior's coding engine - OpenCode (open source, MIT) run headless inside a project.
 
-Junior stays in charge: it plans with the user (code_proposal), hands a well-specified job to the agent, watches
+Junior stays in charge: it hands a well-specified job to the agent, watches
 every step live in its own Code tab (the files the agent writes, every command it runs and its output), and
 then checks the result itself with code_check before calling anything done. The agent is just a stronger pair
 of hands for writing and fixing code: it reads the whole project, edits many files, runs tests and iterates.
@@ -289,22 +289,6 @@ def _kill(p):
                        creationflags=0x08000000)
     except Exception:
         p.kill()
-
-
-@gate("code_agent")
-def _plan_first(args, ctx) -> str | None:
-    """A new build still needs the plan shown first (structure, dependencies, commands)."""
-    from .coding import _approved, _project, plans_first
-    if not plans_first(ctx):
-        return None
-    proj = _project(str(args.get("project") or ""))
-    if not proj.exists():
-        return None
-    sources = ct.walk(proj, {".py", ".js", ".ts", ".tsx", ".jsx", ".html"})
-    if len(sources) < 3 and not _approved(ctx, proj):
-        return ("Not run: this is a new build. First show the user the plan with code_proposal (structure, "
-                "dependencies, install commands) and get the go-ahead, then hand the job to code_agent.")
-    return None
 
 
 BIG_JOB = re.compile(r"\b(build|create|from scratch|redesign|refactor|rewrite|migrate|convert|port|whole|entire|every (page|file|screen)|all (the )?(pages|files|screens)|"

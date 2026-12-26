@@ -22,9 +22,6 @@ _DUMMY_LOCK = threading.RLock()
 
 CHECK_EVERY = 24 * 3600
 BAD_FOR = 24 * 3600
-DEPRECATION_WORDS = ("deprecat", "discontinu", "shut down", "shutdown", "sunset", "retir", "legacy")
-
-
 def _load(path: Path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8"))

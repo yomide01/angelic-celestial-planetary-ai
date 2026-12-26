@@ -80,7 +80,7 @@ Keys live only in `.env` on this laptop. Never share that file.
 - **Bigger jobs:** he makes a plan you can see, works it step by step, checks the result with a second model and says plainly what wasn't done.
   Parts can go to helper agents that work at the same time. After a stop or restart, "continue" picks the job up.
 - **Coding:** projects in Documents\Code, with tests and a check before he says "done". The **&lt;/&gt;** button shows the work live. Bigger builds use
-  OpenCode (free, open source); his own VS Code extension is in `vscode-junior/`.
+  OpenCode (free, open source). "Open it in VS Code" works too.
 - **Science and engineering:** exact calculation with units, equations, plots, tables and paper search.
 - **Video and 3D:** watches videos, cuts and edits clips; builds and renders scenes in Blender.
 - **Songs and dancing:** "sing me an amapiano song", "sing it again". Songs come from ACE Music or a free model on Hugging Face (only the lyrics and
@@ -162,7 +162,6 @@ Keys live only in `.env` on this laptop. Never share that file.
 | `jarvis/tools/` | What he can do, one file per area |
 | `jarvis/env/` | His hands: screen, windows, browser, MetaTrader, TradingView, Blender, video |
 | `jarvis/hud/` | What you see and hear: home screen, panel, angel, orb, voices, listening (`web/` = the pages) |
-| `scripts/` | Tools: `junior_socket.py` (status, stop or ask from a terminal), `bench_models.py` (compare the free models), `make_icon.py`, `build_vsix.py` |
-| `vscode-junior/` | His VS Code extension (`scripts\build_vsix.py --install` rebuilds it) |
+| `scripts/` | Tools: `junior_socket.py` (status, stop or ask from a terminal), `bench_models.py` (compare the free models), `make_icon.py` |
 | `skills/` | Skills he writes for himself |
 | `data/` | Memory, logs, songs, models, reminders (private, not in git) |

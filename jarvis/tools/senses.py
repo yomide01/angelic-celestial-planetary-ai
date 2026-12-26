@@ -69,18 +69,6 @@ def guest_voice(ctx, action: str = "learn", name: str = ""):
     return guests.learn(hud, name)
 
 
-@tool("voice_status", "How well Junior knows the owner's voice, and how many phrases it has recognised.",
-      group="self")
-def voice_status(ctx):
-    hud = ctx.extra.get("hud")
-    if hud is None or hud.listener.vid is None:
-        return "Voice recognition isn't available."
-    v, st = hud.listener.vid, hud.listener.stats
-    state = "knows your voice" if v.enrolled else "is still learning your voice (needs 3 samples)"
-    return (f"Junior {state}: {len(v.prints)} samples. This session: {st.get('you', 0)} phrases in your voice, "
-            f"{st.get('others', 0)} in other voices (ignored). Threshold {v.threshold}.")
-
-
 @tool("listening",
       "Turn your ears on or off. on=false when the user tells you to stop listening to them / their voice "
       "(it stays off until they say or type 'start listening'); on=true to listen again.",

@@ -62,15 +62,15 @@ TOOL_LABELS = {
     "power": "Power", "updates": "Updates", "pc_settings": "Changing a setting", "clipboard": "Using the clipboard",
     "take_screenshot": "Taking a screenshot", "set_wallpaper": "Changing the wallpaper",
     "make_document": "Writing a document", "windows": "Arranging windows", "ui_tree": "Reading the app",
-    "ui_act": "Working in the app", "ui_wait": "Waiting for the app", "reminder": "Setting a reminder",
+    "ui_act": "Working in the app", "reminder": "Setting a reminder",
     "battery_alert": "Battery alerts", "processes": "Checking running programs", "google": "Using Google",
     "market": "Checking the market", "trade_execute": "Preparing an order", "sing": "Singing",
     "play_music": "Finding the music", "plan": "Planning", "step": "Next step", "use_tools": "Getting the right tools",
     "ask_user": "Asking you", "code_project": "Setting up the project", "code_run": "Running the code",
-    "code_agent": "Coding", "subagents": "Putting my team on it", "windows_skills": "Working in Windows", "video": "Working on the video", "blender": "Working in 3D", "code_check": "Testing the code", "code_look": "Reading the code", "code_git": "Working with git", "code_proposal": "Planning the build",
+    "code_agent": "Coding", "subagents": "Putting my team on it", "windows_skills": "Working in Windows", "video": "Working on the video", "blender": "Working in 3D", "code_check": "Testing the code", "code_look": "Reading the code", "code_git": "Working with git",
     "edit_file": "Editing a file",
-    "ide": "Working in VS Code", "install": "Installing", "listening": "Adjusting my ears",
-    "learn_my_voice": "Learning your voice", "guest_voice": "Learning a voice", "voice_status": "Checking my ears",
+    "install": "Installing", "listening": "Adjusting my ears",
+    "learn_my_voice": "Learning your voice", "guest_voice": "Learning a voice",
 }
 # Junior steps out of the way only when it needs a clean look at your screen. Its browser lives inside the chat
 # panel, and opening/closing apps leaves the orb where it is.
@@ -287,9 +287,6 @@ class Bridge:
     def hide_panel(self):
         self._hud.hide_panel()
         return True
-
-    def code_file(self, rel):
-        return self._hud.code_file(str(rel))
 
     # the Code view (hud/workbench.py): a project is always a name in Documents\\Code, a path is always inside it
     def code_state(self):
@@ -2048,7 +2045,7 @@ class Hud:
 
     # ── the Code tab: Junior's coding work, live (project files + every command and its output) ──
     CODE_TOOLS = {"code_look", "code_git", "code_project", "code_run", "install", "write_file", "edit_file", "read_file", "code_check",
-                  "code_proposal", "ide", "code_agent"}
+                  "code_agent"}
 
     @staticmethod
     def _detail(name: str, args: dict) -> str:
@@ -2070,7 +2067,7 @@ class Hud:
             return f"$ {args.get('command', '')}"[:200]
         if name == "install":
             return f"install {args.get('package', '')} ({args.get('manager', '')})"
-        what = {"code_project": "project", "code_check": "checks", "code_agent": "coding", "ide": "VS Code", "code_proposal": "plan"}.get(name, name)
+        what = {"code_project": "project", "code_check": "checks", "code_agent": "coding"}.get(name, name)
         return " ".join(str(x) for x in (what, args.get("action"), args.get("name") or args.get("project")) if x)[:200]
 
     def on_tool_done(self, name: str, args: dict, out: str):
@@ -2096,11 +2093,6 @@ class Hud:
         from .workbench import walk
         root = Path(proj) if proj else None
         return walk(root, 80)[0] if root and root.is_dir() else []
-
-    def code_file(self, rel: str) -> str:
-        """A file of the project being worked on (plain text, for older pages)."""
-        r = self.bench.read(Path(self.ctx.extra.get("last_project") or "").name, rel)
-        return str(r.get("text", ""))[:60000] if r["ok"] else "(can't open that file)"
 
     def open_in_vscode(self, project) -> dict:
         from ..tools.coding import code_project
@@ -2270,16 +2262,9 @@ class Hud:
         who = f", {self.user}" if self.user else ""
 
         def run():
-            seen = None
-            if self.hcfg.get("face_check_on_greet", True):
-                try:  # only if Junior has learned your face: a 1-second offline look (camera light flashes)
-                    from ..tools.eyes import check_owner
-                    seen = check_owner(self.ctx)
-                except Exception as e:
-                    log.info("face check skipped: %s", e)
-            extra = " Good to see you." if seen else ""
+            extra = ""
             if kind == "start" and self._unfinished:
-                extra += f" I still have an unfinished job: {self._unfinished[:80]}. Say continue to pick it up."
+                extra = f" I still have an unfinished job: {self._unfinished[:80]}. Say continue to pick it up."
             self.dress()
             wish = self.wish()
             text = (f"{wish or f'Good {part}'}{who}. {self.short} is online.{extra}" if kind == "start"
@@ -2289,12 +2274,6 @@ class Hud:
                     if mine and self.router.mode == "online" else text)
             self.say(f"{wish}{who}! {said}" if wish and wish.lower() not in said.lower() else said)
         threading.Thread(target=run, daemon=True).start()
-
-    def on_eyes_event(self, kind: str, away: float = 0):
-        if kind == "owner_back" and self.hcfg.get("greet_on_return", True) and not self.busy and not self.locked and not self._asked_quiet():
-            log.info("owner back after %.0f min", away / 60)
-            who = f", {self.user}" if self.user else ""
-            self.say(f"Welcome back{who}.")
 
     # ── background watchers ──
     def _save_dot_position(self, rect):
@@ -2638,15 +2617,6 @@ class Hud:
             self._start_character()
         except Exception:
             log.exception("character unavailable: the orb stays")
-        if self.hcfg.get("eyes_live", True):
-            try:  # live camera: Junior always sees who's at the laptop (offline), and can watch on request
-                from ..tools import eyes
-                eyes.live = eyes.LiveEyes(fps=float(self.hcfg.get("eyes_fps", 5)),
-                                          should_run=lambda: not self.locked, on_event=self.on_eyes_event)
-                eyes.live.start()
-                self.ctx.extra["eyes_live"] = eyes.live
-            except Exception:
-                log.exception("live eyes unavailable")
         from .. import guard
         if guard.left() > 60:                       # I was on guard when I was restarted: straight back to it
             def back():

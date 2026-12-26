@@ -8,7 +8,6 @@ size) in data/code_maps, so a second look at a big project takes a moment.
 from __future__ import annotations
 
 import ast
-import builtins
 import difflib
 import hashlib
 import json
@@ -28,9 +27,6 @@ LANGS = {".py": "Python", ".pyw": "Python", ".js": "JavaScript", ".mjs": "JavaSc
          ".svelte": "Svelte", ".sql": "SQL"}
 WORDS = {"if", "for", "while", "switch", "catch", "function", "return", "typeof", "await", "new", "else", "do", "with", "super", "import", "require",
          "constructor", "void", "delete", "in", "of", "case", "throw", "yield", "async"}
-_BUILTINS = set(dir(builtins))
-
-
 def is_test(rel: str) -> bool:
     name = rel.rsplit("/", 1)[-1]
     stem = name.rsplit(".", 1)[0]

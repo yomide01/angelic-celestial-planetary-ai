@@ -164,14 +164,13 @@ def make_mp4(frames: list, width: int = 960) -> bytes:
 
 
 class LiveEyes:
-    """The camera kept open all the time (live video). Frames are read continuously; a few times a second
-    faces are found and recognised offline, so Junior always knows who's at the laptop. Recent frames are
+    """The camera kept open during a watch or while on guard (live video). Frames are read continuously; twice a second
+    faces are found and recognised offline. Recent frames are
     kept in memory (never saved) so Junior can look at the last few seconds as video."""
 
-    def __init__(self, fps: float = 5.0, should_run=None, on_event=None):
+    def __init__(self, fps: float = 4.0):
         self.fps = fps
-        self.should_run = should_run or (lambda: True)
-        self.on_event = on_event or (lambda *a: None)
+        self.should_run = lambda: True
         self.enabled = True
         self.history: collections.deque = collections.deque(maxlen=int(fps * 12))  # (time, jpeg): raw frames would take 160 MB
         self.latest = None        # the newest frame, as it came
@@ -273,8 +272,6 @@ class LiveEyes:
         self.faces = faces
         owner = any(d["name"] == "owner" for d in faces)
         if owner:
-            if now - self.owner_seen > 300 and self.owner_seen:
-                self.on_event("owner_back", now - self.owner_seen)
             if now - self.owner_seen > 60:
                 self.owner_since = now
             self.owner_seen = now
@@ -443,21 +440,21 @@ def long_watch(ctx, seconds: float, question: str = "") -> str:
         _watch["stop"] = stop
     seconds = min(seconds, 7200.0)
     hud = ctx.extra.get("hud")
-    borrowed = live is not None and live.enabled
     if live is None:
-        live = LiveEyes(fps=4.0, should_run=lambda: not getattr(hud, "locked", False))
+        live = LiveEyes()
         live.start()
+    live.should_run = lambda: not getattr(hud, "locked", False)
     live.enabled = True
     end = time.time() + 10
     while not live.running and time.time() < end:
         time.sleep(0.2)
     if not live.running:
-        live.enabled = borrowed
+        live.enabled = False
         with _watch_lock:
             _watch.clear()
         return f"Error: the camera isn't available ({live.error or 'it did not start'})."
     ctx.extra["eyes_live"] = live
-    threading.Thread(target=_keep_watch, args=(ctx, hud, seconds, question, stop, borrowed), name="long-watch",
+    threading.Thread(target=_keep_watch, args=(ctx, hud, seconds, question, stop), name="long-watch",
                      daemon=True).start()
     return (f"The watch has started and goes on in the background for {_span(seconds)} (camera light on). The report comes by "
             "itself at the end. Tell the user it has begun, that they can say \"stop watching\" any time, and nothing about what "
@@ -484,11 +481,10 @@ def guard(ctx, seconds: float = 0, again: bool = False) -> str:
     known = "owner" in engine().known
     seconds = min(float(seconds or 0) or 10 * 3600.0, 12 * 3600.0)
     hud = ctx.extra.get("hud")
-    borrowed = live is not None and live.enabled
     if live is None:
-        live = LiveEyes(fps=4.0)
+        live = LiveEyes()
         live.start()
-    allowed, live.should_run = live.should_run, lambda: True          # a guard doesn't stop because the screen is locked
+    live.should_run = lambda: True          # a guard doesn't stop because the screen is locked
     live.enabled = True
     end = time.time() + 10
     while not live.running and time.time() < end:
@@ -498,7 +494,7 @@ def guard(ctx, seconds: float = 0, again: bool = False) -> str:
     img = live.latest if seeing else None
     dark = img is not None and float(img.mean()) < 32
     ctx.extra["eyes_live"] = live
-    threading.Thread(target=_stand_guard, args=(ctx, hud, seconds, stop, borrowed, allowed, known, again), name="guard", daemon=True).start()
+    threading.Thread(target=_stand_guard, args=(ctx, hud, seconds, stop, known, again), name="guard", daemon=True).start()
     until = f"{datetime.datetime.now() + datetime.timedelta(seconds=seconds):%H:%M}"
     return (f"I'm on guard until {until}, starting in 15 seconds so you can move away. "
             + ("If somebody comes close I warn them out loud, and if they stay, or I see a face that isn't yours, or anyone touches the laptop or pulls the charger, I sound a siren at full volume. " if seeing else
@@ -508,7 +504,7 @@ def guard(ctx, seconds: float = 0, again: bool = False) -> str:
             + "Leave the lid open and unplug any earphones. Say \"stop guarding\" to end it.")
 
 
-def _stand_guard(ctx, hud, seconds, stop, borrowed, allowed, known, again):
+def _stand_guard(ctx, hud, seconds, stop, known, again):
     from .. import guard as post
     t0, came, broke = time.time(), [], False
     try:
@@ -519,9 +515,8 @@ def _stand_guard(ctx, hud, seconds, stop, borrowed, allowed, known, again):
         if hud is not None:
             hud._announce("Something went wrong, so I'm not guarding any more.")
     finally:
-        live.enabled, live.should_run = borrowed, allowed
-        if not borrowed:
-            ctx.extra.pop("eyes_live", None)
+        live.enabled = False
+        ctx.extra.pop("eyes_live", None)
         _watch.clear()
         if not broke:
             text = f"I guarded your laptop for {_span(time.time() - t0)}. " + (f"The alarm rang at {'; '.join(came)}." if came else "Nobody came near it.")
@@ -549,7 +544,7 @@ def loudly(ring):
             pass
 
 
-def _keep_watch(ctx, hud, seconds, question, stop, borrowed):
+def _keep_watch(ctx, hud, seconds, question, stop):
     """One continuous recording, cut into clips that follow each other without a gap; each is watched by a model while the
     next is being recorded. At most 40 clips (long watches get longer clips), to spare the free allowance."""
     import concurrent.futures as cf
@@ -598,9 +593,8 @@ def _keep_watch(ctx, hud, seconds, question, stop, borrowed):
     except Exception:
         log.exception("the watch broke off")
     took = time.time() - t0
-    live.enabled = borrowed
-    if not borrowed:
-        ctx.extra.pop("eyes_live", None)
+    live.enabled = False
+    ctx.extra.pop("eyes_live", None)
     _watch.clear()
     if len(clip) > 5:
         jobs.append(pool.submit(see, clip, not jobs))
@@ -653,26 +647,6 @@ def describe_faces(faces) -> str:
     return f"{len(faces)} face(s): " + "; ".join(parts)
 
 
-def check_owner(ctx) -> bool | None:
-    """Quick offline look for the owner's face (used to greet them). None if no face has been learned."""
-    eng = engine()
-    if "owner" not in eng.known:
-        return None
-    if live is not None and live.running:
-        time.sleep(1.0)
-        seen = time.time() - live.owner_seen < 3
-        if seen:
-            ctx.extra["owner_present"] = datetime.datetime.now().strftime("%H:%M")
-            saw_owner()
-        return seen
-    faces = eng.faces(grab(2, 0.15)[-1])
-    seen = any(d["name"] == "owner" for d in faces)
-    if seen:
-        ctx.extra["owner_present"] = datetime.datetime.now().strftime("%H:%M")
-        saw_owner()
-    return seen
-
-
 def photo(ctx, count: int = 1) -> str:
     """A photo with his own eyes: no app, no clicking. It stays on this laptop."""
     import os
@@ -706,9 +680,9 @@ def photo(ctx, count: int = 1) -> str:
       "this', 'who's here', 'keep watch of me'. guard = all night (`seconds` optional): warn and sound a SIREN when somebody other than the owner comes near or touches "
       "the laptop: for 'alert / wake me if someone comes', 'be my CCTV', 'watch my things while I sleep'. Never promise an alert without it. The camera is off otherwise. Also: stop_watch (end a long watch now, with its "
       "report); who (offline: who is at the laptop); learn_face (name defaults to the owner); forget_face; faces (list "
-      "learned faces); close / open.",
+      "learned faces).",
       {"action": {"type": "string", "enum": ["look", "photo", "watch", "guard", "who", "learn_face", "forget_face", "faces",
-                                             "close", "open", "stop_watch"]},
+                                             "stop_watch"]},
        "question": {"type": "string"}, "name": {"type": "string", "description": "for learn/forget; default owner"},
        "seconds": {"type": "number", "description": "for watch: how long, default 4"}},
       ["action"], group="camera")
@@ -717,12 +691,6 @@ def eyes(ctx, action: str, question: str = "", name: str = "", seconds: float = 
     label = (name or "owner").strip().lower()
     if label in ("me", "my face", "myself", "master", owner_name(ctx).lower()):
         label = "owner"
-    if action in ("close", "open"):
-        if live is None:
-            return ("My camera is off and only switches on for a moment when you ask me to look (that saves "
-                    "battery and keeps your privacy). Just ask 'what do you see?' any time.")
-        live.enabled = action == "open"
-        return "Eyes open: I'm watching through the camera." if live.enabled else "Eyes closed: the camera is off."
     if action == "photo":
         return photo(ctx, int(seconds) if seconds and seconds != 4 else 1)
     if action == "stop_watch":

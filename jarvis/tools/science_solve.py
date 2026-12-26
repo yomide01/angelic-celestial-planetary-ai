@@ -125,10 +125,6 @@ def _times(a, b):
     return out
 
 
-def _nominal(q: Q) -> Q:
-    return Q(q.v, q.d, q.u, None, q.point)
-
-
 def _by_formula(calc: Calc, eq, x: str) -> list[Q] | None:
     """Straight lines, quadratics (exact, with uncertainty) and higher polynomials."""
     p = _powers(calc, ("bin", "-", eq[1], eq[2]), x)

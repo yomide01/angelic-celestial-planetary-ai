@@ -11,7 +11,7 @@ from . import TOOLS, tool
 
 
 @tool("self_status", "Report on yourself: your brains (models, status, deprecation warnings), tools, skills, "
-      "memory size and version.", group="self")
+      "how well you know the owner's voice, memory size and version.", group="self")
 def self_status(ctx):
     lines = [f"AAT Junior version {__version__}", "Brains (tried in this order):"]
     for b in ctx.router.brains:
@@ -36,6 +36,10 @@ def self_status(ctx):
     from .. import skills as installed
     names = [n + ("" if n in installed._ready else " (not in use: its files changed)") for n in installed.records()]
     lines.append(f"Skills from GitHub ({len(names)}): {', '.join(names) or 'none'}")
+    ears = getattr(ctx.extra.get("hud"), "listener", None)
+    if getattr(ears, "vid", None) is not None:
+        lines.append(f"Ears: the owner's voice is {'known' if ears.vid.enrolled else 'not known yet (needs 3 samples)'}, {len(ears.vid.prints)} samples; this session "
+                     f"{ears.stats.get('you', 0)} phrases in it, {ears.stats.get('others', 0)} in other voices (ignored)")
     st = ctx.memory.stats()
     lines.append(f"Memory: {st['facts']} facts, {st['messages']} messages, {st['bytes'] / 1024:.0f} KB on disk, compressed and encrypted")
     return "\n".join(lines)

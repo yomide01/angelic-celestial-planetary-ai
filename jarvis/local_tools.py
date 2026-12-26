@@ -112,7 +112,7 @@ def _document(path: str, text: str, title: str = ""):
     return "make_document", {"path": _full(path), "content": text, **({"title": title} if title else {})}
 
 
-_CHECKS = ("wifi_networks|wifi_saved|bluetooth_devices|network_check|open_connections|battery_health|health_check|recent_errors|sleep_history|problem_devices|"
+_CHECKS = ("wifi_networks|wifi_saved|bluetooth_devices|network_check|open_connections|health_check|recent_errors|sleep_history|problem_devices|"
            "startup_apps|default_apps|recent_files|printers|scheduled_tasks|services|temp_files|recycle_bin|power_plan|screens|lid")
 # The other tools, in the same form, plus the words that call for them; "net" at the end = only while there is internet.
 MORE: dict[str, tuple] = {
@@ -181,7 +181,7 @@ MORE: dict[str, tuple] = {
     "run_code": ("code_run", "project command", "a command in the project", _args("code_run", "project", "command"), r"run\b.*\b(?:project|script|code|tests?|\w+\.py)|project"),
     "test_code": ("code_check", "project", "PASS or FAIL: always after a change", _args("code_check", "project"), r"tests?|project|bug|check .*\bcode"),
     "git": ("code_git", "project do=status|diff|log|commit message?", "", lambda project, do, message="": ("code_git", {"project": project, "action": do, **({"message": message} if message else {})}), r"git|commit|diff"),
-    "vscode": ("ide", "project path?", "open it in VS Code", _act("ide", "open", "project", "path"), r"vs ?code|visual studio"),
+    "vscode": ("code_project", "project", "open it in VS Code", _act("code_project", "open", "name"), r"vs ?code|visual studio"),
     "play_video": ("video", "file", "a video file, in the player", lambda file: ("video", {"action": "open", "source": _full(file)}), r"(?:play|open|watch)\b.*\b(?:video|movie|film|\w+\.(?:mp4|mkv|avi|mov))"),
     "player": ("video", "do=play|pause|seek|forward|back|speed|volume|mute|unmute|fullscreen value?", "the video that is open", lambda do, value="": ("video", {"action": "control", "op": do, **({"value": value} if value else {})}),
                r"pause|resume|rewind|forward|full ?screen|(?:the|this) (?:video|movie)"),
@@ -209,15 +209,14 @@ MORE: dict[str, tuple] = {
     "calendar": ("google", "days:int", "what is planned", _act("google", "calendar_list", "days"), r"calendar|appointments?|meetings?|schedule", "net"),
     "install": ("install", "package", "a Windows program by its winget name (it asks them)", _act("install", "install", "package"), r"install|download", "net"),
     "find_program": ("install", "name", "the winget name of a program", _act("install", "search", "package"), r"install|download", "net"),
-    "updates": ("updates", "do=check_windows|check_apps|open_settings", "", lambda do: ("updates", {"action": do}), r"updates?|up to date", "net"),
+    "updates": ("updates", "do=check_windows|check_apps", "", lambda do: ("updates", {"action": do}), r"updates?|up to date", "net"),
     "quote": ("market", "symbol", "the price now in MetaTrader", _act("market", "quote", "symbol"), r"price|gold|xau\w*|btc|bitcoin|eur\w*|gbp\w*|nas\w*|mt5|quote", "net"),
     "trades": ("market", "what=account|positions|orders|history", "their MetaTrader account (only looking)", lambda what: ("market", {"action": what}), r"mt5|metatrader|positions?|trades?|balance|account", "net"),
 }
 MORE["install"] = ("install", "package", MORE["install"][2], lambda package: ("install", {"manager": "winget", "action": "install", "package": package}), *MORE["install"][4:])
 MORE["find_program"] = ("install", "name", MORE["find_program"][2], lambda name: ("install", {"manager": "winget", "action": "search", "package": name}), *MORE["find_program"][4:])
 # Not for this model: what needs eyes (it can't see pictures), the big online models, or real money.
-NEVER = {"computer", "look_at_screen", "trade_execute", "code_agent", "code_proposal", "subagents", "use_tools", "plan", "step", "ask_user", "play_game", "papers", "create_skill", "accent", "open_target",
-         "voice_status"}
+NEVER = {"computer", "look_at_screen", "trade_execute", "code_agent", "subagents", "use_tools", "plan", "step", "ask_user", "play_game", "papers", "create_skill", "open_target"}
 _CALLS_FOR = {n: re.compile(rf"\b(?:{t[4]})s?\b", re.I) for n, t in MORE.items()}
 
 

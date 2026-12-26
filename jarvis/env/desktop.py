@@ -959,29 +959,6 @@ def act(ref: int, action: str, value: str = "") -> str:
 
 
 @on_uia_thread
-def wait_for(w_query: str, name: str = "", timeout: float = 10.0) -> str:
-    """Wait until a window (and optionally a control named `name` in it) appears."""
-    from ..core import runtime
-    end = time.time() + timeout
-    last = ""
-    while time.time() < end:
-        runtime.check()
-        try:
-            w = find_window(w_query)
-            if not name:
-                return f"Found {w.brief()}."
-            with uia() as auto:
-                root = auto.ControlFromHandle(w.hwnd)
-                c = auto.Control(searchFromControl=root, Name=name, searchDepth=30)
-                if c.Exists(0.2, 0.1):
-                    return f"Found \"{name}\" in {w.brief()}."
-        except DesktopError as e:
-            last = str(e)
-        runtime.sleep(0.4)
-    return f"Not found within {timeout:.0f}s. {last}".strip()
-
-
-@on_uia_thread
 def text_of(w: Win, limit: int = 6000) -> str:
     """All the readable text of a window (labels, values, document text)."""
     out, seen = [], set()

@@ -64,7 +64,7 @@ TEAM: dict[str, tuple[str, str, list[str], str]] = {
                "is good, say so and why.", ["files", "coding"], "verifier"),
 }
 NOT_THEIRS = {"subagents", "plan", "step", "ask_user", "remember", "forget", "lesson", "create_skill", "github_skills", "learn_my_voice", "sing",
-              "listening", "voice_status", "trade_execute", "self_status"}
+              "listening", "trade_execute", "self_status"}
 NO_WORK = {"use_tools"}          # calls that prove nothing
 HANDS = {"open_app", "open_target", "close_app", "browser", "computer", "ui_act", "windows"}
 _hands = threading.Lock()

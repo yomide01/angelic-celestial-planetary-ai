@@ -76,9 +76,6 @@ brains:
     max_prompt_tokens: 40000
     max_output_tokens: 4096
 
-  # Two more free providers (no card needed). They stay off until their key is in .env, then join by themselves:
-  #   NVIDIA     https://build.nvidia.com       -> NVIDIA_API_KEY      (strong models, many requests a day)
-  #   SambaNova  https://cloud.sambanova.ai     -> SAMBANOVA_API_KEY   (20 requests a day per model)
   - name: backup-3
     provider: gemini
     base_url: https://generativelanguage.googleapis.com/v1beta/openai/
@@ -101,6 +98,7 @@ brains:
     max_prompt_tokens: 200000   # Gemini reads up to ~1M tokens; free-tier per-minute limits are lower
     max_output_tokens: 8192
 
+  # Optional: stays off until a free SAMBANOVA_API_KEY (https://cloud.sambanova.ai) is in .env, then joins by itself.
   - name: backup-4
     provider: sambanova
     base_url: https://api.sambanova.ai/v1
@@ -182,10 +180,9 @@ orchestrator:
 # Junior never touches Windows / Program Files / its own program files, and never types passwords.
 policy:
   ask_for: [destructive, external, financial]
-  approve_coding_plans: false      # true = Junior shows the plan of a new build and waits for your OK
   workspace: ~/Documents/Code      # coding projects: Junior may create and overwrite files here freely
 
-# Older per-kind switches (still honoured: true = also ask for that kind of action)
+# More questions, if you ever want them: true = also ask before that kind of action
 safety:
   ask_before_shell_commands: false
   ask_before_file_changes: false    # deletes still go to the Recycle Bin, so they can be undone
@@ -194,8 +191,6 @@ safety:
   ask_before_closing_apps: false
   ask_before_power: false           # restart / shut down still wait 15 s so you can say "cancel"
   ask_before_installing: false      # winget / pip / npm installs
-  ask_before_sending: false         # emails and Google changes you asked for
-  ask_before_new_skills: false     # Junior writing new abilities for itself (code is kept in skills/)
   # MT5 orders: see trading.execution below (off by default; when on, every order asks)
 
 # --- On screen: home screen, panel, angel and orb ----------------------------------------
@@ -224,9 +219,6 @@ hud:
   # and what never started; "wait"/"hold on" pauses it (until "go on"); anything else is a correction.
   center_when_free: true        # the face rests in the middle of the screen when nothing is open...
   center_after_idle_minutes: 3  # ...or when you haven't touched the laptop for this long
-  eyes_live: false              # camera only when you ask ("what do you see?", "what am I holding?"); true = always on (uses battery)
-  eyes_fps: 5
-  greet_on_return: true         # "Welcome back" when the camera sees you return after 5+ minutes away
   only_when_curious: true       # while an app is open the angel/orb stays out of sight; he comes out for a moment when he is curious about what
                                 # you do, has something for you, or you talk to him. false = he keeps you company all the time
   hide_while_you_work: true     # the idle orb steps aside while you type/click in other apps
@@ -268,7 +260,6 @@ hud:
   greet_on_start: true          # say hello when Windows starts
   greet_on_unlock: true         # say "Welcome back" after you unlock
   greet_after_minutes: 2        # ...if the laptop was locked at least this long
-  face_check_on_greet: false    # true = a 1-second camera look when greeting you (camera only on request now)
   listen_when_locked: false     # keep this off: anyone near a locked laptop could give commands
   local_speech_model: base.en   # offline speech recognition used when Groq isn't available
   debug_listen: false           # true = log every phrase the mic hears (for troubleshooting only)

@@ -5,14 +5,11 @@ mouth stay real. A line is ONE unbroken path through the recording: consonants r
 the vowel lands on it, and long notes wander about inside the steady part of the vowel instead of being stretched. The tune
 follows what is measured in trained singers (Saitou, Goto, Unoki, Akagi 2007): the pitch overshoots and settles, dips into
 consonants, drifts a little, and long notes get a vibrato that starts late and is never quite regular.
-
-If the singing vocoder `data/models/singing/*.onnx` (PC-NSF-HiFiGAN, not downloaded by itself) is there, it renders the same path.
 """
 from __future__ import annotations
 
 import logging
 import re
-import threading
 
 import numpy as np
 from scipy.signal import butter, lfilter, resample_poly, sosfilt, sosfiltfilt
@@ -416,8 +413,7 @@ def sing(take: Take, notes: list[Note], rng, how: dict | None = None, size: floa
             amp[i + 1:i + 9] *= np.linspace(.1, 1, len(amp[i + 1:i + 9]))
     k = min(90 if sung else 40, n)
     amp[-k:] *= np.cos(np.linspace(0, np.pi / 2, k)) ** 1.3
-    out = neural(take, src, pitch, amp) if vocoder() and sung else None
-    return start, out if out is not None else _lay(take, src, live, pitch, amp, rng, size)
+    return start, _lay(take, src, live, pitch, amp, rng, size)
 
 
 def _lay(take: Take, src, live, pitch, amp, rng, size) -> np.ndarray:
@@ -478,64 +474,3 @@ def breath(sec: float, rng, size: float = 1.0) -> np.ndarray:
     return y / 2.2 * env * (1 + .15 * _slow_noise(n, 9, rng, SR)) * size
 
 
-# ── the singing vocoder, if the user ever agrees to download it ──
-_voc: list = []
-_voc_lock = threading.Lock()
-
-
-def vocoder():
-    """The ONNX session (PC-NSF-HiFiGAN, 44.1 kHz, 128 mel bands, hop 512), or None. Looked for once."""
-    with _voc_lock:
-        if not _voc:
-            _voc.append(None)
-            from ..config import DATA
-            found = sorted((DATA / "models" / "singing").glob("*.onnx")) if (DATA / "models" / "singing").is_dir() else []
-            if found:
-                try:
-                    import onnxruntime as ort
-                    o = ort.SessionOptions()
-                    o.intra_op_num_threads, o.inter_op_num_threads = 2, 1
-                    s = ort.InferenceSession(str(found[0]), o, providers=["CPUExecutionProvider"])
-                    if {"mel", "f0"} <= {i.name for i in s.get_inputs()}:
-                        _voc[0] = s
-                    log.info("singing vocoder %s: %s", found[0].name, "ready" if _voc[0] else "not one I can use")
-                except Exception as e:
-                    log.info("singing vocoder didn't load: %s", e)
-        return _voc[0]
-
-
-def _mel(x44: np.ndarray) -> np.ndarray:
-    """The picture of the sound that vocoder reads: log mel, 40-16000 Hz (Slaney scale), window 2048, hop 512."""
-    pad = (2048 - 512) // 2
-    fr = np.lib.stride_tricks.sliding_window_view(np.pad(x44, pad, mode="reflect"), 2048)[::512]
-    mag = np.abs(np.fft.rfft(fr * np.hanning(2049)[:-1], axis=1))
-    def to(f): return np.where(f < 1000, f * 3 / 200, 15 + np.log(np.maximum(f, 1) / 1000) * 27 / np.log(6.4))
-    def back(m): return np.where(m < 15, m * 200 / 3, 1000 * np.exp((m - 15) * np.log(6.4) / 27))
-    edges = back(np.linspace(to(np.array(40.0)), to(np.array(16000.0)), 130))
-    f = np.fft.rfftfreq(2048, 1 / 44100)
-    up = (f[None] - edges[:-2, None]) / np.diff(edges)[:-1, None]
-    down = (edges[2:, None] - f[None]) / np.diff(edges)[1:, None]
-    bank = np.maximum(0, np.minimum(up, down)) * (2 / (edges[2:] - edges[:-2]))[:, None]
-    return np.log(np.maximum(mag @ bank.T, 1e-5)).astype(np.float32)
-
-
-def neural(take: Take, src, pitch, amp) -> np.ndarray | None:
-    """The same path and tune, drawn as a mel picture and sung by the vocoder. None = it failed (the cycles are laid instead)."""
-    try:
-        if not hasattr(take, "mel"):
-            take.mel = _mel(resample_poly(take.x, 147, 80))
-        frames = int(len(src) / 1000 * 44100 / 512)
-        ms = np.minimum(len(src) - 1, (np.arange(frames) + .5) * 512 / 44.1).astype(int)
-        where = np.clip(src[ms] * 44100 / SR / 512 - .5, 0, len(take.mel) - 1.001)
-        i, w = where.astype(int), (where % 1)[:, None]
-        mel = take.mel[i] * (1 - w) + take.mel[np.minimum(i + 1, len(take.mel) - 1)] * w + np.log(np.maximum(amp[ms], 1e-4))[:, None]
-        mel = np.where((src[ms] < 0)[:, None], np.log(1e-5), mel)
-        f0 = hz(pitch[ms])
-        y = np.ravel(vocoder().run(None, {"mel": mel[None].astype(np.float32), "f0": f0[None].astype(np.float32)})[0])
-        y = resample_poly(y.astype(np.float64), 80, 147)
-        want = int(len(src) * SR / 1000)
-        return np.pad(y, (0, max(0, want - len(y))))[:want]
-    except Exception as e:
-        log.info("singing vocoder failed: %s", e)
-        _voc[0] = None
-        return None

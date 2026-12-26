@@ -85,9 +85,6 @@ class Memory:
         with v.lock:
             return [{"role": m[2], "content": m[3]} for m in v.msgs[-limit:]]
 
-    def search_messages(self, query: str, k: int = 5) -> list[tuple[float, str, str]]:
-        return [(m[1] / 1000, m[2], m[3]) for m in self.find(query, k=k)]
-
     def find(self, query: str = "", since: int | None = None, until: int | None = None, k: int = 8, skip=()) -> list[tuple]:
         """The messages (number, ms, role, text) that fit best: rare words count most, then how many of the words are there,
         then how recent it is. `since` / `until` in ms. Without a date of its own the query is read for one ("yesterday")."""

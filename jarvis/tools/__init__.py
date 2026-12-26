@@ -122,7 +122,7 @@ GROUPS = {
                r"see me|look at me|watch(ing)? (of |over |on )?(me|us|my room|the room|the door)|keep (a |an )?(watch|eye)|"
                r"what am i (doing|holding|wearing)|holding|wearing|face|faces|who am i|who is (this|that|here)|"
                r"what (do|can) you see|recogni[sz]e|your eyes|selfie|in front of (you|the laptop))\b"),
-    "coding": ("coding workspace: projects, VS Code, terminals, installing tools and packages",
+    "coding": ("coding workspace: projects, terminals, installing tools and packages",
                r"\b(cod(e|es|ing)|scripts?|programs?|programming|python|javascript|typescript|node(js)?|react|html|css|"
                r"vs ?code|projects?|websites?|debug|compile|install|pip|npm|winget|git|github|repo(sitory)?|"
                r"dependenc\w+|librar(y|ies)|packages?|bugs?|(build|create|make|develop) (me )?(an? |the |my )?"
@@ -177,7 +177,7 @@ def ask_if(ctx: ToolContext, safety_key: str, question: str) -> str | None:
 
 
 # Not in the short list of everything: rare or delicate ones, still reached through their set (use_tools)
-RARE = {"trade_execute", "ide", "code_git", "code_proposal", "code_look", "ui_wait", "ui_act", "ui_tree", "voice_status", "create_skill", "lesson", "github_skills", "use_skill", "mcp", "papers",
+RARE = {"trade_execute", "code_git", "code_look", "ui_act", "ui_tree", "create_skill", "lesson", "github_skills", "use_skill", "mcp", "papers",
         "plot", "data_analysis", "engineering", "game_move", "battery_alert"}
 
 
@@ -228,7 +228,7 @@ def use_tools(ctx, set: str):
 
 # How long a tool may run before the agent gives up on it (seconds). Long-running tools get more.
 TIMEOUTS = {"install": 900, "updates": 1800, "sing": 300, "browser": 150, "find_files": 150, "market": 480,
-            "google": 330, "look_at_screen": 90, "eyes": 60, "play_music": 60, "power": 30, "ide": 120,
+            "google": 330, "look_at_screen": 90, "eyes": 60, "play_music": 60, "power": 30,
             "ask_user": 660, "code_agent": 4000, "subagents": 3000, "windows_skills": 620, "video": 2400, "blender": 22000, "code_check": 600, "computer": 90, "papers": 240, "code_git": 320, "play_game": 3700, "game_move": 60}
 
 
