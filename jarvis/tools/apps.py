@@ -65,6 +65,10 @@ WRITING = r"notepad|wordpad|word|excel|powerpoint|paint"
       "new_window=true only when a second, fresh window is really wanted.",
       {"name": {"type": "string"}, "new_window": {"type": "boolean"}}, ["name"])
 def open_app(ctx, name: str, new_window: bool | None = None):
+    from . import request_of
+    asked = request_of(ctx)
+    if re.search(r"\balarms?\b|\bclock\b", name, re.I) and re.search(r"\b(?:wake|remind\w*|alarm|timer)\b", asked, re.I) and not re.search(r"\b(?:clock|alarms?) app|windows|alarms? (?:&|and) clock", asked, re.I):
+        return "Error: they want YOU to wake or remind them, not a Windows app: use `reminder` (action add, kind alarm, when = the time). It rings by itself."
     app, close = match(name)
     if app:
         from ..env import desktop
@@ -153,7 +157,7 @@ def _already_showing(p) -> str:
       "File Explorer, or a URL in the user's normal browser).", {"target": {"type": "string"}}, ["target"],
       confirm=_confirm_target)
 def open_target(ctx, target: str):
-    from .files import resolve
+    from .files import meant, resolve
     t = target.strip().strip('"')
     if t.lower().startswith(("http://", "https://", "mailto:")):
         from ..core.orchestrator import LOCAL_URL, answers
@@ -163,7 +167,7 @@ def open_target(ctx, target: str):
                     "background=true) and use the address it prints.")
         os.startfile(t)
         return f"Opened {t} in the default browser."
-    p = resolve(t)
+    p = meant(resolve(t))
     if not p.exists():
         return f"Not found: {p}"
     shown = _already_showing(p)

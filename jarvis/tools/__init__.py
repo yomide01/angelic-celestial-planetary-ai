@@ -141,7 +141,9 @@ GROUPS = {
                      r"timers?|wake me|countdown|snooze|in \d+ ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)|"
                      r"battery|charg\w+|plugged|process(es)?|task manager|(is|are|what'?s) (still )?running|cpu|ram|memory usage|slow|"
                      r"freez\w*|hang(s|ing)?|not responding|end task|kill|o'?clock|\d ?(am|pm))\b"),
-    "games": ("play board games and puzzles by exact calculation, also whole games on web pages",
+    "games": ("play any game: board games and puzzles by exact calculation, and whole games on web pages (golf, cards, action)",
+              r"\b((play|playing|beat)\b.{0,30}\b(golf|whot|cards?|solitaire|uno|ludo|pool|snooker|football|soccer|fifa|mario|penalt(y|ies)|racing|fighting|shooting|shooter|zombies?|platformer|"
+              r"runner|snake|tetris|pac.?man|candy|crazygames|poki)|mini.?golf|video ?games?|online games?)\b|"
               r"\b(tic.?tac.?toe|noughts|connect ?(4|four)|chess|checkers|draughts|reversi|othello|gomoku|2048|minesweeper|sudoku|wordle|hangman|anagrams?|"
               r"mastermind|nim|puzzles?|riddles?|board ?games?|(play|win|beat|lose|lost)\w*\b.{0,30}\bgames?)\b"),
     "science": ("exact calculations with units, engineering checks, constants and materials, data analysis, plots, real papers",

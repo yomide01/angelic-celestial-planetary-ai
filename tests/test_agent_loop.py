@@ -145,7 +145,7 @@ agent.handle("are you sure about that answer")
 msgs = b.client.calls[-1]["messages"]
 check("assistant messages carry no marker", not any("actions:" in (m.get("content") or "") for m in msgs
                                                   if m["role"] == "assistant"))
-check("the note sits on the next user message", "Action log" in msgs[-1]["content"] and "laptop_info" in msgs[-1]["content"])
+check("the note sits on the next user message", "What was done for the PREVIOUS request" in msgs[-1]["content"] and "laptop_info" in msgs[-1]["content"])
 
 print("corrections and 'continue'")
 agent, b = new_agent([completion("m", "Which blue one do you mean?")])

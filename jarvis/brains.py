@@ -586,7 +586,7 @@ class BrainRouter:
         # Junior's usage, since a thinking model often takes 5-10 s).
         self.hedge_after = 12.0
         self.max_hedges = 1
-        self.free_hedge = 1.5   # a second model WITHOUT a daily limit costs nothing: it is asked this soon
+        self.free_hedge = 0.7   # a second model WITHOUT a daily limit costs nothing: it is asked this soon
         self.band = 0.5         # models within this score of the best share the work (spreads the free quotas)
         self.slow_rest = 45.0   # a brain that lost a race: just that model, briefly
         self.min_hedge = 6.0    # a model that normally answers in 2 s gets company after 6 s, not 15

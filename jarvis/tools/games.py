@@ -3121,7 +3121,11 @@ def _play_sudoku(ctx, table: Table) -> str:
       "game: tic-tac-toe, connect four, gomoku, reversi, checkers, chess, 2048, minesweeper, sudoku. url: the page (left out = the page "
       "that is open). me: the side to play when the user said it (X, O, first, second, white, black). rounds: only when they want several "
       "games. size: a board of another size, like '4x4' (line = how many in a row win). minutes: the most it may take (default 10). "
-      "goal: the tile to reach in 2048. Only against a computer or a friend: never strangers in rated or online games (that is cheating), "
+      "goal: the tile to reach in 2048. ANY OTHER game (mini golf, pool, cards, puzzles, 'the latest game'): the same call with its name; without "
+      "url it uses the game that is open or finds a page itself (don't search first). It gets past start screens, works out the rules, plays, and learns from "
+      "its shots and tries. Strong at boards and exact puzzles, good at aiming and at games that wait. Action games (runners, platform, football, fighting, "
+      "shooting, racing) he plays with a plan every few seconds plus quick reflexes for one danger spot: he tries several times, but tell the user upfront that he "
+      "isn't as quick as a person there and may lose. Not possible: games that want an account or a download. Only against a computer or a friend: never strangers in rated or online games (that is cheating), "
       "never for money.",
       {"game": {"type": "string"}, "url": {"type": "string"}, "me": {"type": "string"}, "rounds": {"type": "integer"},
        "size": {"type": "string"}, "line": {"type": "integer"}, "minutes": {"type": "number"}, "goal": {"type": "integer"},
@@ -3137,13 +3141,19 @@ def play_game(ctx, game: str, url: str = "", me: str = "", rounds: int = 1, size
         e = engine(game, *(dims if len(dims) == 2 else dims * 2 if dims else (0, 0)), line)
     except GameError as err:
         return f"Error: {err}."
-    if e is None and g not in ("2048", "minesweeper", "mines", "sudoku"):
-        return (f"Error: I can't play {game!r} on a page by myself. I can play tic-tac-toe, connect four, gomoku, reversi, checkers, chess, "
-                "2048, minesweeper and sudoku there.")
+    other = e is None and g not in ("2048", "minesweeper", "mines", "sudoku")      # no engine for it: learned from the page (gameplay.py)
     if _STAKES.search(f"{game} {url}"):
         return "Refused: that is gambling, and I don't play for money."
+    if other:
+        from . import gameplay
     b = get_browser()
     b.show()
+    if other and not url:
+        now = b.js("location.href + ' ' + document.title") or ""
+        if not (gameplay._SITES.search(now) and not gameplay.asked_words(game) or any(w in now.lower() for w in gameplay.asked_words(game) if len(w) > 3)):
+            url = gameplay.find_page(ctx, b, str(game))
+            if not url:
+                return f"NOT PLAYED: I found no page with {game!r} that runs in the browser without an account. Ask the user for a link, or offer another game."
     if url:
         b.open(url)
     gate = _captcha_gate(ctx, b)
@@ -3156,6 +3166,8 @@ def play_game(ctx, game: str, url: str = "", me: str = "", rounds: int = 1, size
     table = Table(ctx, b, max(0.5, min(60.0, float(minutes or 10))), wait=45)
     think = 2.0 if e is not None and not isinstance(e, Chess) else 4.0
     try:
+        if other:
+            return gameplay.play_any(ctx, table, str(game))
         if e is not None:
             return _two_player(ctx, table, e, me, think, max(1, min(20, int(rounds or 1))))
         if g == "2048":

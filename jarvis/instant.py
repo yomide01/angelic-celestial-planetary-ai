@@ -15,7 +15,7 @@ import re
 
 POLITE = re.compile(r"^\W*(?:(?:please|junior|hey|hi|ok(?:ay)?|so|now|um+|uh+|can you|could you|would you|will you|"
                     r"help me(?: to)?|i want you to|i need you to|just|kindly|quickly|tell me|do you know|"
-                    r"let me know|abeg|pls|plz|oya|biko|i want to know)\b\W*)+", re.I)
+                    r"let me know|i said|i mean|abeg|pls|plz|oya|biko|i want to know)\b\W*)+", re.I)
 TAIL = re.compile(r"(?:\W+(?:please|junior|now|rn|right now|for me|at the moment|currently|again|thanks?|thank you|abeg|pls|o+|jare|joor|sha|sir))+\W*$",
                   re.I)
 NUMS = {"zero": 0, "five": 5, "ten": 10, "fifteen": 15, "twenty": 20, "twenty five": 25, "thirty": 30, "forty": 40,
@@ -191,8 +191,14 @@ def _stop_watch(run, m):
 def _guard(run, m):
     """"Keep watch of my laptop while I sleep, sound me if anyone comes": he stands guard (guard.py)."""
     from .core import when
+    from . import everyday
+    due = everyday.wake_time(run.text)                 # "wake me at 12:20 and keep watch till then": two orders, and both are carried out
+    woken = everyday.set_wake(run, due, " I'll also wake you {}.") if due else ""
+    if due and re.search(r"\b(?:till|until|til) (?:then|that time|i wake|\d)", run.text, re.I):
+        out = _told(run("eyes", {"action": "guard", "seconds": max(61, round(due.timestamp() - datetime.datetime.now().timestamp()))}))
+        return out and out + woken
     span = re.search(r"\bfor (?:the next |about |like )?((?:an?|one|two|three|\d+)[\w ]{0,20}?(?:minutes?|mins?|hours?|hrs?))\b", run.text, re.I)
-    return _told(run("eyes", {"action": "guard", **({"seconds": when.duration(span[1]) or 0} if span else {})}))
+    return _told(run("eyes", {"action": "guard", **({"seconds": when.duration(span[1]) or 0} if span else {})})) + (woken or (" But I couldn't set your wake-up: please tell me the time again." if due else ""))
 
 
 def _accent(run, m):
@@ -491,6 +497,12 @@ def _data(run, m):
     return f"You've used {size(sum(mbs))} in the last 7 days{on}: " + ", ".join(f"{d} {size(n)}" for (d, _), n in zip(rows, mbs, strict=True)) + "."
 
 
+def _reader(run, m):
+    """Opening a document and reading it out, page by page (reader.py)."""
+    from . import reader
+    return reader.do(run, *reader.wanted(run.text))
+
+
 def _photo(run, m):
     """"Open my camera and take a picture of me": he has eyes of his own; the Camera app only stands in the way."""
     out = run("eyes", {"action": "photo"})
@@ -599,7 +611,8 @@ RULES: list[tuple[str, object]] = [
     (r"(?:create|make|add)(?: me)? (?:a |an )?(?:new |empty )*(?P<kind>folder|text file|txt file|file)(?: (?:on|in|inside) (?:my |the )?(?P<where>desktop|documents?|downloads?|pictures)(?: folder)?)? "
      r"(?:called|named|with the name) (?P<name>[\w][\w .()-]{0,50}?)(?: (?:on|in|inside) (?:my |the )?(?P<where2>desktop|documents?|downloads?|pictures)(?: folder)?)?", _make),
     (r"(?:open|launch|start)(?: up)? (?P<app>[\w .+&'-]{2,40})", _open),
-    (r"(?:close|quit|exit) (?P<app>[\w .+&'-]{2,40})", _close),
+    (r"(?:open|launch|start)(?: up)? (?:my |the )?(?P<app>[\w .+&'-]{2,40}?) (?:app|application|program)", _open),
+    (r"(?:close|quit|exit)(?: down)? (?:my |the )?(?P<app>[\w .+&'-]{2,40}?)(?: (?:app|application|program))?", _close),
 ]
 # "open X and ...", a folder, a site, "close it": the thinking loop works those out
 _NOT_AN_APP = re.compile(r"\b(and|then|in|on|with|to|from|for|folder|file|website|site|browser|page|window|tab|my|your|"
@@ -632,7 +645,7 @@ def _is_app(m) -> bool:
 WHOLE = {_open: _is_app, _close: _is_app, _timer: _has_time, _alarm: _just_time, _note: _literal, _make: lambda m: not _MORE.search(m.group("name")), _remind: lambda m: bool(_remind_what(m))}      # what the captured words must look like
 _COMPILED = [(re.compile(p, re.I), fn) for p, fn in RULES]
 # whole greetings (the polite words are taken off everything else first, so these are looked at as they were said)
-_HELLO = re.compile(r"\W*(?:(?:hello|hi|hey|yo|good (?:morning|afternoon|evening))\W*)+(?:(?:junior|there|again|sir)\W*)*", re.I)
+_HELLO = re.compile(r"\W*(?:junior\W+)?(?:(?:hello|hi|hey|yo|good (?:morning|afternoon|evening))\W*)+(?:(?:junior|there|again|sir)\W*)*", re.I)
 _THERE = re.compile(r"\W*(?:(?:hello|hi|hey|yo|junior)\W+)*(?:are you (?:still )?(?:there|online|with me|awake)|(?:you|u) (?:still )?there|still (?:there|online))"
                     r"\W*(?:junior\W*)?", re.I)
 
@@ -679,6 +692,12 @@ def _asks_self_exit(text: str) -> str:
 
 def _self_exit(run, m):
     act = _asks_self_exit(run.text)
+    if act == "quit":
+        from . import everyday
+        wait = everyday.before_quit(run.ctx)
+        if wait:
+            everyday._quit_ctx["at"] = run.ctx.extra["quit_warned"]
+            return wait
     return run("self_control", {"action": act}) if act else None
 
 
@@ -692,7 +711,12 @@ def find(text: str):
         m = pat.fullmatch(text or "")
         if m:
             return fn, _Match(m)
-    from . import accent, guard, manners, mind, songs
+    from . import accent, everyday, guard, manners, mind, reader, songs
+    fn = everyday.wanted(text)
+    if fn:
+        return fn, _Match(re.match(r"", ""))
+    if reader.wanted(text):
+        return _reader, _Match(re.match(r"", ""))
     from .hud import guests, practice
     for asked, fn in ((practice.wanted, _practice), (guests.wanted, _guest_voice), (guard.wanted, _guard), (accent.parse, _accent), (manners.parse, _manners), (_asks_keys, _key_page), (_asks_brain, _model), (_asks_keys_light, _keys_light), (mind.parse, _brain), (songs.again, _song_again), (songs.wanted, _song)):
         if asked(text):
@@ -711,7 +735,7 @@ def is_side_request(text: str) -> bool:
     """A quick question or setting that can be handled while another task keeps running. Opening, closing and
     locking things could be a correction of that task, so those aren't."""
     hit = find(text)
-    if hit and hit[0] in (_song, _practice, _guest_voice):
+    if hit and hit[0] in (_song, _practice, _guest_voice, _reader):
         return False
     return hit is not None and not re.match(r"(open|launch|start|close|quit|exit|lock|put|sleep|play|skip)\b",
                                             _clean(text)) or bool(hit and hit[0] in (_timer, _alarm))

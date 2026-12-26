@@ -15,8 +15,11 @@ _YOU = re.compile(r"\b(?:you|your|you'?re|yourself|u|ur)\b", re.I)
 NOT_YOU = re.compile(r"^\W*(?:(?:junior|no|nah|sorry|oh|hey|stop|wait|shh+|abeg)\W+)*(?:i(?:'?m| am| was|wasn'?t| was ?n[o']?t)?\W+(?:not |never )?(?:talking|speaking|referring) (?:to|with) (?:(?:you|u)|(?:my|some|a|the)\b[\w ]{2,30}|him|her|them)|"
                      r"(?:that|this|it) (?:was ?n[o']?t|is ?n[o']?t|isn'?t|wasn'?t|is not|was not) (?:meant )?(?:for|to) (?:you|u)|not (?:talking to )?(?:you|u)|(?:i'?m|i am) on (?:the phone|a call)|nobody (?:is )?(?:called|calling|talking to) (?:you|u))"
                      r"(?:\W+(?:junior|abeg|please|now|o+|jare|joor|right now|at the moment))*\W*$", re.I)
-NAME_ONLY = re.compile(r"^\W*(?:(?:junior|please|abeg|from now on|ok(?:ay)?)\W+)*(?:only (?:listen|answer|respond|reply|talk)(?: to me| back)?|(?:don'?t|do not|never|stop) (?:listen|answer|respond|reply|answering|listening|responding|talking)(?:ing)?(?: to me| back)?)\W+"
-                       r"(?:when|if|unless|until|except(?: when| if)?)\W+(?:i|you hear me)\W+(?:say|call|mention|said|called)\W+(?:your name|junior|you)\b.*$", re.I)
+_BEFORE = (r"^\W*(?:(?:junior|please|abeg|but|and|now|ok(?:ay)?|on|i (?:said|told you|want you)(?: to| that)?|(?:starting |as )?from (?:now(?: on)?|today|this moment)(?: on)?(?: wards?)?|"
+           r"you(?: should| must| can| will|'?re to)?|just|always)\W+)*")
+_SPEAK = r"(?:listen|answer|respond|reply|talk)"
+NAME_ONLY = re.compile(_BEFORE + rf"(?:only {_SPEAK}(?:ing)?(?: to)?(?: me)?(?: back)?|{_SPEAK}(?: to)?(?: me)? only|(?:don'?t|do not|never|stop) {_SPEAK}(?:ing)?(?: to)?(?: me)?(?: back)?)\W+"
+                       r"(?:when|if|unless|until|except(?: when| if)?)\W+(?:i|you hear me)\W+(?:say|call|mention|said|called)\W+(?:your name|the name|junior|you)\b.*$", re.I)
 NAME_FREE = re.compile(r"^\W*(?:(?:junior|please|abeg|ok(?:ay)?)\W+)*(?:you (?:can|may|should)|i want you to)?\W*(?:listen|answer|respond|reply|talk)(?: to me| back)? (?:even )?without (?:me |my )?(?:saying |calling |using |hearing )?(?:your name|the name|junior|my saying your name)\b.*$", re.I)
 
 

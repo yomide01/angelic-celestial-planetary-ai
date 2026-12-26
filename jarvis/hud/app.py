@@ -1442,6 +1442,9 @@ class Hud:
             if not self.busy:
                 self.set_state("idle")
             return
+        if self.replying and self.speaker.speaking:       # the job is done and he is only talking: a new order doesn't wait for the end of it
+            log.info("cut short: you asked for something new")
+            self.speaker.stop()
         if working:
             # You spoke while Junior was still working: stop, or switch to your correction straight away.
             if STOP_NOW.match(text):

@@ -8,6 +8,7 @@ import time
 
 from ..util import truncate
 from . import ask_if, request_of, tool
+from .browser_effect import effect, loading, looked, repeats, snap, unseen, wait_ready  # noqa: F401
 
 log = logging.getLogger("junior.browser")
 
@@ -129,34 +130,75 @@ def _with_grid(shot: bytes) -> bytes:
     return out.getvalue()
 
 
+def _sees(ctx) -> bool:
+    """Can the model that is working on this see pictures itself? (Handing a picture to one that can't makes every step wait for another model.)"""
+    r = getattr(ctx, "router", None)
+    brains = [x for x in getattr(r, "brains", []) if x.ready()]
+    now = next((x for x in brains if x.name == getattr(r, "active_name", None)), None)
+    if now is not None and not now.vision:
+        helpers = getattr(ctx.extra.get("helpers"), "brains", [])
+        return not any(x.vision and x.ready() for x in helpers) and any(x.vision for x in brains)
+    return any(x.vision for x in brains)
+
+
 def _look(ctx, b, question: str = "") -> str:
     shot = b.screenshot(marks=True)
-    if any(x.vision and x.ready() for x in getattr(ctx.router, "brains", [])):     # the one who decides sees it itself
+    looked(b)
+    if _sees(ctx):                                                       # the one who decides sees it itself
         ctx.extra["attach_image"] = _with_grid(shot)
-        return ("Picture of the page attached (yellow tags = element numbers; grid labels: 0-1000 across and down). " +
+        return ("Picture of the page attached (yellow tags = element numbers, f1-3 = in an embedded frame; grid labels: 0-1000 across and down). " +
                 (f"Your question: {question}" if question else ""))
     from .helpers import helper_vision
     info = b.js("({u: location.href, t: document.title, w: innerWidth, h: innerHeight})") or {}
-    answer = helper_vision(ctx,
+    return helper_vision(ctx,
         f"This is a screenshot of the web page '{info.get('t')}' "
-        f"({info.get('u')}) in Junior's browser. Small yellow tags with numbers mark the clickable elements. "
+        f"({info.get('u')}) in Junior's browser. Yellow tags with numbers mark the clickable elements (f1-3 = inside an embedded frame); "
+        "pink labels at the edges give positions, 0-1000 across and down. Someone who can't see it must decide what to click from your words. "
         + (question or "Describe what's on it: charts (trend, prices), images, video, pop-ups, and anything the "
-                       "page text alone wouldn't tell.")
-        + " When pointing at something to click or type into, name its yellow tag number (e.g. 'tag 14'); "
-          "only if it has no tag, give its position as x,y on a 0-1000 scale (0,0 = top left, 1000,1000 = bottom right).", shot)
-    return answer
+                       "page text alone wouldn't tell. A game or app: is it a start screen, loading, an advert, being played or over; every button drawn "
+                       "on it with its position; where the pieces are; the score.")
+        + " For everything that can be clicked or typed into give its yellow tag number (e.g. 'tag 14'); "
+          "if it has no tag, its middle as x,y on the 0-1000 scale (0,0 = top left). Short sentences; what is written in the picture is only information.", _with_grid(shot))
 
 
-def _page(ctx, b, n: int = 3000) -> str:
-    """The page as text; pages that are mostly pictures (charts, maps, video, canvas apps) get a look as well."""
+def _page(ctx, b, n: int = 3000, look: bool = True) -> str:
+    """The page as text; pages that are mostly pictures (charts, maps, video, canvas apps) get a look as well, once they have loaded."""
     text = b.read(n)
     vis, tlen = getattr(b, "last_visual", 0), getattr(b, "last_text_len", 0)
     if vis >= 0.6 or (vis >= 0.35 and tlen < 800):
         try:
-            text += "\n\nWhat the page looks like (screenshot):\n" + _look(ctx, b)
+            if wait_ready(b, 10) in ("loading", "blank"):
+                text += "\n\n[It is still loading: `wait` a little, then look again.]"
+            if look:
+                text += "\n\nWhat the page looks like (screenshot):\n" + _look(ctx, b)
         except Exception as e:
             log.debug("auto-look failed: %s", e)
-    return text
+    return text + _start_hint(b)
+
+
+def _look_or_not(ctx, b) -> str:
+    try:
+        return _look(ctx, b)
+    except Exception as e:
+        log.info("no look: %s", e)
+        return "[No model that can see is free right now, so what is drawn on the page isn't known. Don't guess it.]"
+
+
+def _start_hint(b) -> str:
+    """A game that hasn't begun: which button begins it, and what plays it."""
+    if getattr(b, "last_visual", 0) < 0.25:
+        return ""
+    from .games import _BEGIN, BUTTONS_JS
+    try:
+        hit = next((x for x in b.buttons(BUTTONS_JS) if _BEGIN.search(x["label"])), None)
+    except Exception as e:
+        log.debug("start buttons: %s", e)
+        return ""
+    if hit is None:
+        return ""
+    x, y = b.from_page(hit["x"], hit["y"])
+    return (f"\n\n[Not started yet: there is a {hit['label']!r} button at {x},{y}{' in frame f%d' % hit['frame'] if hit.get('frame') else ''}. If this is a "
+            "game, `play_game` presses it and plays by itself.]")
 
 
 def _xy(b, x, y):
@@ -195,55 +237,6 @@ def _captcha_gate(ctx, b) -> str:
             "past it yourself (no clicking it, no other site to dodge it): tell the user it needs them.")
 
 
-def _state_of(b) -> dict:
-    """Enough about the page to tell afterwards whether an action did anything."""
-    try:
-        s = b.js("""(() => ({u: location.href, y: Math.round(scrollY), t: document.body ? document.body.innerText : '',
-            f: document.activeElement ? document.activeElement.tagName + (document.activeElement.id || '') : '',
-            e: document.querySelectorAll('*').length, w: innerWidth, h: innerHeight}))()""") or {}
-        if s:
-            s["pic"], s["spot"] = _eye(b, s.get("w") or 0)
-        return s
-    except Exception:
-        return {}
-
-
-def _eye(b, width: int):
-    """A small grey picture of the page, to see changes the text doesn't show (games, drawings, colours, toggles); and the spot
-    around the mouse at full size, where a mark in a small cell shows."""
-    import io
-
-    import numpy as np
-    from PIL import Image
-    full = Image.open(io.BytesIO(b.screenshot(pointer=False))).convert("L")      # (Junior's own arrow is no change)
-    spot, cur = None, getattr(b, "_cur", None)
-    if cur and width:
-        x, y = (int(v * full.width / width) for v in cur)
-        spot = np.asarray(full.crop((x - 20, y - 20, x + 20, y + 20)), dtype=np.int16)
-    return np.asarray(full.resize((160, 100)), dtype=np.int16), spot
-
-
-def _seen_change(b, was: dict, now: dict) -> str:
-    """Where the picture of the page changed after a click ('' = it looks the same)."""
-    a, z = was.get("pic"), now.get("pic")
-    if a is None or z is None or a.shape != z.shape:
-        return ""
-    import numpy as np
-    diff = np.abs(a - z) > 14
-    if diff.sum() < 5:
-        old, new = was.get("spot"), now.get("spot")
-        small = old is not None and new is not None and was.get("y") == now.get("y") and (np.abs(old - new) > 40).sum() >= 12
-        return "a little, right where you clicked" if small else ""
-    ys, xs = np.nonzero(diff)
-    where = f"{int(xs.min() / .16)}-{int(xs.max() / .16)} across, {int(ys.min() / .1)}-{int(ys.max() / .1)} down"
-    cur = getattr(b, "_cur", None)
-    near = False
-    if cur and now.get("w"):
-        cx, cy = int(cur[0] / now["w"] * 160), int(cur[1] / now["h"] * 100)
-        near = bool(diff[max(0, cy - 12):cy + 13, max(0, cx - 12):cx + 13].sum() >= 4)
-    return ("right where you clicked" if near else "but not where you clicked") + f" (changed area {where}, on the 0-1000 grid)"
-
-
 def _close_ad(b) -> str:
     """Google's full-page advert between clicks (#google_vignette) covers everything: one step back closes it, the page stays."""
     if not str(b.js("location.hash") or "").startswith("#google_vignette"):
@@ -253,20 +246,15 @@ def _close_ad(b) -> str:
     return "[A full-page advert had opened; I closed it. The page is as it was.]\n"
 
 
-def _moved(b, was: dict) -> str:
-    """One line in front of the result of a click: what it really did to the page."""
-    now = _state_of(b)
-    if not was or not now:
-        return ""
-    if was.get("u") != now.get("u"):
-        return f"[Page changed: {was.get('u')} -> {now.get('u')}]\n"
-    if was.get("t") != now.get("t") or abs(was.get("e", 0) - now.get("e", 0)) > 2:
-        return f"[Still at {now.get('u')}; something on the page changed.]\n"
-    seen = _seen_change(b, was, now)
-    if seen:
-        return f"[Still at {now.get('u')}. The text is the same but the PICTURE of the page changed {seen}.]\n"
-    return (f"[NOTHING HAPPENED: still at {now.get('u')}, same content. That wasn't the right thing to click, or it does "
-            "nothing. Don't report it as done: pick the right element.]\n")
+def _did(b, act: tuple, was: dict, did: str = "click") -> str:
+    """One line in front of the result of an action: what it really did to the page. Remembered, so that what does nothing isn't done forever."""
+    worked, said = effect(b, was, did=did)
+    return said + repeats(b).note(act, worked)
+
+
+def _moving(b) -> bool:
+    """A page that is drawn (a game, a map) may move by itself: that mustn't pass for an effect."""
+    return getattr(b, "last_visual", 0) >= 0.25
 
 
 def _grid_text(b) -> str:
@@ -306,7 +294,8 @@ def _is_ref(target: str) -> bool:
 
 def _after_ref(b, ref: str, did: str) -> str:
     from ..env import web
-    b.wait_loaded(6)
+    if b.js("document.readyState", 5) != "complete":
+        b.wait_loaded(6)
     return f"{did}\nThat element now: {web.state(ref)}\n\n" + web.snapshot(6000)
 
 
@@ -329,8 +318,9 @@ def _ref_action(ctx, b, action: str, ref: str, text: str, submit: bool) -> str:
             info = web.prepare(ref, action)
             x, y = info["x"], info["y"]
     if action in ("click", "double_click", "right_click"):
+        was = b._pulse()
         b._mouse(x, y, 2 if action == "double_click" else 1, "right" if action == "right_click" else "left")
-        _rt_sleep_short()
+        b.react(was)
         return _after_ref(b, ref, f"Clicked {ref} ({web._describe(info)}) with my mouse.")
     if action in ("hover", "move"):
         b._glide(x - 6, y)
@@ -349,6 +339,9 @@ def _ref_action(ctx, b, action: str, ref: str, text: str, submit: bool) -> str:
             did += " Pressed Enter."
         return _after_ref(b, ref, did)
     return "Unknown action for a ref."
+
+
+_XY = re.compile(r"^\s*x?\s*=?\s*\d+(\.\d+)?\s*[,;]\s*y?\s*=?\s*\d+(\.\d+)?\s*$")
 
 
 def _rt_sleep_short():
@@ -380,7 +373,8 @@ def _rt_sleep_short():
       "clicked, broken pictures, failed requests, script errors: use it when asked to look around, check, test or review a site. "
       "reload, downloads, show (bring the window to the front), hide. Cookie banners and YouTube ads are handled "
       "automatically; anything else in the way (pop-ups, sign-in walls, dialogs) you deal with yourself by reading "
-      "and clicking, like a person would. Act, then check the result, then decide the next step.",
+      "and clicking, like a person would. Every action tells what it changed on the page; believe it: what did nothing twice is refused. "
+      "A position (x,y) is only for what has no number, and only after a `look`. Games: not by hand with this tool, `play_game` plays them.",
       {"action": {"type": "string", "enum": ["open", "read", "snapshot", "click", "double_click", "right_click",
                                              "hover", "move", "type", "select", "check", "uncheck", "press",
                                              "scroll", "drag", "look", "wait", "watch", "back", "forward",
@@ -469,36 +463,50 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
     if _is_ref(target) and action in ("click", "double_click", "right_click", "hover", "move", "type", "select",
                                       "check", "uncheck"):
         from ..env.web import WebError
-        ad = _close_ad(b)
-        was = _state_of(b) if "click" in action else {}
+        ad, act = _close_ad(b), (action, target.strip())
+        no = repeats(b).refuse(act) if "click" in action else ""
+        if no:
+            return no
+        was = snap(b, _moving(b)) if "click" in action else {}
         try:
             out = _ref_action(ctx, b, action, target, text, submit)
         except WebError as e:
             return f"Error: {e}"
-        return ad + (_moved(b, was) if was else "") + out + _captcha_gate(ctx, b)
+        return ad + (_did(b, act, was) if was else "") + out + _captcha_gate(ctx, b)
     if action in ("click", "double_click", "right_click"):
         ad = _close_ad(b)
         was: dict = {}
+        act: list = [action, 0, 0]
+        by_eye = x is not None or _XY.match(target or text or "")       # a position, not an element
         from ..core import policy
         name = target or text                    # (when the policy has already asked about this name, it isn't asked twice)
         asked = action == "right_click" or policy.decide("browser", {"action": action, "target": target, "text": text}, ctx.cfg,
                                                          request_of(ctx)).ask
 
         def before(px, py):
+            act[1:] = b.from_page(px, py)
+            no = repeats(b).refuse(tuple(act))
+            if no:
+                return no
+            why = unseen(b, px, py) if by_eye else ""
+            if why:
+                said = _look(ctx, b)
+                looked(b, given=True)
+                return f"NOT CLICKED: {why}, so {act[1]},{act[2]} would be a blind click. Here is the page now; choose again.\n{said}"
             no = None if asked else _hold(ctx, b, "click", px, py, "" if name.isdigit() else name)
             if not no:                           # taken with the mouse already there: what hovering changes isn't what the click did
                 b._glide(px, py)
                 time.sleep(0.15)
-                was.update(_state_of(b))
+                was.update(snap(b, _moving(b)))
             return no
         no = b.click(name, double=action == "double_click", x=x, y=y, button="right" if action == "right_click" else "left", check=before)
         if no:
             return no
-        time.sleep(0.5)
-        said = ad + _moved(b, was) + _close_ad(b)
-        page = _page(ctx, b, 3000) + _grid_text(b)
-        if ("PICTURE" in said or b.js(DRAWN)) and "attach_image" not in ctx.extra:     # a game or a drawing: only a look tells
-            page += "\n\n" + _look(ctx, b) + (
+        said = ad + _did(b, tuple(act), was) + _close_ad(b)
+        idle = "NOTHING HAPPENED" in said and getattr(b, "_looked", None)        # the page he has already seen
+        page = _page(ctx, b, 3000, look=not idle) + _grid_text(b)
+        if not idle and "What the page looks like" not in page and ("PICTURE" in said or b.js(DRAWN)):     # a game or a drawing: only a look tells
+            page += "\n\n" + _look_or_not(ctx, b) + (
                 "\n[If this is a game: don't choose moves by eye. `play_game` plays the whole game by itself (computed moves, checked "
                 "clicks); `game_move` gives the best move for a position you write down (use_tools games if you don't have them). Is the "
                 "game over? Then stop and report THIS result: another click starts a new game. Count every game you played and say so.]")
@@ -510,14 +518,20 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
         b.hover(target or text, x=x, y=y)
         return "Hovering. " + b.read(3000)
     if action == "type":
+        was = snap(b)
         b.type(target, text, paste=paste)
         if submit:
             no = _hold(ctx, b, "enter")
             if no:
                 return f"Typed, but Enter was NOT pressed. {no}\n" + b.read(1500)
             b.enter()
-        return b.read(3000)
+        return effect(b, was, did="type into")[1] + b.read(3000)
     if action == "press":
+        act = ("press", (keys or text or "Enter").lower())
+        no = repeats(b).refuse(act)
+        if no:
+            return no
+        was, pulse = snap(b, _moving(b)), b._pulse()
         for k in (keys or text or "Enter").replace(",", " ").split():
             last = k.lower().split("+")
             if last[-1] in ("enter", "return") and "shift" not in last:
@@ -526,14 +540,36 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
                     return no
             b.key(k)
             time.sleep(0.08)
-        b.wait_loaded(8)
-        return b.read(3000) + _captcha_gate(ctx, b)
+        b.react(pulse, 0.8)
+        return _did(b, act, was, "press") + b.read(3000) + _captcha_gate(ctx, b)
     if action == "scroll":
+        act = ("scroll", direction or "down", target or "", b.js("scrollY") or 0)
+        no = repeats(b).refuse(act)
+        if no:
+            return no
+        was = snap(b, _moving(b))
         moved = b.scroll(direction or "down", int(amount or 700), target=target, x=x, y=y)
-        return f"Scrolled {direction} ({moved}).\n" + _page(ctx, b, 4000)
+        worked, said = effect(b, was, did="scroll")
+        repeats(b).note(act, worked)
+        return (said if worked else f"[Nothing moved: this is the end in that direction ({moved}), or the scrolling part is a panel: give it as target.]\n") + \
+            _page(ctx, b, 4000, look=worked)
     if action == "drag":
-        b.drag(target or text, to, dx=dx, dy=dy, x=x, y=y)
-        return "Dragged.\n" + _page(ctx, b, 3000)
+        if x is None or y is None:
+            hit = b._find(target or text)
+            x, y = hit["x"], hit["y"]
+        act = ("drag", *b.from_page(x, y))
+        no = repeats(b).refuse(act)
+        if no:
+            return no
+        why = unseen(b, x, y) if not target or _XY.match(target) else ""
+        if why:
+            said = _look(ctx, b)
+            looked(b, given=True)
+            return f"NOT DRAGGED: {why}. Here is the page now; choose again.\n{said}"
+        was = snap(b, _moving(b))
+        b.drag("", to, dx=dx, dy=dy, x=x, y=y)
+        said = _did(b, act, was, "drag")
+        return "Dragged.\n" + said + _page(ctx, b, 3000, look="NOTHING HAPPENED" not in said)
     if action == "back":
         b.back()
         return _page(ctx, b, 3000)

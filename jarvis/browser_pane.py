@@ -171,14 +171,18 @@ SECRET_JS = """((el) => { if (!el) return false; const t = (el.type || '').toLow
   const a = [el.autocomplete, el.name, el.id, el.placeholder, el.getAttribute && el.getAttribute('aria-label')].join(' ');
   return t === 'password' || /cc-number|cc-csc|cc-exp|one-time-code|cvv|cvc|\\botp\\b|card.?number|security.?code/i.test(a); })"""
 
-# Where each embedded frame sits in the page (to turn a position inside a frame into a page position).
-IFRAMES_JS = r"""
-(() => [...document.querySelectorAll('iframe,frame')].map(f => {
-  const r = f.getBoundingClientRect();
-  return {src: f.src || '', name: f.name || '', x: r.left + f.clientLeft, y: r.top + f.clientTop,
-          w: f.clientWidth, h: f.clientHeight};
-}))()
+# One document (the page or a frame): its size, the frames in it, and what is drawn on it (canvas, video) instead of written.
+FRAME_JS = r"""
+(() => { const box = f => { const r = f.getBoundingClientRect(), k = f.offsetWidth ? r.width / f.offsetWidth : 1;
+    return {x: r.left, y: r.top, w: r.width, h: r.height, k, left: f.clientLeft || 0, top: f.clientTop || 0, iw: f.clientWidth, ih: f.clientHeight}; };
+  const seen = f => { const s = getComputedStyle(f); return s.display !== 'none' && s.visibility !== 'hidden' && +s.opacity > 0.05; };
+  return {href: location.href, vw: innerWidth, vh: innerHeight,
+    kids: [...document.querySelectorAll('iframe,frame')].map(f => ({src: f.src || '', ...box(f), shown: seen(f)})),
+    drawn: [...document.querySelectorAll('canvas,video,object,embed')].filter(seen).map(f => ({tag: f.tagName.toLowerCase(), ...box(f)}))}; })()
 """
+# frames that only hold adverts, trackers or invisible helpers: nothing in them is ever read, numbered or pressed
+AD_FRAME = re.compile(r"doubleclick|googlesyndication|adservice|googleads|imasdk|amazon-adsystem|adnxs|criteo|taboola|outbrain|pubmatic|rubiconproject|"
+                      r"/ads?[/?.]|safeframe|recaptcha/api2/aframe|google\.com/pagead|cookie-?sync|user-?sync", re.I)
 
 # Boards: elements of one size lying in rows and columns, whatever they are made of (buttons, divs, table cells, SVG squares,
 # shadow roots), and what lies in each cell. A board drawn as one picture is found by `_board_in_picture` instead.
@@ -383,7 +387,8 @@ SKIP_PROBE_JS = r"""
 
 
 # shows or hides Junior's own arrow and tells the size of the page
-_POINTER_JS = "(() => { const c = document.getElementById('__junior_cursor'); if (c) c.style.display = %s; return [innerWidth, innerHeight]; })()"
+_POINTER_JS = ("(() => { const c = document.getElementById('__junior_cursor'); if (c) c.style.display = %s; const v = window.visualViewport; "
+               "return [innerWidth, innerHeight, v ? v.pageLeft : scrollX, v ? v.pageTop : scrollY]; })()")
 
 
 class BrowserError(RuntimeError):
@@ -657,16 +662,16 @@ class JuniorBrowser:
             view.Dock = DockStyle.Fill
             props = CoreWebView2CreationProperties()
             props.UserDataFolder = str(profile)
-            if shares:
-                _OPEN.add(id(self))
             if not shares:
                 props.AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required " + AWAKE
             if shares and bool(self._playwright):
                 # Playwright attaches through this (jarvis/env/web.py). Port 0 = a free port chosen by the
                 # browser, listening on this laptop only; the number is written to DevToolsActivePort.
-                if not _OPEN:                           # (a second window joins the browser that runs already, and its port)
+                if not _OPEN:                           # check BEFORE adding self so stale DevToolsActivePort is cleaned!
                     PORT_FILE.unlink(missing_ok=True)
                 props.AdditionalBrowserArguments = "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1 " + AWAKE
+            if shares:
+                _OPEN.add(id(self))
             view.CreationProperties = props
             view.DefaultBackgroundColor = Color.FromArgb(10, 14, 28)
 
@@ -1085,6 +1090,8 @@ class JuniorBrowser:
                 fi = self._frame_js(fr, f"({MARK_JS})('f{i}-', 60)", 5) or {}
             except Exception:
                 continue
+            if AD_FRAME.search(fi.get("url") or ""):
+                continue
             ftext = (fi.get("text") or "").strip()
             items = fi.get("items") or []
             if not ftext and not items:
@@ -1094,7 +1101,23 @@ class JuniorBrowser:
                 ftext = ftext[:budget] + " ..."
             extra.append(f"\n--- Inside embedded frame f{i} ({(fi.get('url') or '')[:90]}) ---\n{ftext}\n"
                          + "\n".join(items))
-        return out + ("\n" + "\n".join(extra) if extra else "")
+        return out + ("\n" + "\n".join(extra) if extra else "") + self._drawn_note()
+
+    def _drawn_note(self) -> str:
+        """Tells a model that only reads that part of this page is drawn, and where."""
+        if self.last_visual < 0.25:
+            return ""
+        try:
+            big = [d for d in self.surfaces() if d["w"] * d["h"] > 0.12 * self._size[0] * self._size[1]]
+        except Exception as e:
+            log.debug("surfaces: %s", e)
+            return ""
+        if not big:
+            return ""
+        d, (vw, vh) = next((d for d in big if d["tag"] == "canvas"), big[0]), self._size
+        return (f"\n\nThe page is mostly a drawn area ({d['tag']}{' in frame f%d' % d['frame'] if d['frame'] else ''}) at {1000 * d['x'] / vw:.0f}-"
+                f"{1000 * (d['x'] + d['w']) / vw:.0f} across, {1000 * d['y'] / vh:.0f}-{1000 * (d['y'] + d['h']) / vh:.0f} down (0-1000). What is in it "
+                "can't be read as text: `look` shows it.")
 
     def to_page(self, x, y) -> tuple[float, float]:
         """A position as the models give it (0-1000 across and down the visible page) in page pixels."""
@@ -1104,11 +1127,15 @@ class JuniorBrowser:
         vw, vh = self.js("[innerWidth, innerHeight]") or [1200, 800]
         return x * vw / 1000, y * vh / 1000
 
+    def from_page(self, x: float, y: float) -> tuple[int, int]:
+        """Page pixels as the models know them (0-1000)."""
+        vw, vh = self.js("[innerWidth, innerHeight]") or [1200, 800]
+        return round(1000 * x / vw), round(1000 * y / vh)
+
     def screenshot(self, scale: float = 1.0, quality: int = 80, marks: bool = False, pointer: bool = True) -> bytes:
         """A picture of what's visible.
         marks=True puts each clickable element's number on it in a small yellow tag (like the numbers in read).
         pointer=False leaves Junior's own arrow out: it isn't something the page did."""
-        vw, vh = self.js(_POINTER_JS % ("''" if pointer else "'none'")) or [1200, 800]
         if marks:
             self.js(f"({MARK_JS})('', 120)")
             self.js(r"""(() => {
@@ -1123,18 +1150,131 @@ class JuniorBrowser:
                   'border-radius:3px;opacity:.92';
                 box.appendChild(t);
               }
+              for (const [n, x, y] of %s) {
+                const t = document.createElement('div'); t.textContent = n;
+                t.style.cssText = `position:fixed;left:${x}px;top:${y}px;background:#ffd400;color:#000;font:bold 11px/13px Arial;` +
+                  'padding:0 2px;border:1px solid #000;border-radius:3px;opacity:.92'; box.appendChild(t);
+              }
               document.documentElement.appendChild(box);
-            })()""")
+            })()""" % json.dumps(self._frame_marks()))
         try:
-            r = self.cdp("Page.captureScreenshot", {"format": "jpeg", "quality": quality,
-                                                    "clip": {"x": 0, "y": 0, "width": vw, "height": vh,
-                                                             "scale": scale}})
+            return self._shoot(None, scale, quality, pointer)
         finally:
             if marks:
                 self.js("(() => { const b = document.getElementById('__junior_marks'); if (b) b.remove(); })()")
+
+    def _shoot(self, box, scale: float, quality: int, pointer: bool) -> bytes:
+        vw, vh, left, top = (self.js(_POINTER_JS % ("''" if pointer else "'none'")) or [1200, 800, 0, 0])
+        x, y, w, h = box or (0, 0, vw, vh)
+        try:
+            # (the clip counts from the top of the DOCUMENT: without the scroll position he saw the top of every page he had scrolled)
+            r = self.cdp("Page.captureScreenshot", {"format": "jpeg", "quality": quality, "clip": {
+                "x": left + x, "y": top + y, "width": w, "height": h, "scale": scale}})
+        finally:
             if not pointer:
                 self.js(_POINTER_JS % "''")
         return base64.b64decode(r["data"])
+
+    def picture(self, box: tuple[float, float, float, float] | None = None, scale: float = 1.0, quality: int = 75, pointer: bool = False):
+        """What is visible now (or only `box` = x, y, width, height of it, in page pixels) as an RGB array."""
+        import io
+
+        import numpy as np
+        from PIL import Image
+        return np.asarray(Image.open(io.BytesIO(self._shoot(box, scale, quality, pointer))).convert("RGB"))
+
+    # ── what lies in the page: frames (also frames in frames) and drawn surfaces ──
+    def frame_map(self) -> list[dict]:
+        """Every frame that shows: {n: its number (as in f3-12), fr, x, y, w, h: its inside in page pixels, k: how much it is enlarged,
+        href, drawn}. Adverts' frames are left out."""
+        top = self.js(FRAME_JS, 8) or {}
+        left: list[dict] = []
+        for n, fr in enumerate(self._live_frames()[:14], 1):
+            try:
+                info = self._frame_js(fr, FRAME_JS, 4)
+            except Exception:
+                continue
+            if info:
+                left.append({**info, "fr": fr, "n": n})
+        out: list[dict] = []
+        todo = [(top.get("kids") or [], 0.0, 0.0, 1.0)]
+        plain = str.split
+        while todo:
+            kids, ox, oy, k0 = todo.pop(0)
+            taken = {}
+            for how in ("address", "size"):            # the frame whose address fits; a page that moved on inside its frame: by its size
+                for i, kid in enumerate(kids):
+                    if i in taken or not kid["shown"] or kid["w"] < 4 or kid["h"] < 4:
+                        continue
+                    src = plain(kid["src"], "#")[0]
+                    for f in left:
+                        href = plain(f["href"] or "", "#")[0]
+                        if (src and (href == src or href.startswith(src))) if how == "address" else \
+                                (abs(f["vw"] - kid["iw"]) <= 2 and abs(f["vh"] - kid["ih"]) <= 2):
+                            taken[i] = f
+                            left.remove(f)
+                            break
+            for i, f in taken.items():
+                kid, k = kids[i], k0 * kids[i]["k"]
+                x, y = ox + k0 * (kid["x"] + kid["left"] * kid["k"]), oy + k0 * (kid["y"] + kid["top"] * kid["k"])
+                todo.append((f["kids"], x, y, k))
+                if not AD_FRAME.search(f["href"] or ""):
+                    out.append({"n": f["n"], "fr": f["fr"], "x": x, "y": y, "w": f["vw"] * k, "h": f["vh"] * k, "k": k, "href": f["href"],
+                                "drawn": f["drawn"]})
+        self._top_drawn, self._size = top.get("drawn") or [], (top.get("vw") or 1200, top.get("vh") or 800)
+        return out
+
+    def surfaces(self) -> list[dict]:
+        """What is drawn rather than written on the visible page (games, maps, charts), biggest first: {tag, x, y, w, h, frame: 0 or its
+        number, full: x, y, w, h uncut}, cut to what shows. A frame without any readable drawing of its own counts itself as one (tag 'frame')."""
+        frames = self.frame_map()
+        vw, vh = self._size
+        found = [(d["tag"], d["x"], d["y"], d["w"], d["h"], 0) for d in self._top_drawn]
+        for f in frames:
+            found += [(d["tag"], f["x"] + f["k"] * d["x"], f["y"] + f["k"] * d["y"], f["k"] * d["w"], f["k"] * d["h"], f["n"]) for d in f["drawn"]]
+            found.append(("frame", f["x"], f["y"], f["w"], f["h"], f["n"]))
+        out = []
+        for tag, x, y, w, h, n in found:
+            l, t, r, b = max(0.0, x), max(0.0, y), min(float(vw), x + w), min(float(vh), y + h)
+            if w > 60 and h > 60 and (r - l > 60 and b - t > 60 or tag != "video"):          # (also what is still below the fold)
+                r, b = max(l, r), max(t, b)
+                out.append({"tag": tag, "x": l, "y": t, "w": r - l, "h": b - t, "frame": n, "full": (x, y, w, h)})
+        return sorted(out, key=lambda d: -d["w"] * d["h"])
+
+    def _frame_marks(self) -> list:
+        """[number, x, y] of everything clickable inside the frames, in page pixels (screenshot draws them like the page's own)."""
+        out: list = []
+        try:
+            for f in self.frame_map()[:6]:
+                self._frame_js(f["fr"], f"({MARK_JS})('f{f['n']}-', 60).items.length", 5)
+                self._frame_ids[f["n"]] = f["fr"]
+                spots = self._frame_js(f["fr"], """[...document.querySelectorAll('[data-junior-id]')].map(e => { const r = e.getBoundingClientRect();
+                    return [e.getAttribute('data-junior-id'), r.left, r.top, r.right, r.bottom]; })""", 5) or []
+                out += [[n, round(f["x"] + f["k"] * max(0, l - 2), 1), round(f["y"] + f["k"] * max(0, t - 2), 1)] for n, l, t, r, b in spots
+                        if r > 0 and b > 0 and f["k"] * l < f["w"] and f["k"] * t < f["h"]]
+        except Exception as e:
+            log.debug("marks in frames: %s", e)
+        return out
+
+    def buttons(self, js: str) -> list[dict]:
+        """What `js` finds ([{label, x, y}] in one document) on the page and in its frames, in page pixels."""
+        out = list(self.js(js, 8) or [])
+        for f in self.frame_map()[:8]:
+            try:
+                out += [{**b, "x": f["x"] + f["k"] * b["x"], "y": f["y"] + f["k"] * b["y"], "frame": f["n"]} for b in self._frame_js(f["fr"], js, 5) or []]
+            except Exception as e:
+                log.debug("buttons in a frame: %s", e)
+        return out
+
+    def words(self, most: int = 6000) -> str:
+        """All the text on the page and in its frames (never the adverts')."""
+        out = [str(self.js("document.body ? document.body.innerText : ''", 8) or "")]
+        for f in self.frame_map()[:8]:
+            try:
+                out.append(str(self._frame_js(f["fr"], "document.body ? document.body.innerText : ''", 4) or ""))
+            except Exception:
+                continue
+        return "\n".join(x.strip() for x in out if x.strip())[:most]
 
     # ── boards: games, grids of cells ──
     def board(self, rows: int = 0, cols: int = 0, on_lines: bool = False, picture: bool = True, fit: bool = True,
@@ -1260,24 +1400,17 @@ class JuniorBrowser:
         raise BrowserError(f"couldn't find {target!r} on the page (read the page again for fresh numbers)")
 
     def _place_in_page(self, hit: dict, fr) -> dict:
-        """Turn a position inside a frame into a position on the page (the mouse lives on the page)."""
-        frames = self.js(IFRAMES_JS) or []
-        href = (hit.get("href") or "").split("#")[0]
-        pick = [k for k, f in enumerate(frames)
-                if f["src"] and (f["src"].split("#")[0] == href or href.startswith(f["src"].split("#")[0]))]
-        if not pick:
-            pick = [k for k, f in enumerate(frames)
-                    if abs(f["w"] - hit.get("vw", -9)) <= 2 and abs(f["h"] - hit.get("vh", -9)) <= 2]
-        if not pick:
-            raise BrowserError("found it inside an embedded frame but couldn't work out where that frame sits")
-        k = pick[0]
-        box = self.js(f"""(() => {{ const f = document.querySelectorAll('iframe,frame')[{k}];
-            f.scrollIntoView({{block: 'nearest', inline: 'nearest'}}); const r = f.getBoundingClientRect();
-            return {{x: r.left + f.clientLeft, y: r.top + f.clientTop}}; }})()""")
-        hit["x"] += box["x"]
-        hit["y"] += box["y"]
-        hit["frame"] = fr
-        _rt_sleep(0.2)
+        """Turn a position inside a frame into a position on the page (the mouse lives on the page), scrolled into view."""
+        for turn in range(2):
+            f = next((f for f in self.frame_map() if f["fr"] is fr), None)
+            if f is None:
+                raise BrowserError("found it inside an embedded frame but couldn't work out where that frame sits")
+            x, y, (vw, vh) = f["x"] + f["k"] * hit["x"], f["y"] + f["k"] * hit["y"], self._size
+            if turn or (0 <= x <= vw and 0 <= y <= vh):
+                break
+            self.js(f"scrollBy({{left: {x - vw / 2 if not 0 <= x <= vw else 0:.0f}, top: {y - vh / 2 if not 0 <= y <= vh else 0:.0f}, behavior: 'instant'}})")
+            _rt_sleep(0.1)
+        hit.update(x=x, y=y, frame=fr)
         return hit
 
     def _glide(self, x: float, y: float, buttons: int = 0):
@@ -1335,10 +1468,38 @@ class JuniorBrowser:
             return why
         if why == "" and hit and not hit.get("xy"):      # the page may have moved while the question was open
             x, y = self._settle(hit)
+        fr = (hit or {}).get("frame")
+        was = self._pulse(fr)
         self._mouse(x, y, 2 if double else 1, button)
-        _rt_sleep(0.8)
-        self.wait_loaded(10)
+        self.react(was, fr=fr)
         return ""
+
+    def _pulse(self, fr=None) -> str:
+        """Changes whenever the address, loading or contents of the page (and of the frame that was clicked in) change."""
+        js = ("location.href + '|' + document.readyState + '|' + document.querySelectorAll('*').length + '|' + "
+              "(document.body ? document.body.textContent.length : 0)")
+        try:
+            top = str(self.js(js, 5))
+        except BrowserError:
+            return ""
+        try:
+            return top + (" " + str(self._frame_js(fr, js, 3)) if fr is not None else "")
+        except Exception:                            # the frame is on its way to another page
+            return top + " gone"
+
+    def react(self, was: str, most: float = 1.7, fr=None):
+        """Wait for what a click or key did: until the page changed and came to rest again; `most` seconds if nothing changes."""
+        t0 = time.time()
+        last, since = was, t0
+        while True:
+            _rt_sleep(0.1)
+            now, t = self._pulse(fr), time.time()
+            if now != last:
+                last, since = now, t
+            if "|complete|" not in now:               # on its way to another page
+                return self.wait_loaded(10)
+            if t - since >= 0.35 and (now != was or t - t0 >= most) or t - t0 > most + 3:
+                return None
 
     def who(self, how: str = "focus", x: float = 0, y: float = 0) -> dict:
         """What has the keyboard focus ("focus") or lies under a point ("at"), also inside embedded frames ({} = can't tell)."""
@@ -1406,6 +1567,48 @@ class JuniorBrowser:
         self._cur = (x2, y2)
         _rt_sleep(0.6)
 
+    def stroke(self, x: float, y: float, x2: float, y2: float, seconds: float = 0.25, rest: float = 0.08):
+        """Press, pull and let go at once (a golf shot, a catapult, a swipe). `rest`: how long the pull is held before letting go."""
+        self._glide(x, y)
+        self._pointer(x, y, 0, "down")
+        mouse = lambda kind, px, py, down: self.cdp("Input.dispatchMouseEvent", {"type": kind, "x": px, "y": py, "button": "left", "buttons": down, "clickCount": 1})     # noqa: E731
+        mouse("mousePressed", x, y, 1)
+        try:
+            steps = max(4, int(seconds / 0.025))
+            self._pointer(x2, y2, int(seconds * 1000), "move")
+            for i in range(1, steps + 1):
+                mouse("mouseMoved", x + (x2 - x) * i / steps, y + (y2 - y) * i / steps, 1)
+                _rt_sleep(seconds / steps)
+            _rt_sleep(rest)
+        finally:                                     # (stopped half way: the button never stays down)
+            mouse("mouseReleased", x2, y2, 0)
+            self._pointer(x2, y2, 0, "up")
+            self._cur = (x2, y2)
+
+    def hold(self, name: str = "", seconds: float = 0.5, x: float | None = None, y: float | None = None):
+        """Keep a key (or, with x and y, the mouse button) down for a while."""
+        if x is not None and y is not None:
+            self._glide(x, y)
+            ev = {"x": x, "y": y, "button": "left", "clickCount": 1}
+            down, up = ("Input.dispatchMouseEvent", {**ev, "type": "mousePressed", "buttons": 1}), ("Input.dispatchMouseEvent", {**ev, "type": "mouseReleased", "buttons": 0})
+        else:
+            down, up = (("Input.dispatchKeyEvent", e) for e in self._key_events(name))
+        self.cdp(*down)
+        try:
+            _rt_sleep(seconds)
+        finally:
+            self.cdp(*up)
+
+    def keep_down(self, names):
+        """Exactly these keys are down from now on (several at once: run and jump); an empty list lets go of all."""
+        want, down = {n.strip().lower(): n for n in names}, getattr(self, "_down", {})
+        for n in [n for n in down if n not in want]:
+            self.cdp("Input.dispatchKeyEvent", self._key_events(down.pop(n))[1])
+        for n in [n for n in want if n not in down]:
+            down[n] = want[n]
+            self._down = down
+            self.cdp("Input.dispatchKeyEvent", self._key_events(want[n])[0])
+
     KEYS = {"enter": ("Enter", "Enter", 13, "\r"), "return": ("Enter", "Enter", 13, "\r"),
             "tab": ("Tab", "Tab", 9, ""), "escape": ("Escape", "Escape", 27, ""), "esc": ("Escape", "Escape", 27, ""),
             "backspace": ("Backspace", "Backspace", 8, ""), "delete": ("Delete", "Delete", 46, ""),
@@ -1432,6 +1635,10 @@ class JuniorBrowser:
 
     def key(self, name: str):
         """A real key press; combos like ctrl+a, shift+Tab, ctrl+shift+t work too."""
+        for ev in self._key_events(name):
+            self.cdp("Input.dispatchKeyEvent", ev)
+
+    def _key_events(self, name: str) -> tuple[dict, dict]:
         parts = [p for p in name.strip().split("+") if p] or ["+"]
         mods = sum(self.MODS.get(p.lower(), 0) for p in parts[:-1])
         last = parts[-1]
@@ -1452,9 +1659,7 @@ class JuniorBrowser:
             down["text"] = down["unmodifiedText"] = text
         if mods & 2 and last.lower() in self.EDIT_COMMANDS:
             down["commands"] = [self.EDIT_COMMANDS[last.lower()]]
-        self.cdp("Input.dispatchKeyEvent", down)
-        self.cdp("Input.dispatchKeyEvent", {"type": "keyUp", "key": k, "code": code, "modifiers": mods,
-                                            "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk})
+        return down, {"type": "keyUp", "key": k, "code": code, "modifiers": mods, "windowsVirtualKeyCode": vk, "nativeVirtualKeyCode": vk}
 
     def _type_char(self, ch: str):
         if ch == "\n":
@@ -1489,9 +1694,6 @@ class JuniorBrowser:
                 return
             self._mouse(*self._settle(hit))
             _rt_sleep(0.15)
-            if clear:
-                self.key("ctrl+a")
-                self.key("Backspace")
         focused = f"({SECRET_JS})(document.activeElement || window.__juniorLast)"
         secret = self._ctx_js(fr, focused)
         if not secret and fr is None and self.js("/^I?FRAME$/.test((document.activeElement || {}).tagName || '')"):
@@ -1503,6 +1705,9 @@ class JuniorBrowser:
         if secret:
             raise BrowserError("that's a password / card / code box: I never type those. I've clicked into it - "
                                "ask the user to type it themselves (the browser stays signed in afterwards).")
+        if target and clear:                         # only clear AFTER confirming it is NOT a password/card field!
+            self.key("ctrl+a")
+            self.key("Backspace")
         if paste is None:
             paste = len(text) > self.keystroke_limit
         if paste:

@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- A game portal: the game sits in a frame inside a frame, behind a Play button in the inner one; an advert frame beside it; a pop-up over all.
+     ?game=golf.html  ?popup=1  ?slow=2500 (ms of loading with a spinner)  ?tall=1 (the game starts below the fold) -->
+<html><head><meta charset="utf-8"><title>Portal of Games</title><style>
+body{margin:0;background:#111;color:#ddd;font:14px Arial} #ad{position:absolute;right:0;top:60px;border:0}
+#g{border:3px solid #444;width:840px;height:560px;display:block;margin:0 0 0 10px} #pop{position:fixed;inset:0;background:rgba(0,0,0,.7);z-index:99}
+#pop div{position:absolute;left:300px;top:200px;width:400px;height:200px;background:#fff;color:#000;padding:10px}</style></head>
+<body><h1 id="t">Portal of Games</h1><a href="https://shop.example/buy">Buy coins</a> <button>Log in</button>
+<iframe id="g"></iframe><iframe id="ad" width="120" height="300" src="about:blank"></iframe>
+<script>
+const Q = new URLSearchParams(location.search);
+if (Q.get('tall')) document.getElementById('t').style.marginBottom = '900px';
+document.getElementById('g').src = 'loader.html' + location.search;
+if (Q.get('popup')) document.body.insertAdjacentHTML('beforeend', '<div id="pop"><div>Subscribe to our newsletter!<br><button onclick="window.clickedSubscribe=1">Subscribe</button> ' +
+  '<button onclick="document.getElementById(\'pop\').remove()">No thanks</button></div></div>');
+</script></body></html>

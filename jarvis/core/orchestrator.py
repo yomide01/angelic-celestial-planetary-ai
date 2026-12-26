@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import re
+import time
 from dataclasses import dataclass, field
 
 from ..util import truncate
@@ -449,10 +450,31 @@ def proven(steps: list[dict], actions: list[dict]) -> bool:
         s.get("status") == "done" and not str(s.get("note") or "").startswith("(unproven:") for s in steps)
 
 
-def should_verify(steps: list[dict], actions: list[dict]) -> bool:
-    """Verify planned tasks, and unplanned ones that changed things in several steps."""
+class Until:
+    """A stop button that also presses itself after some seconds: a quick job isn't kept waiting for its check."""
+
+    def __init__(self, cancel, seconds: float):
+        self.cancel, self.end = cancel, time.time() + seconds
+
+    def is_set(self) -> bool:
+        return time.time() > self.end or self.cancel is not None and self.cancel.is_set()
+
+    def wait(self, timeout: float | None = None) -> bool:
+        end = time.time() + (timeout if timeout is not None else 1e9)
+        while not self.is_set() and time.time() < end:
+            time.sleep(min(0.1, max(0.0, end - time.time())))
+        return self.is_set()
+
+
+_REMARK = re.compile(r"\?\s*$|^\W*(?:why|what|when|where|who|which|how|is|are|was|were|do|does|did|wtf)\b|\bwtf\b", re.I)
+
+
+def should_verify(steps: list[dict], actions: list[dict], request: str = "") -> bool:
+    """Verify planned tasks, and unplanned ones that changed things in several steps (not a question or a remark: that is only answered)."""
     if steps:
         return any(a.get("tool") not in BOOKKEEPING for a in actions)
+    if request and _REMARK.search(request):
+        return False
     changes = [a for a in actions if a.get("tier") not in ("read", "") and a.get("status") == "ok"]
     return len(changes) >= 3
 

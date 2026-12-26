@@ -26,6 +26,37 @@ def _target(args) -> tuple[int, int, str]:
     return int(args["x"]), int(args["y"]), pc.pos(args["x"], args["y"])
 
 
+_VERB = re.compile(r"\s*(?:please )?(?P<v>double[- ]?click|right[- ]?click|left[- ]?click|click|tap|press|hit|push|type|write|enter|hover)\b(?: on| over)?\s+(?P<rest>.+)", re.I | re.S)
+_KEY = re.compile(r"(?:(?:ctrl|control|alt|shift|win|windows)\s*[+ -]\s*)*(?:page ?(?:down|up)|(?:left|right|up|down)(?: arrow)?|arrow (?:left|right|up|down)|enter|return|esc(?:ape)?|tab|space(?: ?bar)?|"
+                  r"back ?space|del(?:ete)?|home|end|insert|f\d{1,2}|[a-z0-9])", re.I)
+
+
+def understood(action: str, a: dict) -> tuple[str, dict]:
+    """"press Page Down in the Edge window" given as the action, all in one sentence: taken apart into the action and its details."""
+    m = _VERB.fullmatch(action or "")
+    if not m:
+        return action, a
+    verb, rest = re.sub(r"[- ]", "_", m["v"].lower()), m["rest"].strip().rstrip(".")
+    verb = {"doubleclick": "double_click", "rightclick": "right_click", "left_click": "click", "leftclick": "click", "tap": "click", "write": "type"}.get(verb, verb)
+    out = {k: v for k, v in a.items() if v not in (None, "")}
+    win = re.search(r"\b(?:in|on|of) the (.{2,60}?) window\b", rest, re.I)
+    if win and not out.get("window"):
+        out["window"] = win[1]
+    if verb in ("press", "hit", "push", "enter"):
+        k = _KEY.match(re.sub(r"^(?:the )?", "", rest, flags=re.I))
+        after = re.sub(r"^(?:the )?", "", rest, flags=re.I)[k.end():] if k else ""
+        if k and re.match(r"(?: key)?(?:\s+(?:in|on|to|while|inside|twice)\b.*)?$", after, re.I | re.S):
+            keys = re.sub(r"\s*\+\s*", "+", k[0].lower())
+            keys = re.sub(r"page ?(down|up)", r"page\1", re.sub(r" arrow|arrow ", "", keys)).replace("control", "ctrl").replace("escape", "esc").replace("return", "enter").replace("space bar", "space").replace("spacebar", "space").replace("back space", "backspace")
+            return "key", {**out, "keys": out.get("keys") or keys}
+        verb = "click" if verb != "enter" else "type"
+    quoted = re.match(r"(?:the )?[\"'\u201c\u2018](.+?)[\"'\u201d\u2019]", rest)
+    if verb == "type":
+        return "type", {**out, "text": out.get("text") or (quoted[1] if quoted else rest)}
+    name = quoted[1] if quoted else re.split(r"\s+(?:showing|labell?ed|called|that|which|in|on|at|near|\(.*|button|icon|link|field|box|edit|tab|menu item|checkbox)\b", re.sub(r"^the ", "", rest, flags=re.I), maxsplit=1)[0]
+    return verb, {**out, "on": out.get("on") or name.strip()}
+
+
 def _pixels(pc, a: dict) -> dict:
     """The same action with its positions turned from the models' 0-1000 scale into screen pixels."""
     a = dict(a)
@@ -99,6 +130,8 @@ def computer(ctx, action: str = "", **a):
                   "menu" if a.get("path") else "click" if a.get("on") or a.get("mark") else "screenshot")
     action = {"press": "key", "hotkey": "key", "shortcut": "key", "keypress": "key", "keys": "key",
               "look": "screenshot", "capture": "screenshot", "tap": "click", "move": "hover"}.get(action.strip().lower(), action.strip().lower())
+    if action not in ACTS and " " in action:
+        action, a = understood(action, a)
     a["action"] = action
     raw = a
     hud = ctx.extra.get("hud")

@@ -38,7 +38,13 @@ def _sentence_end(line: str) -> int:
 
 def polite(text: str, title: str, name: str = "") -> str:
     """The same words to "sir": his name becomes the title, and an answer without one gets it at the end of its first sentence."""
-    if not text or not title or title == NAME:
+    if not text:
+        return text
+    you = (name if title == NAME or not title else title) or "sir"          # Junior is HIS name: he called his owner by it on 25 December
+    text = re.sub(r"^\W*(?:nol )?junior\s*[,:]\s+(?=\S)", f"{you[0].upper()}{you[1:]}, ", text, flags=re.I)
+    text = re.sub(r"\b((?:hi|hello|hey|welcome back|good (?:morning|afternoon|evening|night)|thanks|thank you|sorry|apologi[sz]e|yes|no|okay|ok|sure|alright|understood)),? (?:nol )?junior\b", rf"\1, {you}", text, flags=re.I)
+    text = re.sub(r"\bnol junior\b", you, text, flags=re.I)
+    if not title or title == NAME:
         return text
     if name:
         n = re.escape(name)

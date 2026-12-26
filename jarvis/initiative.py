@@ -519,11 +519,12 @@ class Initiative:
 
     def unfinished(self) -> list[str]:
         """What the user (or Junior for them) began and left, in words."""
+        from .core import orchestrator
         now, out = time.time(), []
         agent = getattr(self.hud, "agent", None)
         for t in agent.db.recent_tasks(40) if agent else []:
             if t and t["kind"] != "instant" and t["status"] in ("interrupted", "paused", "incomplete") and 1800 < now - t["updated"] < 5 * 86400 and not t["request"].startswith("[") \
-                    and not PRIVATE.search(t["request"]):
+                    and not PRIVATE.search(t["request"]) and (orchestrator._HANDS.match(t["request"]) or agent.db.steps(t["id"])) and not orchestrator._REMARK.search(t["request"]):
                 out.append(f"They asked you for \"{redact(t['request'])[:140]}\" {span(now - t['updated'])} ago and it never got finished (you can carry on with it).")
         for x in self.day.dropped(now)[:4]:
             when = datetime.datetime.fromtimestamp(x["last"])

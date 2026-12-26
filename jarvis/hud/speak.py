@@ -144,7 +144,8 @@ class Speaker:
 
     def say(self, text: str):
         """Speak (blocking). Returns early if stop() is called."""
-        text = self.polish(clean_for_speech(text))
+        from .. import reader
+        text = self.polish(clean_for_speech(text, limit=6000 if reader.aloud() else 520))      # (a page to be read out is read to its end)
         if not text:
             return
         self._stop.clear()

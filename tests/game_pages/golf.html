@@ -1,0 +1,70 @@
+<!doctype html>
+<!-- A small mini golf drawn on one canvas (menu and Play button too), for tests/test_gameplay.py.
+     ?aim=push : drag the way the ball should go (default: pull back like a catapult).  ?text=0 : no "how to play" on the page.
+     ?hard=1 : no wall-free holes.  window.__golf tells the test the truth; Junior's code never reads it. -->
+<html><head><meta charset="utf-8"><title>Tiny Mini Golf</title>
+<style>body{margin:0;background:#20304a;color:#dde;font:14px Arial;text-align:center} canvas{display:block;margin:12px auto}</style></head>
+<body><canvas id="c" width="800" height="500"></canvas>
+<p id="how"></p>
+<script>
+const Q = new URLSearchParams(location.search), push = Q.get('aim') === 'push';
+if (Q.get('text') !== '0') document.getElementById('how').textContent = 'How to play: press on the ball, ' +
+  (push ? 'drag towards the hole' : 'pull back away from where you want it to go') + ' and let go. A longer drag is a harder shot. Get the ball into the hole in as few strokes as you can.';
+const c = document.getElementById('c'), g = c.getContext('2d');
+const LEVELS = [
+  {ball: [140, 250], hole: [620, 230], walls: []},
+  {ball: [130, 380], hole: [660, 380], walls: [[390, 190, 24, 270]]},
+  {ball: [650, 110], hole: [180, 390], walls: [[250, 40, 22, 230], [480, 230, 22, 230]]},
+];
+const S = window.__golf = {screen: 'menu', level: 0, strokes: 0, total: 0, holed: 0, x: 0, y: 0, vx: 0, vy: 0, shots: []};
+let drag = null, bannerTill = 0;
+function start(n) { S.level = n; S.strokes = 0; [S.x, S.y] = LEVELS[n].ball; S.vx = S.vy = 0; S.screen = 'play'; }
+function at(e) { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+const inBtn = p => p[0] > 310 && p[0] < 490 && p[1] > 270 && p[1] < 330;
+c.addEventListener('mousedown', e => { const p = at(e);
+  if (S.screen === 'menu' && inBtn(p)) { S.screen = 'pressed'; return; }
+  if (S.screen === 'done' && inBtn(p)) { S.total = 0; S.holed = 0; start(0); return; }
+  if (S.screen === 'play' && !S.vx && !S.vy && Math.hypot(p[0] - S.x, p[1] - S.y) < 24) drag = p; });
+addEventListener('mousemove', e => { if (drag) drag = at(e); });
+addEventListener('mouseup', () => {
+  if (S.screen === 'pressed') { start(0); return; }
+  if (!drag) return;
+  let dx = S.x - drag[0], dy = S.y - drag[1]; drag = null; if (push) { dx = -dx; dy = -dy; }
+  const d = Math.hypot(dx, dy); if (d < 6) return;
+  const v = Math.min(d, 170) * 0.085; S.vx = dx / d * v; S.vy = dy / d * v; S.strokes++; S.total++; S.shots.push([Math.round(dx), Math.round(dy)]); });
+function step() {
+  if (S.screen !== 'play') { if (S.screen === 'between' && performance.now() > bannerTill) start(S.level + 1); return; }
+  const L = LEVELS[S.level];
+  for (let k = 0; k < 4; k++) {
+    let nx = S.x + S.vx / 4, ny = S.y + S.vy / 4; const R = 9;
+    for (const [x, y, w, h] of L.walls) {
+      if (nx + R > x && nx - R < x + w && S.y + R > y && S.y - R < y + h) { S.vx *= -0.7; nx = S.x; }
+      if (S.x + R > x && S.x - R < x + w && ny + R > y && ny - R < y + h) { S.vy *= -0.7; ny = S.y; } }
+    if (nx < 50 + R || nx > 750 - R) { S.vx *= -0.7; nx = S.x; }
+    if (ny < 40 + R || ny > 460 - R) { S.vy *= -0.7; ny = S.y; }
+    S.x = nx; S.y = ny;
+    if (Math.hypot(S.x - L.hole[0], S.y - L.hole[1]) < 14 && Math.hypot(S.vx, S.vy) < 7) {
+      S.holed++; S.vx = S.vy = 0; if (S.level + 1 < LEVELS.length) { S.screen = 'between'; bannerTill = performance.now() + 1500; } else S.screen = 'done'; return; }
+  }
+  S.vx *= 0.975; S.vy *= 0.975; if (Math.hypot(S.vx, S.vy) < 0.12) S.vx = S.vy = 0;
+}
+function button(t) { g.fillStyle = '#ff9d1e'; g.fillRect(310, 270, 180, 60); g.fillStyle = '#fff'; g.font = 'bold 28px Arial'; g.textAlign = 'center'; g.fillText(t, 400, 310); }
+function draw() {
+  g.fillStyle = '#8a5a2b'; g.fillRect(0, 0, 800, 500); g.textAlign = 'center';
+  if (S.screen === 'menu' || S.screen === 'pressed') { g.fillStyle = '#2f8f46'; g.fillRect(20, 20, 760, 460); g.fillStyle = '#fff'; g.font = 'bold 52px Arial'; g.fillText('TINY MINI GOLF', 400, 170); button('PLAY'); return; }
+  const L = LEVELS[S.level];
+  g.fillStyle = '#3fae5a'; g.fillRect(50, 40, 700, 420);
+  g.fillStyle = '#6b4420'; for (const w of L.walls) g.fillRect(...w);
+  g.fillStyle = '#111'; g.beginPath(); g.arc(L.hole[0], L.hole[1], 14, 0, 7); g.fill();
+  g.strokeStyle = '#eee'; g.lineWidth = 3; g.beginPath(); g.moveTo(L.hole[0], L.hole[1]); g.lineTo(L.hole[0], L.hole[1] - 46); g.stroke();
+  g.fillStyle = '#e33'; g.beginPath(); g.moveTo(L.hole[0], L.hole[1] - 46); g.lineTo(L.hole[0] + 24, L.hole[1] - 38); g.lineTo(L.hole[0], L.hole[1] - 30); g.fill();
+  if (S.screen === 'play') { g.fillStyle = '#fff'; g.beginPath(); g.arc(S.x, S.y, 9, 0, 7); g.fill(); }
+  if (drag) { g.strokeStyle = 'rgba(255,255,255,.7)'; g.lineWidth = 3; g.beginPath(); g.moveTo(S.x, S.y); const s = push ? 1 : -1; g.lineTo(S.x + s * (drag[0] - S.x), S.y + s * (drag[1] - S.y)); g.stroke(); }
+  g.fillStyle = '#fff'; g.font = 'bold 18px Arial'; g.textAlign = 'left'; g.fillText(`Hole ${S.level + 1} of 3`, 60, 28); g.textAlign = 'right'; g.fillText(`Strokes: ${S.strokes}`, 740, 28); g.textAlign = 'center';
+  if (S.screen === 'between') { g.fillStyle = 'rgba(0,0,0,.6)'; g.fillRect(200, 180, 400, 90); g.fillStyle = '#fff'; g.font = 'bold 32px Arial'; g.fillText('HOLE COMPLETE!', 400, 235); }
+  if (S.screen === 'done') { g.fillStyle = 'rgba(0,0,0,.75)'; g.fillRect(150, 130, 500, 220); g.fillStyle = '#fff'; g.font = 'bold 32px Arial'; g.fillText('COURSE COMPLETE!', 400, 185); g.font = '20px Arial'; g.fillText(`Total strokes: ${S.total}`, 400, 230); button('PLAY AGAIN'); }
+}
+if (Q.get('hard')) LEVELS.shift();
+if (Q.get('hard')) LEVELS.push(LEVELS[0]);
+setInterval(step, 16); (function loop() { draw(); requestAnimationFrame(loop); })();
+</script></body></html>

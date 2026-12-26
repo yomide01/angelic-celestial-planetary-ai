@@ -93,6 +93,8 @@ def reminder(ctx, action: str, text: str = "", when: str = "", kind: str = "remi
     if action == "add":
         if not when:
             return "Error: say when (e.g. 'in 20 minutes', '6:30pm', 'tomorrow 7am')."
+        if kind == "reminder" and re.search(r"\bwake\b.{0,12}\b(?:me|up|user|them)\b", text or "", re.I):
+            kind = "alarm"                       # a sleeper needs a ringing one, not a sentence said once
         try:
             due = when_.parse(when, now)
         except ValueError as e:

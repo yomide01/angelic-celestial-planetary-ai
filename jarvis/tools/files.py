@@ -44,6 +44,19 @@ def resolve(path: str) -> Path:
     return p if (path or "").strip().strip('"').lower() in NAMED else p.resolve()
 
 
+def meant(p: Path) -> Path:
+    """"My Report.doc" when the folder has only "My Report.docx.pdf": that one (nothing else fits), so a name said without its ending is no error."""
+    if p.exists() or not p.parent.is_dir():
+        return p
+    from ..reader import bones
+    want = bones(p.name)
+    try:
+        same = [e for e in p.parent.iterdir() if want and bones(e.name) == want]
+    except OSError:
+        return p
+    return same[0] if len(same) == 1 else p
+
+
 def _bad_name(p: Path) -> str:
     """Why Windows can't have a file or folder with this name ('' = it can). "a: b.txt" would silently make an empty "a"."""
     for part in p.parts[1:]:
@@ -120,7 +133,7 @@ def list_folder(ctx, path: str, pattern: str = ""):
        "max_chars": {"type": "integer", "description": "Default 10000"}},
       ["path"])
 def read_file(ctx, path: str, start: int = 0, max_chars: int = 10000):
-    p = resolve(path)
+    p = meant(resolve(path))
     from ..core.policy import secret_file
     if secret_file(p):
         return "Error: that file holds my own keys or sign-ins; I don't read it out."
@@ -132,7 +145,14 @@ def read_file(ctx, path: str, start: int = 0, max_chars: int = 10000):
         reader = PdfReader(str(p))
         text = "\n".join(f"--- page {i + 1} ---\n{page.extract_text() or ''}" for i, page in enumerate(reader.pages))
         if not re.sub(r"--- page \d+ ---|\s", "", text):
-            return f"{p.name} is a scanned PDF ({len(reader.pages)} pages, pictures only): open it and look at the screen."
+            from ..reader import _scan
+            first = int(start) if 1 <= int(start) <= len(reader.pages) else 1
+            last = min(len(reader.pages), first + 4)
+            text = "\n".join(f"--- page {k} ---\n{v}" for k, v in _scan(p, first, last).items())
+            if not text:
+                return f"{p.name} is a scanned PDF ({len(reader.pages)} pages) and no words could be read on pages {first}-{last}."
+            return (f"{p.name}: a scanned PDF of {len(reader.pages)} pages, read by text recognition (small mistakes are possible). Pages {first}-{last}:\n{truncate(text, max(2000, max_chars))}"
+                    + (f"\n[For the next pages call again with start={last + 1} (here start is the page number)]" if last < len(reader.pages) else ""))
     elif suffix in (".docx", ".xlsx", ".xlsm", ".pptx"):
         from .documents import extract
         text = extract(p)
