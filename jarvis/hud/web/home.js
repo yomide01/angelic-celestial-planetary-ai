@@ -1,93 +1,96 @@
-// Junior as the home screen: the time, what is coming up, the laptop's readings, your desktop and apps, and a place to talk to him.
-// Everything from outside (names, answers, reminders) is only ever added as text.
+// Junior as the home screen: him in the middle, the time, what is coming up, the laptop's readings, what he is doing, and a line to talk to him.
+// Everything from outside (answers, reminders) is only ever added as text.
 'use strict';
-const WORDS = { idle: 'Ready', listening: 'Listening', thinking: 'Working', speaking: 'Speaking', asking: 'Needs your answer', error: 'Something went wrong' };
-const core = new Core($('core'), 96), past = { cpu: [], ram: [], net: [] };
-let state = 'idle', apps = null;
+const WORDS = { idle: '', listening: 'I\u2019m listening', thinking: 'Working on it', speaking: '', asking: 'I need your answer', error: 'Something went wrong' };
+const him = new Cosmos($('sky'), { stars: 11000, far: 1100, clouds: true });
+const past = { cpu: [], ram: [], net: [] }, gauges = {};
+let state = 'idle', user = '', fade = 0, moved = 0;
 const plain = (t) => String(t || '').replace(/```[\s\S]*?```/g, ' (code in the chat) ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[*_`#>|]/g, '').trim();
 
+function place(now) { const w = innerWidth, h = innerHeight; him.place(w / 2, h * 0.385, Math.min(h * 0.235, w * 0.15), now); }
 function tick() {
   const d = new Date();
   $('hm').textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }); $('sec').textContent = String(d.getSeconds()).padStart(2, '0');
   $('date').textContent = d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
 }
+function hello() { const h = new Date().getHours(); return `Good ${h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening'}${user ? `, ${user}` : ''}`; }
 function setState(s, text) {
-  state = s; document.body.dataset.state = s; core.set(s); $('state').textContent = text || WORDS[s] || '';
+  state = s; document.body.dataset.state = s; him.set(s);
+  const quiet = s === 'idle' && !$('answer').textContent && !$('said').textContent;
+  $('state').textContent = text || (quiet ? hello() : WORDS[s]) || '';
   $('mic').classList.toggle('on', s === 'listening'); $('stop').hidden = !['thinking', 'speaking', 'asking', 'listening'].includes(s);
+  clearTimeout(fade); if (s === 'idle') fade = setTimeout(() => { $('said').textContent = $('answer').textContent = ''; setState('idle'); }, 60000);        // an old answer doesn't stay for ever
 }
 function said(text) { $('said').textContent = text; $('answer').textContent = ''; $('talk').scrollTop = 0; }
 
-const gauges = {};
-for (const [id, name] of [['cpu', 'Processor'], ['ram', 'Memory'], ['net', 'Internet']]) {
-  const c = el('canvas'), b = el('b'), row = el('div.g', null, el('span', null, name), c, b); gauges[id] = { c, b, row }; $('gauges').append(row);
+// ── readings ──
+for (const [id, name, long] of [['cpu', 'Processor'], ['ram', 'Memory'], ['net', 'Internet'], ['power', 'Battery', 1], ['heat', 'Heat', 1], ['free', 'Free space', 1], ['brain', 'Brain', 1]]) {
+  const b = el('b'), c = long ? null : el('canvas'), row = el(long ? 'div.g.long' : 'div.g', null, el('span', null, name), c, b); gauges[id] = { b, c, row }; $('read').append(row);
 }
 async function readings() {
-  if (!api() || document.hidden) return;
+  if (!api() || document.hidden || !him.on) return;
   let v; try { v = await api().vitals(); } catch (e) { return; }
-  const put = (id, val, words, top, hot) => { const p = past[id]; p.push(val); if (p.length > 60) p.shift(); spark(gauges[id].c, p, core.k.on, top); gauges[id].b.textContent = words; gauges[id].row.classList.toggle('hot', !!hot); };
-  put('cpu', v.cpu, `${Math.round(v.cpu)}%`, 100, v.cpu > 90); put('ram', v.ram, `${Math.round(v.ram)}%`, 100, v.ram > 90); put('net', v.net, v.online === false ? 'offline' : speedText(v.net), 200, v.online === false);
-  core.load(v.cpu);
-  const rows = [['Battery', v.battery === null ? '' : `${v.battery}%${v.plugged ? ', charging' : ''}`], ['Heat', v.heat ? `${v.heat} \u00B0C` : ''], ['Free space', v.free ? `${v.free} GB` : ''], ['Brain', v.brain]];
-  $('facts').replaceChildren(...rows.filter((r) => r[1]).flatMap(([a, b]) => [el('dt', null, a), el('dd', null, b)]));
+  const put = (id, words, hot, val, top) => {
+    const q = gauges[id]; q.row.hidden = !words; q.b.textContent = words; q.b.title = words; q.row.classList.toggle('hot', !!hot);
+    if (q.c) { const p = past[id]; p.push(val); if (p.length > 60) p.shift(); spark(q.c, p, hot ? '#ffd08a' : '#8fe3ff', top); }
+  };
+  put('cpu', `${Math.round(v.cpu)}%`, v.cpu > 90, v.cpu, 100); put('ram', `${Math.round(v.ram)}%`, v.ram > 90, v.ram, 100); put('net', v.online === false ? 'Offline' : speedText(v.net), v.online === false, v.net, 200);
+  put('power', v.battery === null ? '' : `${v.battery}%${v.plugged ? ', charging' : ''}`, !v.plugged && v.battery !== null && v.battery <= 20); put('heat', v.heat ? `${v.heat} \u00B0C` : '', v.heat > 85); put('free', v.free ? `${v.free} GB` : ''); put('brain', v.brain || '');
+  him.readings(v.cpu / 100, v.ram / 100, v.battery === null ? 1 : v.battery / 100);
 }
 async function agenda() {
   if (!api() || document.hidden) return;
   let rows; try { rows = await api().agenda(); } catch (e) { return; }
-  $('agenda').replaceChildren(...(rows.length ? rows.map((r) => el('li', null, el('time', null, r.when), el('span', null, r.text))) : [el('li.none', null, 'Nothing planned. Say \u201CJunior, remind me to\u2026\u201D')]));
-}
-async function shelf() {
-  if (!api()) return;
-  let rows; try { rows = await api().items(); } catch (e) { return; }
-  $('items').replaceChildren(...rows.map((r) => el('button.it', { type: 'button', title: r.name, onclick: () => api().open_item(r.id) }, r.icon ? el('img', { src: r.icon, alt: '', draggable: 'false' }) : el('span.ph', null, icon('files', 18)), el('span', null, r.name))));
+  $('agenda').replaceChildren(...(rows.length ? rows.slice(0, 4).map((r) => el('li', null, el('time', null, r.when), el('span', null, r.text))) : [el('li.none', null, 'Nothing planned. Say \u201CJunior, remind me to\u2026\u201D')]));
 }
 
-// all apps
-function drawer(on) { $('drawer').hidden = !on; if (on) { $('appfind').value = ''; list(''); $('appfind').focus(); if (!apps) load(); } else $('input').focus(); }
-async function load() { try { apps = await api().apps(); } catch (e) { apps = null; } list($('appfind').value); }
-function list(words) {
-  const w = words.trim().toLowerCase();
-  if (!apps) { $('apps').replaceChildren(el('p', null, 'Reading your apps')); return; }
-  const hits = apps.filter((a) => a.name.toLowerCase().includes(w));
-  $('apps').replaceChildren(...(hits.length ? hits.map((a) => el('button.app', { type: 'button', onclick: () => { drawer(false); api().open_app(a.id); } }, a.name)) : [el('p', null, 'No app has that name.')]));
+// ── what he is doing ──
+function did(e) {
+  const list = $('acts'), now = list.querySelector('.now'); if (now) now.className = '';
+  list.append(el('li.now', { title: e.detail || '' }, e.label || 'Working')); while (list.children.length > 4) list.firstElementChild.remove();
+  $('doing').classList.remove('empty'); him.pulse();
 }
-$('appfind').addEventListener('input', () => list($('appfind').value));
-$('appfind').addEventListener('keydown', (e) => { if (e.key === 'Enter') { const b = $('apps').querySelector('.app'); if (b) b.click(); } });
+$('doing').classList.add('empty');
 
-$('acts').append(el('button.btn', { type: 'button', onclick: () => drawer(true) }, 'All apps'), el('button.btn', { type: 'button', onclick: () => api() && api().chat() }, 'Open chat'), el('button.btn', { type: 'button', title: 'Back to the normal Windows desktop', onclick: () => api() && api().leave() }, 'Leave'));
+// ── talking to him ──
+$('ways').append(el('button', { type: 'button', onclick: () => api() && api().chat() }, 'Open the chat'), el('button', { type: 'button', onclick: () => api() && api().leave() }, 'Back to Windows'));
 $('mic').append(icon('mic')); $('stop').append(icon('stop')); $('send').append(icon('arrowup'));
 $('mic').onclick = () => { if (api()) (state === 'listening' ? api().cancel_listen() : api().listen()); };
 $('stop').onclick = () => api() && api().stop();
 $('cmd').addEventListener('submit', (e) => { e.preventDefault(); const t = $('input').value.trim(); if (!t || !api()) return; $('input').value = ''; said(t); api().ask(t); });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) { e.preventDefault(); shelf(); agenda(); }
-  else if (e.key === 'Escape') { if (!$('drawer').hidden) drawer(false); else if (state !== 'idle' && api()) api().stop(); }
+  if (e.key === 'F5' || (e.ctrlKey && e.key.toLowerCase() === 'r')) { e.preventDefault(); agenda(); }
+  else if (e.key === 'Escape') { if (state !== 'idle' && api()) api().stop(); }
+  else if (e.key.length === 1 && !e.ctrlKey && !e.altKey && document.activeElement !== $('input')) $('input').focus();          // just start typing
 });
-document.addEventListener('pointerdown', (e) => { if (!$('drawer').hidden && !e.target.closest('#drawer, #acts')) drawer(false); });
+document.addEventListener('pointermove', (e) => {
+  him.point(e.clientX / innerWidth, e.clientY / innerHeight); document.body.classList.add('moving'); document.body.classList.remove('quiet'); clearTimeout(moved);
+  moved = setTimeout(() => { document.body.classList.remove('moving'); document.body.classList.add('quiet'); }, 3500);
+});
 document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input, #talk')) e.preventDefault(); });
 for (const t of ['dragover', 'drop']) document.addEventListener(t, (e) => e.preventDefault());
 
-const windowsDark = matchMedia('(prefers-color-scheme: dark)'); let look = 'auto';
-function theme() { document.documentElement.dataset.theme = look === 'auto' ? (windowsDark.matches ? 'dark' : 'light') : look; core.colours(); }
-windowsDark.addEventListener('change', theme);
 window.junior = {
   onEvent(e) {
     switch (e.type) {
-      case 'config': look = e.theme || 'auto'; theme(); break;
+      case 'config': user = e.user || user; if (state === 'idle') setState('idle'); break;
       case 'state': setState(e.state, e.text); break;
-      case 'level': core.level(e.v); break;
+      case 'level': him.voice(e.v); break;
       case 'you': said(e.text); break;
       case 'hearing': if (e.text) said(e.text); break;
-      case 'reply': $('answer').textContent = plain(e.text); break;
-      case 'tool': $('state').textContent = [e.label, e.detail].filter(Boolean).join(': '); break;
-      case 'refresh': shelf(); agenda(); break;
+      case 'reply': $('answer').textContent = plain(e.text); $('talk').scrollTop = 0; if (state === 'idle') setState('idle'); break;
+      case 'tool': did(e); $('state').textContent = e.label || WORDS.thinking; break;
+      case 'tool_done': { const now = $('acts').querySelector('.now'); if (now) now.className = e.ok === false ? 'bad' : ''; break; }
+      case 'seen': him.show(!!e.on); if (e.on) { readings(); agenda(); } break;                                                    // something covers the whole screen: nothing is drawn
+      case 'refresh': agenda(); break;
       default:
     }
   },
 };
-tick(); setInterval(tick, 1000); setState('idle'); theme(); core.show(true);
-document.addEventListener('visibilitychange', () => core.show(!document.hidden));
-window.addEventListener('resize', () => core.draw());
+place(true); tick(); setInterval(tick, 1000); setState('idle'); him.show(true);
+document.addEventListener('visibilitychange', () => him.show(!document.hidden));
+window.addEventListener('resize', () => place(true));
 window.addEventListener('pywebviewready', async () => {
   const now = await api().ready(); window.junior.onEvent(Object.assign({ type: 'config' }, now)); setState(now.state || 'idle');
-  readings(); agenda(); shelf(); setInterval(readings, 3000); setInterval(agenda, 30000); setInterval(shelf, 120000);
+  readings(); agenda(); setInterval(readings, 3000); setInterval(agenda, 30000);
 });

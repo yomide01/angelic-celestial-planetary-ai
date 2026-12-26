@@ -416,7 +416,7 @@ def _when_in(rest: str):
         t = rest[m.end():]
         if _ONLY_TIME.fullmatch(t) and re.search(rf"\d|{_NUMBER}|noon|midnight|morning|evening|afternoon|tonight|\ban?\b", t, re.I) and \
                 not re.search(rf"\b{_NUMBER} {_NUMBER}\b|and a half", t, re.I):
-            return rest[:m.start()].strip(" ,"), t
+            return re.sub(r"\s+(?:once|when|as soon as|by the time)(?: it(?:'?s| is))?$", "", rest[:m.start()].strip(" ,"), flags=re.I), t       # "sleep once it's 1.20"
     return None
 
 
@@ -431,6 +431,35 @@ def _remind(run, m):
     out = run("reminder", {"action": "add", "kind": "reminder", "when": got[1], "text": _as_said(run, got[0])})
     at = re.search(r"reminder (.+?): ", out)
     return (f"I'll remind you {at.group(1)}: {_as_said(run, got[0])}." if at else "I'll remind you.") if out.startswith("Set:") else None
+
+
+def _last_set(run, within: float):
+    """The reminder, alarm or timer set a moment ago, the one "that one" means."""
+    import time
+    from .tools.productivity import scheduler
+    new = [i for i in scheduler(run.ctx).pending() if time.time() - (i["created"] or 0) < within]
+    return max(new, key=lambda i: i["id"]) if new else None
+
+
+def _undo_last(run, m):
+    item = _last_set(run, 900 if m.group("kind") else 180)
+    if item is None or m.group("kind") and m.group("kind") != item["kind"]:
+        return None
+    out = run("reminder", {"action": "cancel", "id": item["id"]})
+    return f"Cancelled the {item['kind']}{'' if item['kind'] == 'timer' or item['text'] == 'Alarm' else ' to ' + item['text'].rstrip('.')}." if out.startswith("Cancelled") else None
+
+
+def _move_last(run, m):
+    """"Change that to 1:30 am": the one just set, at another time."""
+    item = _last_set(run, 900)
+    if item is None or item["kind"] == "timer":
+        return None
+    out = run("reminder", {"action": "add", "kind": item["kind"], "when": m.group("t").strip(), "text": item["text"], "repeat": item["repeat"] or "none"})
+    if not out.startswith("Set:"):
+        return None
+    run("reminder", {"action": "cancel", "id": item["id"]})
+    at = re.search(rf"{item['kind']} (.+?): ", out)
+    return f"Changed: {'the alarm rings' if item['kind'] == 'alarm' else 'I will remind you'} {at.group(1) if at else 'then'}."
 
 
 def _as_said(run, words: str) -> str:
@@ -577,7 +606,7 @@ RULES: list[tuple[str, object]] = [
     (rf"cool (?:down )?{PC}(?: down| off)?|(?:turn|switch|put) (?:the |my )?(?:laptop(?:'s)? |cpu )?(?:fans?|cooling)(?: on| up)(?: to cool .{{2,30}})?|(?:turn|switch) on (?:the |my )?(?:laptop(?:'s)? )?(?:fans?|cooling)(?: to cool .{{2,30}})?|"
      rf"(?:run|start|speed up|use) (?:the |my )?(?:laptop(?:'s)? |cpu )?(?:fans?|cooling)(?: faster)?(?: (?:to|and) cool .{{2,30}})?|{PC} is (?:too |very |getting |over)?(?: ?hot|heating(?: up)?)(?:,? (?:please )?cool it(?: down)?)?", _cooling("on")),
     (r"(?:turn|switch) (?:the |my )?(?:laptop(?:'s)? )?(?:fan|cooling)(?: mode)? off|(?:turn|switch) off (?:the |my )?(?:laptop(?:'s)? )?(?:fan|cooling)(?: mode)?|stop (?:the )?cooling(?: .{2,20})?", _cooling("off")),
-    (rf"how (?:hot|warm) is {PC}(?: (?:right )?now)?|(?:what(?:'s| is) )?(?:the |my )?(?:laptop(?:'s)?|cpu|processor(?:'s)?|computer(?:'s)?) temperature|is {PC} (?:over ?heating|(?:too |very )?hot)(?: (?:right )?now)?", _cooling("get")),
+    (rf"how (?:hot|warm) is {PC}(?: running| getting)?(?: (?:right )?now)?|(?:what(?:'s| is) )?(?:the |my )?(?:laptop(?:'s)?|cpu|processor(?:'s)?|computer(?:'s)?) temperature|is {PC} (?:over ?heating|(?:too |very )?hot)(?: (?:right )?now)?", _cooling("get")),
     (rf"(?:can you (?:tell|see|feel) (?:if|whether) |is ){PC}(?: is)? (?:being )?(?:tilted|moving|carried|held|flat|(?:standing |lying )?on (?:a |the |my )?(?:desk|table|lap|bed|flat surface|flat))\b.{{0,60}}", _motion),
     (r"are you (?:thinking |running |working )?(?:online|offline)(?: or (?:online|offline))?(?: (?:right )?now)?|which side (?:of you |are you )?.{0,30}", _standing),
     (r"am i (?:online|connected(?: to (?:the )?(?:wi-?fi|internet))?)", _wifi),
@@ -603,8 +632,11 @@ RULES: list[tuple[str, object]] = [
     (rf"lock (?:up )?{PC}|lock it", _power("lock", "Locking the laptop.")),
     (rf"(?:put {PC} to sleep|sleep {PC})", _power("sleep", "Going to sleep in a few seconds.")),
     (r"(?:cancel|stop|abort) (?:the |that )?(?:shut ?down|restart|reboot)", _power("cancel", "Cancelled the shutdown.")),
-    (r"(?:set|start|give me|put) (?:a |an |me a )?(?:timer (?:for|of) (?P<t>.+)|(?P<t2>.+?) timer)", _timer),
+    (r"(?:set|start|give me|put) (?:a |an |me a )?(?:timer (?:for|of) (?P<t>.+)|(?P<t2>.+?) timer)|"
+     r"(?:buzz|ring|ping|nudge|beep|alert|call) me (?:in|after|when|once) (?P<t3>.+?)(?: (?:have |has )?(?:passed|gone by|(?:is|are) up)|(?:'s)? time)?", _timer),
     (r"(?:set|put) (?:an? )?alarm (?:for|at) (?P<t>.+)|wake me (?:up )?(?:at|by) (?P<t2>.+)", _alarm),
+    (r"(?:cancel|delete|remove|undo) (?:that(?: one)?|it|this one|the last one)|(?:cancel|delete|remove|undo|forget|stop) (?:the|that|this|my)(?: last)? (?P<kind>alarm|reminder|timer)", _undo_last),
+    (r"(?:change|move|make|set|push|shift|switch) (?:it|that|this|(?:(?:the|that|this|my) )?(?:last )?(?:one|time|alarm|reminder|\d{1,2}[:. ]?\d{0,2}(?: ?[ap]\.?m\.?)?)(?: (?:one|alarm|reminder))?) (?:to|for|at) (?P<t>.+)", _move_last),
     (r"(?:set |add |create )?(?:a )?remind(?:er)?(?: me)?(?: (?P<when>(?:in|at|by|on|tomorrow|tonight|today) [^,]{1,30}?),?)? (?:to|about|that|for) (?P<rest>.+)", _remind),
     (r"(?:(?:open|launch|start)(?: up)? (?:a |the |my )?note ?pad(?: app)?,? and |in note ?pad,? )(?:write|type|put)(?: down)?:? (?P<words>.+)|"
      r"(?:write|type|put)(?: down)?:? (?P<words2>.+?) (?:in|on|into|inside)(?: (?:the|a|my))? note ?pad", _note),
@@ -642,7 +674,7 @@ def _is_app(m) -> bool:
     return name.strip().lower() == "file explorer" or len(name.split()) <= 4 and not _NOT_AN_APP.search(name)
 
 
-WHOLE = {_open: _is_app, _close: _is_app, _timer: _has_time, _alarm: _just_time, _note: _literal, _make: lambda m: not _MORE.search(m.group("name")), _remind: lambda m: bool(_remind_what(m))}      # what the captured words must look like
+WHOLE = {_open: _is_app, _close: _is_app, _timer: _has_time, _alarm: _just_time, _move_last: _just_time, _note: _literal, _make: lambda m: not _MORE.search(m.group("name")), _remind: lambda m: bool(_remind_what(m))}      # what the captured words must look like
 _COMPILED = [(re.compile(p, re.I), fn) for p, fn in RULES]
 # whole greetings (the polite words are taken off everything else first, so these are looked at as they were said)
 _HELLO = re.compile(r"\W*(?:junior\W+)?(?:(?:hello|hi|hey|yo|good (?:morning|afternoon|evening))\W*)+(?:(?:junior|there|again|sir)\W*)*", re.I)
@@ -658,7 +690,7 @@ class _Match:
 
     def group(self, name):
         d = self.m.groupdict()
-        return d.get(name) if d.get(name) is not None else d.get(name + "2")
+        return next((d[n] for n in (name, name + "2", name + "3") if d.get(n) is not None), None)
 
 
 _SELF_QUIT = re.compile(

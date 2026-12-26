@@ -87,10 +87,12 @@ def _job_question(a, ctx):
        "repeat": {"type": "string"}, "id": {"type": "integer"}, "minutes": {"type": "number"}},
       ["action"], group="productivity", confirm=_job_question)
 def reminder(ctx, action: str, text: str = "", when: str = "", kind: str = "reminder", repeat: str = "none",
-             id: int = 0, minutes: float = 10):
+             id: int = 0, minutes: float = 0):
     s = scheduler(ctx)
     now = datetime.now()
     if action == "add":
+        if not when and minutes:                 # "timer, 20 minutes" without the word for it
+            when = f"in {float(minutes):g} minutes"
         if not when:
             return "Error: say when (e.g. 'in 20 minutes', '6:30pm', 'tomorrow 7am')."
         if kind == "reminder" and re.search(r"\bwake\b.{0,12}\b(?:me|up|user|them)\b", text or "", re.I):

@@ -227,6 +227,8 @@ hud:
   eyes_live: false              # camera only when you ask ("what do you see?", "what am I holding?"); true = always on (uses battery)
   eyes_fps: 5
   greet_on_return: true         # "Welcome back" when the camera sees you return after 5+ minutes away
+  only_when_curious: true       # while an app is open the angel/orb stays out of sight; he comes out for a moment when he is curious about what
+                                # you do, has something for you, or you talk to him. false = he keeps you company all the time
   hide_while_you_work: true     # the idle orb steps aside while you type/click in other apps
   you_idle_seconds: 10          # ...and comes back after this many seconds without input
   hide_while_working: true      # hide the dot/panel while Junior uses the screen, apps or browser

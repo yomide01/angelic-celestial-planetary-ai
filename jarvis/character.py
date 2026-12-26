@@ -69,6 +69,9 @@ COMMANDS = [(k, re.compile(_ME + "(?:" + p + ")" + _END, re.I)) for k, p in (
     ("quit", r"(?:close|quit|exit|shut ?down|turn off|switch off|kill|end) (?:your ?self|ur ?self|u(?:r|re)?self|(?:your|ur) (?:own )?(?:app(?:lication)?|program)(?: \(?you\)?)?|(?:the |my |aat )*(?:ai )?(?:assistant|junior)"
              r"(?: (?:ai|assistant|bot|app(?:lication)?|program))*(?: ?\(?(?:you|yourself)\)?)?)"),
     ("restart", r"(?:restart|reboot|reload|refresh|relaunch) (?:your ?self|ur ?self|(?:your|ur) (?:app(?:lication)?|program)|(?:the |my |aat )*(?:ai )?(?:assistant|junior)(?: (?:bot|app))*)"),
+    ("shy", r"(?:only (?:appear|come out|show up|fly around|show (?:your|ur) ?self)|(?:appear|come out|show up|fly around|show (?:your|ur) ?self) only) (?:when|if) .+|(?:stop|quit|don'?t|do not|never) (?:(?:appear|fly|float|hover)(?:ing)?|(?:com(?:e|ing)|pop(?:ping)?) (?:out|up)|show(?:ing)? (?:your|ur) ?self|mov(?:e|ing) a?round)(?: (?:around|about|here|out|up|there))? (?:when(?:ever)?|while|if) .+|"
+            r"(?:hide|disappear|stay (?:hidden|away|out of sight)) (?:when(?:ever)?|while|if) .+"),
+    ("company", r"(?:keep me company|stay (?:visible|out|on (?:the |my )?screen)|(?:be|stay) with me)(?: (?:while|when) (?:i(?:'?m| am)? work(?:ing)?|.*(?:open|working)))?|(?:always|don'?t stop) (?:show your ?self|appear(?:ing)?)|(?:don'?t|stop) hid(?:e|ing)(?: .+)?"),
     ("alone", r"leave me(?: alone)?(?: (?:to work|in peace))?|(?:don'?t|do not|stop) (?:disturb|distract|bother)(?:ing)? me|give me (?:some )?space"),
     ("free", r"(?:you (?:can|may) )?(?:move|walk)(?: around)?(?: again)?|(?:be yourself|feel free|loosen up)(?: again)?|you'?re free"),
     ("thinking", r"what(?:'s| is| are)(?: you)? (?:thinking(?: about| of)?|on your mind|wondering(?: about)?)|a penny for your thoughts|"
@@ -159,6 +162,12 @@ def in_hours(spec: str, now: datetime.datetime) -> bool:
     return a <= t < b if a <= b else t >= a or t < b
 
 
+# While an app is open he stays out of sight. These bring him out for a moment: he is curious about what you do, or has something for you
+CURIOUS = {"inspect", "read along"}
+COMES = {"error box", "home", "care", "praise", "sorry"}
+VISIT_GAP = 900
+
+
 class Character:
     THOUGHTS_A_DAY, REMARKS_A_DAY = 12, 14
 
@@ -196,6 +205,7 @@ class Character:
         self.fear, self.fear_at, self.home_at, self.lines = 0.0, now, {}, collections.deque(maxlen=14)     # somebody in his folder
         self.urgent, self.spoke_at, self.to_tell = False, 0.0, ""
         self._stop_thought = threading.Event()
+        self.visited = 0.0                               # his last visit out of curiosity
 
     # ── kept between days ──
     def _load(self, now: float):
@@ -484,6 +494,7 @@ class Character:
         if s.get("quiet") or s.get("hidden") or s.get("locked"):
             return
         self._note("said", line)
+        self._come_out(10)
         if self.body:
             self.body.say(line)
         if aloud and self.hud and not self.hud.busy and not s.get("quiet_hours") and not s.get("talking") and now - self.spoke_at > 1200:
@@ -529,7 +540,7 @@ class Character:
         mind, ears = h.ctx.extra.get("initiative"), getattr(h, "listener", None)
         s.update(now=now, idle=winutil.idle_seconds(), app=w.get("app", ""), title=w.get("title", ""), locked=h.locked,
                  online=getattr(h.router, "mode", "online") == "online", busy=h.busy, state=h.state, stretch=now - mind.day.active_since if mind else 0,
-                 quiet=bool(mind and now < mind.quiet_until), hidden=h.fullscreen or h.stealth or h.user_hid_dot,
+                 quiet=bool(mind and now < mind.quiet_until), hidden=h.fullscreen or h.stealth or h.user_hid_dot, away=h.keeps_away(),
                  talking=bool(ears and now < getattr(ears, "convo_until", 0)), panel=h.panel_open)
         return s
 
@@ -663,6 +674,9 @@ class Character:
     def choose(self, s: dict) -> tuple | None:
         """What he wants most, if he wants it enough. The longer nothing happened, the less it takes."""
         opts = self._options(s)
+        if s.get("away"):                                   # an app is open: only curiosity, not in the middle of your typing, and not every few minutes
+            ok = s["here"] and s["idle"] >= 2 and not s["quiet_hours"] and not s["private"] and s["now"] - self.visited >= VISIT_GAP
+            opts = [o for o in opts if o[1] in CURIOUS] if ok else []
         if not opts:
             return None
         best = max(opts, key=lambda o: o[0])
@@ -739,27 +753,33 @@ class Character:
             if self.body:
                 self.body.stay(self._post())
                 flat = s.get("battery", 100) < 15 and not s.get("plugged", True)
-                self.body.free = 0 if self.still or s["hidden"] or s["locked"] or flat or not self.cfg.get("fly_freely", True) else 1 if s["here"] and s["idle"] < 20 else 2
+                self.body.free = 0 if self.still or s.get("away") or s["hidden"] or s["locked"] or flat or not self.cfg.get("fly_freely", True) else 1 if s["here"] and s["idle"] < 20 else 2
             if self.to_tell and s["here"] and self.may_remark(s):
                 self._maybe_remark(self.to_tell)
                 self.to_tell = ""
             if now - self.saved > 120:
                 self.save()
-            if self.form != "man" or s["hidden"] or s["locked"] or s["state"] != "idle" or s["busy"] or self.body and not self.body.seen \
+            if self.form != "man" or s["hidden"] or s["locked"] or s["state"] != "idle" or s["busy"] or self.body and not self.body.seen and not s.get("away") \
                     or not self.urgent and (now < self.act_until or self.body and self.body.acting):
                 return None
             self.urgent = False
             if self.reacting:
                 (name, steps, why, until), self.reacting = self.reacting, None
-                if now <= until and (not self.still or name in ("wave", "look away") and (self.order or {}).get("pose") not in ("meditate", "sleep")):
+                if now <= until and (not s.get("away") or name in COMES) and (not self.still or name in ("wave", "look away") and (self.order or {}).get("pose") not in ("meditate", "sleep")):
                     return self.act(name, steps, why)
             if self.still:
                 return None
             best = self.choose(s)
             if best:
+                if s.get("away"):
+                    self.visited = now
                 return self.act(*best[1:])
             self._maybe_reflect(s)
             return None
+
+    def _come_out(self, seconds: float):
+        if self.last.get("away") and self.hud:
+            self.hud.visit(seconds)
 
     def act(self, name: str, steps: list, why: str) -> tuple:
         steps = compose(steps)
@@ -776,6 +796,7 @@ class Character:
         if name == "ponder" and self.wonders:
             self.wonders[-1]["weight"] *= 0.55              # thinking about it settles some of it
         self._note("did", ", ".join(x["do"] + (f" ({x['to']})" if "to" in x else "") for x in steps), why)
+        self._come_out(self.act_until - now + 1)
         if self.body:
             self.body.perform(steps, self.mood, self.energy)
         if name == "inspect" and self.attention.get("last") and self.last.get("what"):
@@ -786,7 +807,7 @@ class Character:
     def may_remark(self, s: dict | None = None) -> bool:
         s, now = s or self.last, self.clock()
         today = [t for t, _ in self.said if now - t < 86400]
-        return bool(s) and self.form == "man" and bool(self.cfg.get("remarks", True)) and not (self.body and not self.body.seen) and not (
+        return bool(s) and self.form == "man" and bool(self.cfg.get("remarks", True)) and not (self.body and not self.body.seen and not s.get("away")) and not (
             self.still or s.get("quiet") or s.get("quiet_hours") or s.get("private") or s.get("hidden") or s.get("panel") or not s.get("here")
             or s.get("busy") or s.get("idle", 0) < 3 or len(today) >= self.REMARKS_A_DAY or today and now - today[-1] < 900)
 
@@ -796,6 +817,7 @@ class Character:
             return False
         self.said.append([self.clock(), text])
         self._note("said", text)
+        self._come_out(10)
         if self.body:
             self.body.say(text)
         return True
@@ -941,7 +963,8 @@ class Character:
                     + (f" ON ORDERS: {self.truth()[1]} That is really being kept, so you may say so." if self.order else
                        " Nobody has told you to stay or sit anywhere. If they do, my_body does it and keeps it up; never say you're doing it without having called it.")
                     + (f" On screen you're a floating, winged figure of white pixel dust whose colour follows your work; the last thing you did there: {e['text']}, because {e['why']}." if self.form == "man" and e else
-                       " On screen you're the orb." if self.form == "orb" else ""))
+                       " On screen you're the orb." if self.form == "orb" else "")
+                    + (" An app is open, so you are out of sight now; you come out for a moment when you're curious about their work, have something for them, or they talk to you." if self.last.get("away") else ""))
 
     # ── what the user says to him ──
     def heard(self, text: str) -> str | None:
@@ -956,13 +979,24 @@ class Character:
     def _heard(self, text: str) -> str | None:
         cmd = next((k for k, p in COMMANDS if p.match(text)), None) if len(text) <= 90 else None
         order = orders.parse(text) if cmd is None or cmd == "goaway" else None
+        if cmd == "goaway" and self.hud and getattr(self.hud, "apps_open", False) and self.cfg.get("only_when_curious", True):
+            self.let_go("you wanted me out of the way")
+            self.reacting, self.visited, self.hud.visit_until = None, self.clock(), 0.0
+            self.hud.update_dot()
+            return "I'm out of your way."
+        if cmd in ("shy", "company"):
+            if not self.hud or not hasattr(self.hud, "keep_away"):
+                return None
+            self.hud.keep_away(cmd == "shy")
+            return ("While an app is open I'll stay out of sight, and only come out when I'm curious or have something for you." if cmd == "shy" else
+                    "I'll keep you company while you work. Say \"hide while I work\" when you've had enough of me.")
         if cmd == "goaway":
             order = orders.Order(place="corner")
         elif cmd is None and order is None:
             return self._answer_back(text)
         if order or cmd in ("man", "orb", "stand", "free", "come", "fly", "dance", "wave"):
             self.last_said, self.last_said_at = text, self.clock()
-        if self.form != "man" and cmd not in ("man", "orb", "alone", "thinking", "watch", "nowatch", "quit", "restart"):
+        if self.form != "man" and cmd not in ("man", "orb", "shy", "company", "alone", "thinking", "watch", "nowatch", "quit", "restart"):
             return None
         if order:
             with self.lock:
@@ -999,6 +1033,7 @@ class Character:
                 self.save()
                 if self.body:
                     self.body.become(cmd)
+                self._come_out(8)
                 return "Back to the orb." if cmd == "orb" else "Here I am."
             if cmd == "alone":
                 self.let_go("you want to be left alone")

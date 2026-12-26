@@ -44,22 +44,23 @@ def test_the_setting_and_leaving_when_it_is_not_there():
     assert fn(run, m) is None                        # it isn't there: a brain works out what you mean
 
 
-def test_the_desktop_is_listed_and_only_that_can_be_opened(tmp_path, monkeypatch):
-    for n in ("Zeta.lnk", "notes.txt"):
-        (tmp_path / n).write_text("x")
-    (tmp_path / "Work").mkdir()
-    monkeypatch.setattr(H, "desktop_folders", lambda: [tmp_path])
-    monkeypatch.setattr(H, "picture", lambda what: "")
-    opened = []
-    monkeypatch.setattr(H.os, "startfile", opened.append, raising=False)
-    monkeypatch.setattr(H.subprocess, "Popen", lambda a, **k: opened.append(a[-1]))
-    h = H.HomeScreen(None)
-    assert [i["name"] for i in h.items()] == ["This PC", "Recycle Bin", "Work", "Zeta", "notes.txt"]
-    assert h.open_item(4) and opened == [str(tmp_path / "notes.txt")]
-    assert h.open_item(1) and opened[-1].startswith("::{645FF040")
-    for bad in (99, -1, "C:\\Windows\\System32\\cmd.exe", None):
-        assert not h.open_item(bad) and not h.open_app(bad)
-    assert len(opened) == 2
+def test_the_taskbar_is_put_back_as_it_was(monkeypatch):
+    bar, state = [2], {}
+    monkeypatch.setattr(H, "taskbar", lambda s=None: bar[0] if s is None else bar.__setitem__(0, s) or s)
+    h = H.HomeScreen(types.SimpleNamespace(_state_get=state.get, _state_set=state.__setitem__))
+    h._hide_taskbar()
+    assert bar == [3] and state["taskbar_was"] == 2
+    h._hide_taskbar()                                # started again after a crash: the first one still counts
+    assert state["taskbar_was"] == 2
+    h.show_taskbar()
+    assert bar == [2] and state["taskbar_was"] is None
+    bar[0] = 3
+    h.show_taskbar()                                 # nothing to put back: your own setting stays
+    assert bar == [3]
+
+
+def test_nothing_on_the_page_opens_files_or_apps():
+    assert not any(hasattr(H.HomeBridge, n) for n in ("items", "open_item", "apps", "open_app"))
 
 
 def test_the_agenda_says_the_day():

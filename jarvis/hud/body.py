@@ -209,6 +209,7 @@ class Body:
         self.x, self.y = float(x or 0), 0.0
         self.able, self.on = True, False                  # can he be shown at all; is he Junior's form now
         self.wanted, self.tucked = False, False
+        self.soft, self.glow = False, 0.0                 # how clearly he is there: he fades in and out
         self.acting = False
         self.notes: queue.SimpleQueue = queue.SimpleQueue()
         self.wake = None
@@ -243,9 +244,10 @@ class Body:
         self.thread.start()
         threading.Thread(target=self._watch, name="body-watch", daemon=True).start()
 
-    def show(self, on: bool):
+    def show(self, on: bool, soft: bool = False):
+        """soft: he fades away; otherwise he is gone at once (Junior is about to look at the screen)."""
         if on != self.wanted:
-            self.wanted = on
+            self.wanted, self.soft = on, soft
             self._tell("show")
 
     def perform(self, steps: list, mood: float = 0.6, energy: float | None = None):
@@ -503,6 +505,11 @@ class Body:
         now = time.perf_counter()
         dt, self.last = now - self.last, now
         if not self.seen and not (self.fold and self.on):
+            if self.me.shown and self.soft and self.glow > 0.1 and not self.fold:
+                self.glow -= min(dt, 0.1) * 2.5
+                self._put(None)
+                return 0.04
+            self.glow = 0.0
             if self.me.shown:
                 self.me.show(False)
                 self._quiet()
@@ -513,7 +520,9 @@ class Body:
             return 5.0
         self.frames += 1
         if self.fold:
+            self.glow = 1.0
             return self._folding(now)
+        self.glow = min(1.0, self.glow + min(dt, 0.1) * 2.5)
         if self.until and now > self.until:
             self._quiet()
         moving = self._travel(a, dt)
@@ -535,7 +544,7 @@ class Body:
         self.me.shown or self.me.show(True)
         spent = time.perf_counter() - now
         self.busy_ms += spent * 1000
-        lively = moving or turning or self.target is not None or a.gesture or a.t - a.landed < 1 or a.t - a.t_posture < 1.5
+        lively = self.glow < 1 or moving or turning or self.target is not None or a.gesture or a.t - a.landed < 1 or a.t - a.t_posture < 1.5
         if self.post and not moving and not turning and a.gesture == POSES[self.post["pose"]][1] and a.t - a.t_gesture > 3:
             lively = False                                # hours in one pose: half the pictures will do
         return max(0.004, (0.042 if lively else 0.2 if asleep else 0.083) - spent)     # 24, 5 or 12 pictures a second
@@ -543,7 +552,7 @@ class Body:
     def _put(self, picture):
         self.drawn += picture is not None
         px = self.px
-        self.me.put(round(self.x) - pixel.CX * px, round(self.y) - pixel.H * px, picture)
+        self.me.put(round(self.x) - pixel.CX * px, round(self.y) - pixel.H * px, picture, alpha=int(255 * max(0.0, self.glow)))
         if self.until and self.talk and (round(self.x), round(self.y)) != self.said_at:      # his words fly along with him
             self.said_at = round(self.x), round(self.y)
             self._place_words(self.words.shape[1], self.words.shape[0])

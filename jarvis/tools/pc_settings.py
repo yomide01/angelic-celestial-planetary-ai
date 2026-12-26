@@ -182,7 +182,7 @@ def pc_settings(ctx, what: str, action: str = "get", level: int | None = None, s
             return "Your normal desktop is back." if home.off() else "The normal desktop was showing already."
         if action not in ("on", "set", "start", "open", "show", "replace"):
             return "Error: action must be on or off."
-        return ("I'm your home screen now. Your files and shortcuts are along the bottom, and the taskbar is where it was. Say \"bring back my normal home screen\" to undo it."
+        return ("I'm your home screen now. The whole screen is mine; put the mouse at the bottom edge and the taskbar comes up. Say \"bring back my normal home screen\" to undo it."
                 if home.on() else "I'm your home screen already.")
     if what == "my_panel":
         hud = ctx.extra.get("hud")

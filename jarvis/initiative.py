@@ -766,8 +766,12 @@ class Initiative:
             self.hud.emit(type="reply", text=say)
             from .character import in_hours
             he = self.hud.ctx.extra.get("character")
-            if he is not None and he.form == "man" and he.body is not None and he.body.seen:
+            if he is not None and he.form == "man" and he.body is not None and hasattr(self.hud, "visit"):
+                self.hud.visit(12)                          # with an app open he is out of sight: he comes out to tell you
+            here = he is not None and he.form == "man" and he.body is not None and he.body.seen
+            if here:
                 he.body.say(say)
+            if here or getattr(getattr(self.hud, "home", None), "seen", False):      # beside his figure, or on his home screen
                 if in_hours(self.cfg.get("quiet_hours", "23:00-07:00"), datetime.datetime.now()):      # at night he shows it instead of saying it
                     self.hud.listener.keep_open()
                     return

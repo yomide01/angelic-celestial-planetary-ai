@@ -69,6 +69,10 @@ def open_app(ctx, name: str, new_window: bool | None = None):
     asked = request_of(ctx)
     if re.search(r"\balarms?\b|\bclock\b", name, re.I) and re.search(r"\b(?:wake|remind\w*|alarm|timer)\b", asked, re.I) and not re.search(r"\b(?:clock|alarms?) app|windows|alarms? (?:&|and) clock", asked, re.I):
         return "Error: they want YOU to wake or remind them, not a Windows app: use `reminder` (action add, kind alarm, when = the time). It rings by itself."
+    if re.search(r"\bcamera\b", name, re.I) and re.search(r"\b(?:picture|photo|pic|selfie|snap)\b", asked, re.I):
+        return "Error: you have eyes of your own: use `eyes` (action photo) for a picture of them, not the Camera app."
+    if re.search(r"\brecorder\b", name, re.I) and re.search(r"\bvoices?\b", asked, re.I):
+        return "Error: you learn voices through your own ears: `guest_voice` for another person, `learn_my_voice` for your owner. No recorder app is needed."
     app, close = match(name)
     if app:
         from ..env import desktop

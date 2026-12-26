@@ -7,7 +7,7 @@ import time
 _LEAD = r"^\W*(?:(?:junior|hey|ok(?:ay)?|please|abeg|now|then|so|and|can you|could you|will you|i want you to|you (?:should|can)|let'?s|just|try to|for now)\b\W*)*"
 _END = r"(?:\W+(?:please|now|instead|junior|for now|from now on|for me|again|today|sir|abeg))*\W*$"
 _B = r"(?:ai |main |thinking |brain |language )*(?:brains?|models?|ai|llm)"
-_AUTO = re.compile(_LEAD + rf"(?:(?:go|switch|change|move|set)\b(?: your {_B}| it)? ?(?:back )?to (?:the |your |an? )?(?:auto(?:matic)?|normal|default|usual|best|own choice)(?: {_B}| mode)?|"
+_AUTO = re.compile(_LEAD + rf"(?:(?:go|switch|change|move|set)\b(?: your {_B}| it)? ?(?:back )?to (?:the |your |an? )?(?:auto(?:matic)?|normal|default|usual|best|own choice|(?:online|internet|cloud|fast(?:er|est)?)(?= {_B}| mode| ones?))(?: {_B}| mode| ones?){{0,2}}|(?:use|think with) (?:the |your )?(?:online|internet|cloud) {_B}(?: {_B})?|"
                    rf"(?:choose|pick|decide) (?:your own|the best) {_B}(?: yourself| by yourself)?|(?:unpin|stop using) (?:that|this|the) {_B})" + _END, re.I)
 _LOCAL = re.compile(_LEAD + rf"(?:switch|change|go|move|use|run|think|work)\b(?: your {_B})? ?(?:over )?(?:to |on |with |from )?(?:your |the |my )?(?:own )?(?:local|offline|on.?device|laptop'?s?(?: own)?)(?: {_B})+" + _END, re.I)
 _OTHER = re.compile(_LEAD + rf"(?:(?:switch|change)(?: to)? (?:your |the |to )?(?:another |a different |a new |the next )?{_B}|(?:use|try) (?:another|a different|the next) {_B})" + _END, re.I)

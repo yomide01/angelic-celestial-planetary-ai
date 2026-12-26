@@ -1,14 +1,13 @@
-"""Junior as the home screen, when you ask for it: a window over the whole desktop that stays behind every app, as a desktop does.
+"""Junior as the home screen, when you ask for it: a window over the whole screen that stays behind every app, as a desktop does.
 
-The taskbar stays (it is how you reach open programs). What was on the desktop is on it too: the same files, folders and shortcuts, opened
-by a click. Nothing in Windows is changed: leaving it (or closing Junior) simply shows the normal desktop again."""
+Nothing but him: no icons, no shortcuts. The taskbar slides out of sight while he is there (Windows' own "hide the taskbar automatically";
+the mouse at the bottom edge brings it up), and is put back as it was when he leaves. Your files on the desktop are not touched."""
 from __future__ import annotations
 
-import base64
 import ctypes
 import logging
 import os
-import subprocess
+import re
 import threading
 import time
 from ctypes import wintypes
@@ -20,13 +19,12 @@ from . import winutil
 log = logging.getLogger("junior.homescreen")
 TITLE = "AAT Junior Home"
 WEB = Path(__file__).parent / "web"
-EVENTS = {"state", "config", "you", "hearing", "reply", "tool", "level"}          # (questions and permissions open the chat panel)
-SPECIAL = [("This PC", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), ("Recycle Bin", "::{645FF040-5081-101B-9F08-00AA002F954E}")]
+EVENTS = {"state", "config", "you", "hearing", "reply", "tool", "tool_done", "level"}          # (questions and permissions open the chat panel)
 BOTTOM, TOP, KEEP = 1, 0, 0x1 | 0x2 | 0x10          # SWP_NOSIZE | NOMOVE | NOACTIVATE
 
 
 # ── readings (the panel shows them too) ──
-_seen: dict = {"at": 0.0, "out": None, "net": None, "slow_at": 0.0, "heat": None, "free": None}
+_seen: dict = {"at": 0.0, "out": None, "net": None, "cpu": None, "slow_at": 0.0, "heat": None, "free": None}
 _reading = threading.Lock()
 
 
@@ -53,11 +51,19 @@ def vitals(hud) -> dict:
                 _seen["free"] = round(psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\").free / 1e9)
             except OSError:
                 _seen["free"] = None
-        b = psutil.sensors_battery()
-        out = {"cpu": psutil.cpu_percent(), "ram": psutil.virtual_memory().percent, "net": round(rate, 1), "battery": round(b.percent) if b else None,
+        b, times = psutil.sensors_battery(), psutil.cpu_times()      # (measured here: psutil's own percentage is reset by whoever else asks for it)
+        busy, whole, was = sum(times) - times.idle, sum(times), _seen["cpu"]
+        cpu = max(0.0, min(100.0, (busy - was[0]) / (whole - was[1]) * 100)) if was and whole > was[1] else psutil.cpu_percent(0.1)
+        _seen["cpu"] = (busy, whole)
+        out = {"cpu": round(cpu, 1), "ram": psutil.virtual_memory().percent, "net": round(rate, 1), "battery": round(b.percent) if b else None,
                "plugged": bool(b and b.power_plugged), "heat": _seen["heat"], "free": _seen["free"], **brain(hud)}
-        _seen.update(at=now, out=out)
+        _seen.update(at=time.time(), out=out)
         return out
+
+
+def own_name(model: str) -> str:
+    """"Qwen3.5-4B-Q4_K_M" -> "Qwen3.5-4B"."""
+    return re.sub(r"[-_.]I?Q\d.*$|\.gguf$", "", str(model or "my own brain"), flags=re.I)
 
 
 def brain(hud) -> dict:
@@ -67,75 +73,29 @@ def brain(hud) -> dict:
         return {"brain": "", "secs": None, "online": None}
     if r.mode != "online":
         return {"brain": "offline brain on this laptop", "secs": None, "online": False}
-    b = next((b for b in r.brains if b.name == r.active_name), None)
+    if getattr(r, "pinned", "") == "local" and getattr(r, "local", None) is not None:      # the one they chose, by its name
+        return {"brain": f"{own_name(r.local.brain.model)}, on this laptop", "secs": None, "online": True}
+    b = next((b for b in r.brains if b.name == r.active_name), None) or next(iter(r.usable()), None)      # before the first answer: the one that will be asked
     name = str(b.model).split("/")[-1].removesuffix(":free") if b is not None and b.model else ""
+    name = re.sub(r"-\d+b\b.*$", "", name)                               # "nemotron-3.5-super-vl-120b-a12b": its size says nothing to a person
     return {"brain": name, "secs": round(b.avg_seconds, 1) if b is not None and b.avg_seconds else None, "online": True}
 
 
-# ── what is on the desktop ──
-class _FileInfo(ctypes.Structure):
-    _fields_ = [("hIcon", wintypes.HANDLE), ("iIcon", ctypes.c_int), ("dwAttributes", wintypes.DWORD), ("szDisplayName", wintypes.WCHAR * 260), ("szTypeName", wintypes.WCHAR * 80)]
+# ── the taskbar ──
+class _Bar(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("hWnd", wintypes.HWND), ("uCallbackMessage", wintypes.UINT), ("uEdge", wintypes.UINT), ("rc", wintypes.RECT), ("lParam", wintypes.LPARAM)]
 
 
-def picture(what: str) -> str:
-    """The icon Windows shows for a file, a shortcut or a special folder, as a picture for the page. "" when it has none."""
-    shell, ole, info, pidl = ctypes.WinDLL("shell32"), ctypes.WinDLL("ole32"), _FileInfo(), ctypes.c_void_p()
-    shell.SHParseDisplayName.argtypes = [wintypes.LPCWSTR, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), wintypes.ULONG, ctypes.c_void_p]
-    shell.SHGetFileInfoW.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(_FileInfo), wintypes.UINT, wintypes.UINT]
-    shell.SHGetFileInfoW.restype = ctypes.c_size_t
-    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
-    if shell.SHParseDisplayName(what, None, ctypes.byref(pidl), 0, None) != 0:
-        return ""
-    try:
-        if not shell.SHGetFileInfoW(pidl, 0, ctypes.byref(info), ctypes.sizeof(info), 0x100 | 0x8) or not info.hIcon:      # SHGFI_ICON | SHGFI_PIDL
-            return ""
-        import clr
-        clr.AddReference("System.Drawing")
-        from System import IntPtr
-        from System.Drawing import Icon
-        from System.Drawing.Imaging import ImageFormat
-        from System.IO import MemoryStream
-        ico = Icon.FromHandle(IntPtr(info.hIcon))
-        out = MemoryStream()
-        bmp = ico.ToBitmap()
-        bmp.Save(out, ImageFormat.Png)
-        bmp.Dispose()
-        return "data:image/png;base64," + base64.b64encode(bytes(out.ToArray())).decode()
-    except Exception:
-        log.debug("no icon for %s", what, exc_info=True)
-        return ""
-    finally:
-        if info.hIcon:
-            destroy = ctypes.WinDLL("user32").DestroyIcon
-            destroy.argtypes = [wintypes.HANDLE]
-            destroy(info.hIcon)
-        ole.CoTaskMemFree(pidl)
-
-
-def desktop_folders() -> list[Path]:
-    """Your desktop (wherever Windows keeps it, OneDrive too) and the one shared by everybody on this laptop."""
-    out = []
-    for csidl in (0x10, 0x19):
-        buf = ctypes.create_unicode_buffer(260)
-        if ctypes.WinDLL("shell32").SHGetFolderPathW(None, csidl, None, 0, buf) == 0 and buf.value and Path(buf.value) not in out:
-            out.append(Path(buf.value))
-    return out
-
-
-def on_desktop() -> list[tuple[str, str]]:
-    """(name, path) of everything that can be seen on the desktop: folders first, then shortcuts and files by name."""
-    rows = []
-    for folder in desktop_folders():
-        try:
-            for p in os.scandir(folder):
-                if p.stat(follow_symlinks=False).st_file_attributes & 0x6:             # hidden or system
-                    continue
-                shortcut = p.name.lower().endswith((".lnk", ".url"))
-                rows.append((not p.is_dir(), not shortcut, p.name.rsplit(".", 1)[0] if shortcut else p.name, p.path))
-        except OSError:
-            continue
-    rows.sort(key=lambda r: (r[0], r[1], r[2].casefold()))
-    return SPECIAL + [(r[2], r[3]) for r in rows]
+def taskbar(state: int | None = None) -> int:
+    """How the taskbar behaves (bit 1 = hides by itself); with `state`: set it."""
+    send, bar = ctypes.WinDLL("shell32").SHAppBarMessage, _Bar()
+    send.argtypes, send.restype = [wintypes.DWORD, ctypes.POINTER(_Bar)], ctypes.c_size_t
+    bar.cbSize = ctypes.sizeof(_Bar)
+    if state is not None:
+        bar.hWnd, bar.lParam = winutil.user32.FindWindowW("Shell_TrayWnd", None), state
+        send(0xA, ctypes.byref(bar))                 # ABM_SETSTATE
+        return state
+    return int(send(0x4, ctypes.byref(bar)))         # ABM_GETSTATE
 
 
 def agenda(scheduler, most: int = 6) -> list[dict]:
@@ -187,25 +147,10 @@ class HomeBridge:
     def agenda(self):
         return agenda(getattr(self._hud, "scheduler", None))
 
-    def items(self):
-        return self._home.items()
-
-    def open_item(self, n):
-        return self._home.open_item(n)
-
-    def apps(self):
-        return self._home.apps()
-
-    def open_app(self, n):
-        return self._home.open_app(n)
-
-
 class HomeScreen:
     def __init__(self, hud):
         self.hud, self.window, self.hwnd, self.lock = hud, None, 0, threading.Lock()
-        self._items: list[tuple[str, str]] = []
-        self._pictures: dict[tuple, str] = {}
-        self._apps: list[dict] = []
+        self.seen = False                    # is any of it to be seen now, or do your windows cover all of it?
 
     @property
     def shown(self) -> bool:
@@ -217,9 +162,10 @@ class HomeScreen:
         with self.lock:
             if self.window is not None:
                 return False
-            l, t, r, b = winutil.work_area()
+            self._hide_taskbar()
+            l, t, r, b = self._space()
             w = webview.create_window(TITLE, url=str(WEB / "home.html"), js_api=HomeBridge(self), x=l, y=t, width=r - l, height=b - t, frameless=True, easy_drag=False,
-                                      resizable=False, hidden=True, focus=False, shadow=False, background_color="#070C12")
+                                      resizable=False, hidden=True, focus=False, shadow=False, background_color="#02050A")
             if not w.events.loaded.wait(20):
                 log.warning("the home screen is slow to load")
             self.hwnd = winutil.find_window(TITLE)
@@ -231,7 +177,7 @@ class HomeScreen:
             w.native.Activated += lambda *a: self._place(BOTTOM)          # a click on it never brings it over your apps
             self._place(BOTTOM)
             winutil.show_window(self.hwnd, activate=False)
-            self.window = w
+            self.window, self.seen = w, True
         self.hud._state_set("home_screen", True)
         threading.Thread(target=self._stay, args=(w,), name="homescreen", daemon=True).start()
         self.hud.update_dot()
@@ -241,8 +187,9 @@ class HomeScreen:
     def off(self) -> bool:
         """The normal desktop again."""
         with self.lock:
-            w, self.window, self.hwnd = self.window, None, 0
+            w, self.window, self.hwnd, self.seen = self.window, None, 0, False
         self.hud._state_set("home_screen", False)
+        self.show_taskbar()
         if w is None:
             return False
         try:
@@ -252,6 +199,31 @@ class HomeScreen:
         self.hud.update_dot()
         log.info("home screen off")
         return True
+
+    @staticmethod
+    def _space() -> tuple[int, int, int, int]:
+        """The whole screen."""
+        return 0, 0, winutil.user32.GetSystemMetrics(0), winutil.user32.GetSystemMetrics(1)
+
+    def _hide_taskbar(self):
+        was = taskbar()
+        if self.hud._state_get("taskbar_was") is None:          # (still there after a crash: that is the real one)
+            self.hud._state_set("taskbar_was", was)
+        taskbar(was | 1)
+
+    def show_taskbar(self):
+        """As it was before he became the home screen. Also when Junior closes, or was cut off before he could do it."""
+        was = self.hud._state_get("taskbar_was")
+        if was is not None:
+            taskbar(int(was))
+            self.hud._state_set("taskbar_was", None)
+
+    def _covered(self) -> bool:
+        """Do other windows lie over all of it? Then nothing needs to be drawn."""
+        find, up = winutil.user32.WindowFromPoint, winutil.user32.GetAncestor
+        find.argtypes, find.restype, up.argtypes, up.restype = [wintypes.POINT], wintypes.HWND, [wintypes.HWND, wintypes.UINT], wintypes.HWND
+        l, t, r, b = self._space()
+        return not any(up(find(wintypes.POINT(int(l + (r - l) * x), int(t + (b - t) * y))), 2) == self.hwnd for x in (.06, .3, .5, .7, .94) for y in (.08, .3, .5, .7, .9))
 
     def event(self, event: dict):
         if self.window is not None and event["type"] in EVENTS:
@@ -263,7 +235,7 @@ class HomeScreen:
 
     def _stay(self, w):
         """Cover exactly the space above the taskbar, and come back over the Windows desktop when that is shown (Win+D)."""
-        name = ctypes.create_unicode_buffer(64)
+        name, stuck = ctypes.create_unicode_buffer(64), 0
         while self.window is w:
             time.sleep(0.6)
             try:
@@ -271,55 +243,19 @@ class HomeScreen:
                 winutil.user32.GetClassNameW(wintypes.HWND(front), name, 64)
                 if name.value in ("Progman", "WorkerW") and self.window is w:
                     self._place(TOP)
-                l, t, r, b = winutil.work_area()
+                l, t, r, b = self._space()
+                # the taskbar stays up for as long as it has the keyboard, also when the mouse has long left it: he takes that over
+                stuck = stuck + 1 if name.value == "Shell_TrayWnd" and winutil.cursor_pos()[1] < b - 80 and not winutil.open_app_windows(ignore=(self.hwnd,)) else 0
+                if stuck >= 3 and self.window is w:
+                    stuck = 0
+                    winutil.bring_to_front(self.hwnd)
+                    self._place(BOTTOM)
                 if self.window is w and winutil.get_rect(self.hwnd) != (l, t, r, b):
                     winutil.set_rect(self.hwnd, l, t, r - l, b - t)
+                seen = not (self._covered() or getattr(self.hud, "locked", False))
+                if seen != self.seen and self.window is w:
+                    self.seen = seen
+                    self.hud._js(w, {"type": "seen", "on": seen})
+                    self.hud.update_dot()
             except Exception:
                 log.debug("home screen place", exc_info=True)
-
-    # ── the desktop and the apps, by the number the page was given ──
-    def items(self) -> list[dict]:
-        ctypes.WinDLL("ole32").CoInitializeEx(None, 0)
-        self._items = on_desktop()
-        out = []
-        for n, (name, path) in enumerate(self._items):
-            try:
-                key = (path, 0 if path.startswith("::") else os.stat(path).st_mtime)
-            except OSError:
-                key = (path, 0)
-            if key not in self._pictures:
-                self._pictures[key] = picture(path)
-            out.append({"id": n, "name": name, "icon": self._pictures[key]})
-        return out
-
-    def open_item(self, n) -> bool:
-        try:
-            path = self._items[int(n)][1] if int(n) >= 0 else ""
-        except (ValueError, IndexError, TypeError):
-            return False
-        if not path:
-            return False
-        if path.startswith("::"):
-            subprocess.Popen(["explorer.exe", path])
-            return True
-        try:
-            os.startfile(path)
-            return True
-        except OSError as e:
-            log.info("couldn't open %s: %s", path, e)
-            return False
-
-    def apps(self) -> list[dict]:
-        from ..tools.apps import start_apps
-        self._apps = sorted(start_apps(), key=lambda a: a["Name"].casefold())
-        return [{"id": n, "name": a["Name"]} for n, a in enumerate(self._apps)]
-
-    def open_app(self, n) -> bool:
-        try:
-            app = self._apps[int(n)] if int(n) >= 0 else None
-        except (ValueError, IndexError, TypeError):
-            return False
-        if app is None:
-            return False
-        subprocess.Popen(["explorer.exe", f"shell:AppsFolder\\{app['AppID']}"])
-        return True

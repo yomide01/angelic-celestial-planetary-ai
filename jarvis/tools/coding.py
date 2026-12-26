@@ -20,7 +20,7 @@ from pathlib import Path
 
 from ..core.redact import without_keys
 from ..util import run_process
-from . import ask_if, gate, tool
+from . import ask_if, gate, request_of, tool
 
 log = logging.getLogger("junior.code")
 CODE = Path(os.path.expanduser("~")) / "Documents" / "Code"
@@ -241,6 +241,21 @@ def code_run(ctx, project: str, command: str, timeout: int = 180, background: bo
 
 
 _SAFE_PKG = re.compile(r"^[A-Za-z0-9@][A-Za-z0-9@._/+:\[\],=<>!~ \-]{0,119}$")
+
+
+# Words after which putting a program on the laptop is what they want
+WANTS_PROGRAM = re.compile(r"\b(?:install|un-?install|download|set ?up|setup|add|get me|need|upgrade|update|remove|program|software|app|package|librar(?:y|ies)|depend\w+|tools?|winget|npm|"
+                           r"build|code|project|website|develop\w*)\b|^\W*(?:yes|yeah|yep|ok(?:ay)?|sure|go ahead|do it|please do|alright)\b", re.I)
+
+
+@gate("install")
+def _nobody_asked(args, ctx):
+    """A question about the laptop is no reason to put a program on it ("which folder is biggest?" once got a disk analyser installed)."""
+    said = request_of(ctx)
+    if args.get("action", "install") == "search" or args.get("manager") == "pip" or not said or WANTS_PROGRAM.search(said):
+        return None
+    return ("Not run: they didn't ask for a program, and one of your own tools does this (sizes of files and folders: scan_folder). "
+            "If it really can't be done without one, ask them first, naming it.")
 
 
 @tool("install",

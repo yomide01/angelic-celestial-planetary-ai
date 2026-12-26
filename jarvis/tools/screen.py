@@ -44,7 +44,7 @@ def _window_on_screen(name: str) -> bytes:
 
 @tool("look_at_screen", "Look at the user's screen and answer a question about it (what's open, what an error says, how "
       "something looks). window = part of a window's title: looks at that window even when it's behind others, without "
-      "bringing it forward. To act on what you see use `computer`, by name.",
+      "bringing it forward. Only when what is visible IS the question: not to see which windows are open (`windows` list) and not before a job another tool does by itself. To act on what you see use `computer`, by name.",
       {"question": {"type": "string"}, "window": {"type": "string"}}, ["question"])
 def look_at_screen(ctx, question: str, window: str = ""):
     data = _window_on_screen(window) if window else grab_screen()[0]

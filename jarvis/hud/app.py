@@ -432,6 +432,10 @@ class Hud:
         self.face_anchor: tuple[int, int] | None = None   # bottom-right corner of the small face
         self._face_rect = None                            # where WE last put the face (to tell drags apart)
         self.user_busy = False                            # you're typing/clicking in another app
+        self.apps_open = False                            # an app is open on your screen: he stays away (keeps_away)
+        self.hcfg["only_when_curious"] = self._state_get("only_when_curious", self.hcfg.get("only_when_curious", True))
+        self._told_slow = 0.0
+        self.visit_until, self._was_active = 0.0, False   # ...except for a short visit
         self.quitting = False
         self._face_lock = threading.RLock()
         self.panel_open = False
@@ -628,7 +632,7 @@ class Hud:
         from . import winutil
         return {"name": self.name, "short": self.short, "wake": self.listener.wake_ready,
                 "transparent": self.transparent, "user": self.user,
-                "state": self.state, "docked": self.docked, "coding": self.coding, "theme": self._state_get("theme") or "auto",
+                "state": self.state, "docked": self.docked, "coding": self.coding, "theme": self._state_get("theme") or "dark",
                 "hotkey": winutil.pretty_hotkey(self.hotkey_text) if self.hotkey_ok else ""}
 
     def set_theme(self, look: str):
@@ -723,6 +727,30 @@ class Hud:
         y = min(max(wt, cy - s // 2), wb - s)
         return x, y, s, s
 
+    def keeps_away(self) -> bool:
+        """You have an app open: he and the orb stay out of sight, unless you told him where to be."""
+        return bool(self.apps_open and self.hcfg.get("only_when_curious", True) and not getattr(self.ctx.extra.get("character"), "order", None))
+
+    def keep_away(self, on: bool):
+        """"Hide while I work" / "keep me company": kept."""
+        self.hcfg["only_when_curious"] = on
+        self._state_set("only_when_curious", on)
+        self.update_dot()
+
+    def visit(self, seconds: float):
+        """He comes out for a moment although an app is open: he is curious, or has something for you."""
+        self.visit_until = max(self.visit_until, time.time() + seconds)
+        self.update_dot()
+
+    def _he_shows(self) -> bool:
+        active = self.state in ACTIVE
+        if self.home.shown:                               # he is the whole home screen: a second one of him flying about is one too many
+            return False
+        if self._was_active and not active:               # his answer is out: he doesn't vanish on the last word
+            self.visit_until = max(self.visit_until, time.time() + 4)
+        self._was_active = active
+        return not (self.locked or self.stealth or self.user_hid_dot or not active and (self.fullscreen or self.keeps_away() and time.time() > self.visit_until))
+
     def update_dot(self):
         """The face shows unless the laptop is locked, Junior is working on the screen, or you hid it.
         When idle it's a faint little orb that also steps aside while you're busy in another app or a
@@ -737,12 +765,12 @@ class Hud:
                     winutil.hide_window(self.hwnd_dot)
                     self.dot_shown = False
                     self._js(self.dot, {"type": "vanish"})          # it draws nothing while it can't be seen
-                self.character.body.show(not (self.locked or self.stealth or self.user_hid_dot or self.fullscreen and not active))
+                self.character.body.show(self._he_shows(), soft=not (self.locked or self.stealth))
                 return
             centered = self.centered and not self.panel_open
-            out_of_your_way = ((self.fullscreen or self.user_busy) and not active and not self.panel_open
+            out_of_your_way = ((self.fullscreen or self.user_busy or self.keeps_away()) and not active and not self.panel_open
                                and not centered)
-            want = not (self.locked or self.stealth or self.user_hid_dot or out_of_your_way)
+            want = not (self.locked or self.stealth or self.user_hid_dot or out_of_your_way or self.home.shown)
             big = want and (active or centered) and not self.panel_open
             mode = (big, centered)
             if want and (mode != self._face_mode or not self.dot_shown):
@@ -1662,6 +1690,9 @@ class Hud:
         if text.startswith("[Junior's own idea]") and (failed or stopped or not b or self.agent.last_status not in ("done", "")):
             log.info("my own idea came to nothing: %s", reply[:120])
             return False          # nobody asked for it, so nobody needs to hear that it failed
+        if not failed and not stopped and self.router.pinned == "local" and self.router.mode == "online" and time.time() - began > 20 and time.time() - self._told_slow > 6 * 3600:
+            self._told_slow = time.time()                 # they chose it, and may not know that it is why he is slow
+            reply += " That took long because I'm thinking with my small offline brain, as you chose. Say \"go back to automatic\" and I'm quick again."
         self.emit(type="reply", text=reply)
         if failed:
             self.set_state("error")
@@ -2230,11 +2261,22 @@ class Hud:
                 if busy != self.user_busy:
                     self.user_busy = busy
                     self.update_dot()
+            # an app is open: he keeps out of sight, and a visit of his ends by itself
+            if not self.locked:
+                try:
+                    is_open = bool(winutil.open_app_windows(ignore=(self.hwnd_dot, self.hwnd_panel, self.home.hwnd or 0)))
+                except Exception:
+                    is_open = self.apps_open
+                if is_open != self.apps_open:
+                    self.apps_open = is_open
+                    self.update_dot()
+                elif self.is_man() and self._he_shows() != self.character.body.wanted:
+                    self.update_dot()
             # nothing open on screen, or you've been away a while: the face moves to the centre
             if self.hcfg.get("center_when_free", True) and self.face_anchor:
                 try:
-                    clear = not winutil.open_app_windows(ignore=(self.hwnd_dot, self.hwnd_panel))
-                    away = winutil.idle_seconds() >= float(self.hcfg.get("center_after_idle_minutes", 3)) * 60
+                    clear = not self.apps_open
+                    away = not self.hcfg.get("only_when_curious", True) and winutil.idle_seconds() >= float(self.hcfg.get("center_after_idle_minutes", 3)) * 60
                     centered = (clear or away) and not self.locked and not self.fullscreen and not self.home.shown
                 except Exception:
                     centered = False
@@ -2282,6 +2324,10 @@ class Hud:
         log.info("quitting")
         self.quitting = True
         threading.Timer(4.0, lambda: os._exit(0)).start()      # whatever hangs below, it does close
+        try:
+            self.home.show_taskbar()
+        except Exception:
+            log.exception("taskbar")
         try:
             if self.agent is not None:
                 self.agent.cancel.set()
@@ -2440,6 +2486,8 @@ class Hud:
                 except Exception:
                     log.exception("home screen")
             threading.Thread(target=again, name="homescreen on", daemon=True).start()
+        else:
+            self.home.show_taskbar()                     # (he was cut off while he was the home screen)
         try:
             from ..initiative import Initiative
             self.initiative = Initiative(self)          # notices things and speaks up by itself

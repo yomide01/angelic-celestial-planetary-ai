@@ -426,6 +426,10 @@ _NOT_DOING = re.compile(r"\b(can(?:'|\u2019)?t|cannot|couldn(?:'|\u2019)?t|unabl
                         r"which one|do you (?:want|mean))\b|\?\s*$", re.I)
 
 
+_KEEP = re.compile(r"\b(?:note|remember|keep (?:it |this |that )?in mind|don'?t forget|write (?:it|this|that) down|save (?:it|this|that))\b", re.I)
+_KEPT = re.compile(r"\bi(?:'|\u2019)?(?:ve|ll| have| will)?\s*(?:now |just )?(?:noted|remember(?:ed)?|saved|keep|kept|made a note|written|put it down)\b|^\W*(?:noted|got it|saved)\b", re.I)
+
+
 def made_up(request: str, steps: list[dict], actions: list[dict], answer: str, must_look: bool = False) -> bool:
     """The reply reports work, but no tool did any: some models write the report instead of doing the job.
     must_look: the answer can only come from looking (a market now), so without a tool it is invented."""
@@ -433,6 +437,8 @@ def made_up(request: str, steps: list[dict], actions: list[dict], answer: str, m
         if any(a["tool"] not in BOOKKEEPING and a["status"] == "ok" for a in actions):
             return False
     elif not _ASKED_BACK.search(request or "") and not _NOT_DOING.search(answer or "") and (must_look or _HANDS.search(request or "")):
+        return True
+    if _KEEP.search(request or "") and _KEPT.search(answer or ""):       # "I've noted that", and nothing was written down
         return True
     if steps:                          # a plan with nothing done: whatever the reply says, the job isn't done
         return any(s.get("status") in ("pending", "running", "done") for s in steps)

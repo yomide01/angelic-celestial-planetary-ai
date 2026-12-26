@@ -109,15 +109,15 @@ GROUPS = {
                   r"csv|power ?point|pptx?|slides?|presentation|pdf)\b"),
     "pc": ("volume, brightness, media keys, Windows settings pages, clipboard, wallpaper, screenshots to a file; "
            "sleep / lock / restart / shut down; Windows and app updates",
-           r"\b(volume|louder|quieter|mute|unmute|sound|bright\w*|dim|dimmer|settings|blue ?tooth|wi-?fi|airplane|"
+           r"\b(volume|louder|quieter|(reduce|increase|lower|raise|too|more|less) (the )?(light|bright|dark)|(light|glare) (of|from) (this|the|my) screen|under my keys|key ?board (light|glow)|what (did|have) i cop(y|ied)|mute|unmute|sound|bright\w*|dim|dimmer|settings|blue ?tooth|wi-?fi|airplane|"
            r"night light|pause|resume|next (song|track)|previous (song|track)|sleep|hibernate|lock|sign out|log ?off|"
            r"restart|reboot|shut ?down|power off|turn off|switch off|off (the |my |this )?(laptop|computer|pc|system)|theme|panel (dark|light)|"
            r"cooling|fans?|overheat\w*|temperature|key ?board light|back ?light|updates?|upgrades?|clipboard|copied|wallpaper|screenshot|"
            r"cancel (the )?(shutdown|restart))\b"),
     "media": ("sing, rap and beatbox with your own voice, make beats, play real songs and music",
-              r"\b(sing|singing|rap|beat ?box(?:ing)?|freestyle|melody|afrobeats?|amapiano|highlife|gospel|hip-?hop|song|songs|music|playlist|lyrics?|artist|album|beats?|play (a |some |my )?(song|music|track|beat)|play (?!.{0,60}\b(?:games?|chess|golf|checkers|draughts|sudoku|video|with)\b)\w+)\b"),
+              r"\b(sing|singing|rap|(drop|spit|give me) (some |a few )?(bars|lines|verse)|bars about|beat ?box(?:ing)?|freestyle|melody|afrobeats?|amapiano|highlife|gospel|hip-?hop|song|songs|music|playlist|lyrics?|artist|album|beats?|play (a |some |my )?(song|music|track|beat)|play (?!.{0,60}\b(?:games?|chess|golf|checkers|draughts|sudoku|video|with)\b)\w+)\b"),
     "camera": ("your eyes: the laptop camera - see people, objects, read what's held up, learn faces",
-               r"\b(camera|webcam|photo|take a (picture|photo|pic|selfie)|snap me|guard(ing)?|cctv|intruder|siren|alert me if someone|"
+               r"\b(camera|webcam|(anybody|anyone|someone|somebody|who(ever)?) (is )?(behind|beside|near|with|around) me|behind me|snap (me|us)|photo|take a (picture|photo|pic|selfie)|snap me|guard(ing)?|cctv|intruder|siren|alert me if someone|"
                r"see me|look at me|watch(ing)? (of |over |on )?(me|us|my room|the room|the door)|keep (a |an )?(watch|eye)|"
                r"what am i (doing|holding|wearing)|holding|wearing|face|faces|who am i|who is (this|that|here)|"
                r"what (do|can) you see|recogni[sz]e|your eyes|selfie|in front of (you|the laptop))\b"),
@@ -136,7 +136,7 @@ GROUPS = {
                r"\b(gmail|e-?mails?|inbox|mail|calendar|meetings?|appointments?|events?|google (drive|docs?|sheets?)|"
                r"my drive|workspace)\b"),
     "productivity": ("reminders, alarms, timers, scheduled tasks (cron jobs), battery alerts, running programs",
-                     r"\b(schedul\w*|cron|every (morning|evening|night|day|week|hour|weekday|monday|tuesday|wednesday|"
+                     r"\b(schedul\w*|cron|(don'?t|do not|never|make sure i( don'?t)?|so i don'?t|let me not) (let me )?forget|(buzz|ping|nudge|alert|notify) me|wake (me|us)|coming up today|every (morning|evening|night|day|week|hour|weekday|monday|tuesday|wednesday|"
                      r"thursday|friday|saturday|sunday|\d+)|each (morning|day|week)|recurring|remind\w*|alarms?|"
                      r"timers?|wake me|countdown|snooze|in \d+ ?(s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)|"
                      r"battery|charg\w+|plugged|process(es)?|task manager|(is|are|what'?s) (still )?running|cpu|ram|memory usage|slow|"
@@ -173,6 +173,19 @@ def groups_for(text: str) -> set[str]:
 def ask_if(ctx: ToolContext, safety_key: str, question: str) -> str | None:
     """Return the question only if config.yaml says to ask for this kind of action."""
     return question if ctx.cfg.get("safety", {}).get(safety_key, True) else None
+
+
+# Not in the short list of everything: rare or delicate ones, still reached through their set (use_tools)
+RARE = {"trade_execute", "ide", "code_git", "code_proposal", "code_look", "ui_wait", "ui_act", "ui_tree", "voice_status", "create_skill", "lesson", "github_skills", "use_skill", "mcp", "papers",
+        "plot", "data_analysis", "engineering", "game_move", "battery_alert"}
+
+
+def wide(groups: set[str], skip: set[str] | frozenset = frozenset()) -> list[dict]:
+    """For a model with room: the tools that fit the request in full, and all the others in short. Choosing sets by the words of a request
+    misses ("buzz me at five" is a reminder), and a model that doesn't see the right tool makes do with a wrong one."""
+    full = {s["function"]["name"]: s for s in schemas(groups, skip=skip)}
+    brief = {s["function"]["name"]: s for s in schemas(None, compact=True, skip=skip) if s["function"]["name"] not in RARE}
+    return [full.get(n) or brief[n] for n in TOOLS if n in full or n in brief]
 
 
 def _short(text: str, limit: int) -> str:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 
 from ..util import run_powershell
-from . import ask_if, tool
+from . import ask_if, gate, request_of, tool
 
 # Every part of a pipeline must start with one of these for the command to count as "only looks".
 READ_ONLY_PART = re.compile(
@@ -59,8 +59,37 @@ def _confirm(a, ctx):
     return ask_if(ctx, "ask_before_shell_commands", f"Run this PowerShell command?\n  {cmd}")
 
 
-@tool("run_powershell", "Run a PowerShell command on this laptop and get its output. Use for system details, "
-      "settings, drivers, Wi-Fi and anything the other tools don't cover. A cmd.exe-only command: cmd /c '...'.",
+# Jobs that have a tool of their own, which does them properly. (what the command does, what to use)
+COVERED = [
+    (re.compile(r"\bschtasks\b.*/create|\b(?:new|register)-scheduledtask|start-sleep\b.{0,60}(?:messagebox|beep|soundplayer|speak)", re.I | re.S),
+     "`reminder` (action add; kind alarm to wake them, timer, reminder, or task for a job to do at a time). It rings and survives restarts"),
+    (re.compile(r"\b(?:stop|restart)-computer\b|\bshutdown(?:\.exe)?\s+[/-][srhla]|setsuspendstate|lockworkstation", re.I), "`power` (now, or with delay_seconds)"),
+    (re.compile(r"sendkeys|mouse_event|setcursorpos|sendinput", re.I), "`computer` (click, type and keys, by name)"),
+    (re.compile(r"systemparametersinfo|control panel\\+desktop.{0,40}wallpaper", re.I | re.S), "`set_wallpaper`"),
+    (re.compile(r"speechsynthesizer|sapi\.spvoice", re.I), "your own voice: your answer is spoken, `sing` sings"),
+    (re.compile(r"wmimonitorbrightness|wmisetbrightness", re.I), "`pc_settings` (brightness)"),
+    (re.compile(r"msacpi_thermalzone|hp_?bios\w*|instrumentedbios", re.I), "`pc_settings` (what=cooling for heat and the fan, what=keyboard_light for the light under the keys)"),
+    (re.compile(r"\A\s*(?:start-process|start|saps|invoke-item|ii)\s+(?:-filepath\s+)?(?!.*-(?:verb|argumentlist|args|wait)\b)[\"']?[^;|\r\n]+\Z", re.I), "`open_app` for a program, `open_target` for a file, folder or address"),
+    (re.compile(r"\A\s*(?:stop-process|spps|kill|taskkill)\b[^;|\r\n]*\Z", re.I), "`close_app`, or `processes` end for something without a window"),
+]
+
+
+def covered(command: str, request: str = "") -> str:
+    """The tool made for what this command does, or "". Not when they asked for PowerShell or a command themselves."""
+    if re.search(r"\b(?:power ?shell|command|cmd|terminal|schtasks|script)\b", request, re.I):
+        return ""
+    return next((use for what, use in COVERED if what.search(command)), "")
+
+
+@gate("run_powershell")
+def _own_tool_first(args, ctx):
+    use = covered(str(args.get("command") or ""), request_of(ctx))
+    return f"Not run: there is a tool for this. Use {use}." if use else None
+
+
+@tool("run_powershell", "LAST RESORT: a PowerShell command, only when none of your other tools does the job. Not for alarms or timers (reminder), sums (calculate), opening or closing "
+      "apps, sleep or shutdown (power), sound, brightness or keyboard light (pc_settings), the clipboard, windows, music, or files you can move, zip or delete with a tool; "
+      "`windows_skills` has ready ones for Wi-Fi, Bluetooth, battery, viruses and more. A cmd.exe-only command: cmd /c '...'.",
       {"command": {"type": "string"}, "timeout_seconds": {"type": "integer", "description": "Default 60"}},
       ["command"], confirm=_confirm)
 def run_powershell_tool(ctx, command: str, timeout_seconds: int = 60):

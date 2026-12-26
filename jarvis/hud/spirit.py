@@ -79,7 +79,20 @@ _MU = np.linspace(-1, 1, 11)                                                    
 _MARC = (1 - _MU ** 2) ** 0.42
 _FOLD = 0.03 + 0.10 * _SV
 _ORBITS = ((1.38, 0.30, -0.46), (1.84, 0.24, -0.20))                                         # the orb's rings: how wide, how round they look, where they lean
-_RING = 7.0 * np.cos(np.linspace(0, np.pi, 16)) + 1.8j * np.sin(np.linspace(0, np.pi, 16))       # the front half of the halo
+# The halo is an atom over his head: three rings, each with an electron, that turn round a small nucleus the way planets go round a sun
+_ATOM = tuple((i * 2 * math.pi / 3, r, speed) for i, (r, speed) in enumerate(((9.2, 2.3), (8.4, -2.9), (8.8, 1.8))))      # where it leans first, how wide, how fast its electron goes
+_LEAN, _SEEN = 0.42, 0.16                                                                     # how steep the rings are; how far we look down on them
+_RA = np.linspace(0, 2 * np.pi, 40, endpoint=False)
+
+
+def ring(i: int, a, t: float):
+    """Points at the angles `a` of ring `i` at the moment t, in cells from the nucleus: (x + yj, how near: 1 in front, -1 behind)."""
+    first, r, _ = _ATOM[i]
+    turn = first + t * 0.55                                              # the ring itself goes round too, like a coin that is about to fall
+    x, y, z = np.cos(a), np.sin(a) * math.sin(_LEAN), np.sin(a) * math.cos(_LEAN)
+    x, z = x * math.cos(turn) - z * math.sin(turn), x * math.sin(turn) + z * math.cos(turn)
+    y, z = y * math.cos(_SEEN) + z * math.sin(_SEEN), z * math.cos(_SEEN) - y * math.sin(_SEEN)
+    return (x + 1j * y) * r, z
 
 
 class Spirit:
@@ -241,18 +254,23 @@ class Spirit:
         y = np.where(self.skin, uy * 5.8, locks[self.hair, 1] + uy * locks[self.hair, 2] * 1.05)
         add(fx + x * c - y * s, fy + x * s + y * c)
 
-        # the halo turns; motes rise around him
-        a = self.halo + t * 0.5
-        ox, oy = fx + s * 12.6 - flow * 2.2, fy - 12.8 * c + math.sin(t * 1.15 - 0.5) * 0.5
+        # the halo: grains follow the electrons round their rings; motes rise around him
+        ox, oy = fx + s * 13.4 - flow * 2.2, fy - 13.4 * c + math.sin(t * 1.15 - 0.5) * 0.4
         at["halo"] = ox, oy
-        add(ox + np.cos(a) * 7.0, oy + np.sin(a) * 1.8)
-        ring = 0.45 + 0.5 * np.sin(a * 2 - t * 1.6)
+        third, dots, glow = len(self.halo) // 3, [], []
+        for i, (_, _, speed) in enumerate(_ATOM):
+            behind = self.halo[:third] * 3                                # 0 at the electron, a full round behind it
+            z, near = ring(i, t * speed - math.copysign(1, speed) * behind, t)
+            dots.append(z)
+            glow.append(np.exp(-behind * 0.55) * (0.75 + 0.25 * near))
+        dots, a, halo = np.concatenate(dots), self.halo, np.concatenate(glow)
+        add(ox + dots.real, oy + dots.imag)
         a, b, c = self.motes
         rise = (b + t * (0.02 + 0.045 * c)) % 1
         add(bx + (a - 0.5) * 58 + np.sin(t * 0.8 + c * 6) * 2.5 - wind * 6 - flow * 5, by - rise * 66)
 
         light = self.light.copy()
-        light[-len(ring) - len(a):-len(a)], light[-len(a):] = ring, np.sin(np.pi * rise) * (0.35 + 0.65 * c)
+        light[-len(halo) - len(a):-len(a)], light[-len(a):] = halo, np.sin(np.pi * rise) * (0.35 + 0.65 * c)
         x = np.concatenate(X, dtype=np.float32) + np.sin(t * self.pace + self.phase) * self.drift
         y = np.concatenate(Y, dtype=np.float32) + np.cos(t * 0.8 * self.pace + self.quick) * self.drift
         return x, y, light * (0.72 + 0.38 * np.sin(t * 1.9 * self.pace + self.late)), self.tone, at
@@ -419,10 +437,29 @@ class Spirit:
         fade[:] = (np.minimum(1.12 - v, 1) ** 1.25 * 255)[..., None]           # downwards it takes more of his colour, and thins out
         self._over(out, cv2.multiply(part, fade, scale=1 / 255), box)
 
-    def _halo(self, out, at, px, tint, front: bool):
-        q = complex(*at["halo"]) + (_RING if front else -_RING)
-        self._line(out, px, q, _ink(_mix(tint, NIGHT, 0.08), 0.75), 1.5)
-        self._line(out, px, q, _ink(_mix(WHITE, tint, 0.12), 0.95), 0.85)
+    def _halo(self, out, at, px, tint, front: bool, t: float):
+        """The atom over his head: what is behind the nucleus is drawn before his head, the rest after it."""
+        o, side = complex(*at["halo"]), 1 if front else -1
+        if front:                                                         # the nucleus: a few grains of light that turn round each other
+            self._blob(out, px, o.real, o.imag, 3.0, 3.0, tint, 0.7, 0.9)
+            for k in sorted(range(3), key=lambda k: math.sin(t * 1.4 + k * 2.09)):
+                b = t * 1.4 + k * 2.09
+                self._ball(out, px, o + 0.85 * math.cos(b) + 0.5j * math.sin(b + 0.6), 1.55, _ink(_mix(tint, NIGHT, 0.10)))
+                self._ball(out, px, o + 0.85 * math.cos(b) - 0.2 + 1j * (0.5 * math.sin(b + 0.6) - 0.2), 1.15, _ink(_mix(WHITE, tint, 0.12 + 0.12 * k)))
+        for i, (_, _, speed) in enumerate(_ATOM):
+            z, near = ring(i, _RA, t)
+            here = near * side > -0.04
+            if here.any() and not here.all():
+                q = np.roll(z, -int(np.flatnonzero(here & ~np.roll(here, 1))[0]))[:int(here.sum())]      # this half, from one end to the other
+                self._line(out, px, o + q, _ink(_mix(tint, NIGHT, 0.12), 0.60 if front else 0.40), 0.75)
+                self._line(out, px, o + q, _ink(_mix(WHITE, tint, 0.30), 0.95 if front else 0.60), 0.32)
+            a = t * speed
+            z, near = ring(i, np.array([a]), t)
+            if near[0] * side > 0 or front and near[0] == 0:
+                e, big = o + complex(z[0]), 0.95 + 0.30 * float(near[0])      # an electron is bigger when it is on our side
+                self._blob(out, px, e.real, e.imag, big * 1.7, big * 1.7, tint, 0.6, 0.8)
+                self._ball(out, px, e, big, _ink(_mix(tint, NIGHT, 0.12)))
+                self._ball(out, px, e, big * 0.7, _ink(WHITE))
 
     def _face(self, out, p: dict, at: dict, px: int, tint, t: float):
         o, turned, yaw, turn = complex(*at["face"]), complex(*at["head"]), p["yaw"], abs(p["yaw"])
@@ -555,13 +592,13 @@ class Spirit:
         """The shapes of him, without the dust."""
         out = np.zeros((H * px, W * px, 4), np.uint8)
         self._wings(out, at, px, tint)
-        self._halo(out, at, px, tint, False)
+        self._halo(out, at, px, tint, False, t)
         s, f = complex(*at["s"]), complex(*at["face"])
         self._robe(out, p, at, px, tint, t)
         self._shape(out, px, [s - 1.9 - 0.6j, s + 1.9 - 0.6j, f + 1.7 + 5j, f - 1.7 + 5j], _ink(_mix(WHITE, tint, 0.45), 0.96))      # the neck, in his chin's shade
         self._heart(out, at, px, tint, t, level, beat)
         self._face(out, p, at, px, tint, t)
-        self._halo(out, at, px, tint, True)
+        self._halo(out, at, px, tint, True, t)
         self._arms(out, p, at, px, tint)
         if p.get("mic", 0.0) > 0.05:
             self._mic(out, p, at, px, tint, min(1.0, p["mic"]))

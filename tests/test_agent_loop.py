@@ -102,7 +102,7 @@ check("every tool keeps its arguments", all(s["function"]["parameters"].get("pro
 big = make_brain("big", "gemini", "g", [])
 agent.groups = set()
 full = est_tokens(agent.toolkit(big)) + est_tokens(agent.system_prompt(big, "hello"))
-check("a simple request to a big model is lean too", full < 5000, full)
+check("a big model sees every everyday tool, still in a small part of its room", 5000 < full < 17000, full)
 check("'step' is only offered when there is a plan", not any(s["function"]["name"] == "step" for s in agent.toolkit(big)))
 
 print("look-ups run side by side")

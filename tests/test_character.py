@@ -130,3 +130,78 @@ def test_he_draws_floats_and_folds():
     orb = he.folding(a.p, 1.0, 0.0, 2, spirit.TINTS[""])
     ys, xs = np.nonzero(orb[..., 3] > 128)
     assert np.ptp(xs) < 60 and np.ptp(ys) < 60
+
+
+class Hud:
+    """As much of the app as decides whether he shows."""
+    from jarvis.hud.app import Hud as _A
+    keeps_away, visit, _he_shows, keep_away = _A.keeps_away, _A.visit, _A._he_shows, _A.keep_away
+
+    def __init__(self):
+        self.hcfg, self.ctx, self.router = {}, types.SimpleNamespace(extra={}), None
+        self.locked = self.stealth = self.user_hid_dot = self.fullscreen = self.busy = self._was_active = False
+        self.home = types.SimpleNamespace(shown=False)
+        self.apps_open, self.state, self.visit_until, self.kept, self.visits = True, "idle", 0.0, {}, 0
+
+    def _state_set(self, k, v):
+        self.kept[k] = v
+
+    def update_dot(self):
+        self.visits += 1
+
+
+def test_out_of_sight_while_an_app_is_open():
+    h = Hud()
+    assert not h._he_shows()
+    h.apps_open = False
+    assert h._he_shows()                                  # an empty desktop is his
+    h.apps_open, h.state = True, "listening"
+    assert h._he_shows()                                  # you talk to him
+    h.state = "idle"
+    assert h._he_shows() and h.visit_until - time.time() < 5      # he doesn't vanish on the last word
+    h.visit_until = 0
+    assert not h._he_shows()
+    h.visit(5)
+    assert h._he_shows()
+    h.home.shown, h.state = True, "speaking"
+    assert not h._he_shows()                              # as the home screen he needs no second figure, whatever he does
+    h.home.shown = False
+    h.fullscreen = h.stealth = True
+    assert not h._he_shows()
+
+
+def test_with_an_app_open_only_curiosity_brings_him_out(tmp_path):
+    clock, hud = Clock("2026-12-21T10:00"), Hud()
+    c = C.Character(hud=hud, clock=clock, file=tmp_path / "he.json")
+    c.cfg = {"character_thoughts": False}
+    did = []
+    for i in range(12):
+        did += [(clock.t, d[0]) for d in live(c, clock, 10, app="Word", title=f"chapter {i} - Word", away=True, idle=5.0)]
+    assert did and {d for _, d in did} <= C.CURIOUS | C.COMES           # no tricks, no wandering, no waving
+    assert len(did) <= 8 and hud.visits >= len(did)                    # two hours of work: a handful of visits
+    assert not live(c, clock, 30, app="Excel", title="new sheet - Excel", away=True, idle=0.5)       # never into your typing
+
+
+def test_told_to_hide_or_to_stay(tmp_path):
+    hud = Hud()
+    c = C.Character(hud=hud, clock=Clock("2026-12-21T10:00"), file=tmp_path / "he.json")
+    assert c.heard("Junior, keep me company") and hud.kept == {"only_when_curious": False} and not hud.keeps_away()
+    for text in ("stop flying around while I work", "stop appearing when applications are open", "hide while I work", "only appear when you are curious", "don't fly around when I'm working"):
+        hud.keep_away(False)
+        said = c.heard(text)
+        assert said and hud.keeps_away(), text
+    for text in ("stop the music when I leave", "hide the taskbar", "don't show my password if someone asks"):
+        assert c.heard(text) is None, text
+
+
+def test_his_halo_is_an_atom_that_moves():
+    he, a, seen = spirit.Spirit(), pixel.Actor(), []
+    for t in np.arange(0, 12, 0.5):
+        *_, at = he.place(a.p, float(t))
+        o = complex(*at["halo"])
+        for i, (_, r, speed) in enumerate(spirit._ATOM):
+            z, near = spirit.ring(i, np.array([t * speed]), float(t))
+            assert abs(z[0]) <= r + 0.01 and -1.01 < near[0] < 1.01
+            seen.append((round(float(z[0].real), 1), round(float(z[0].imag), 1)))
+            assert (o + spirit.ring(i, spirit._RA, float(t))[0]).imag.min() > 0      # never cut off at the top of his picture
+    assert len(set(seen)) > 50

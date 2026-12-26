@@ -4,7 +4,7 @@
 const LABELS = { idle: 'Ready', listening: 'Listening', thinking: 'Working', speaking: 'Speaking', asking: 'Needs your answer', error: 'Something went wrong' };
 let info = { name: 'Junior', hotkey: '', wake: false, user: '' };
 let state = 'idle', shown = false, turn = null, lastAsk = '', toastTimer = 0, clock = 0, stick = true;
-const core = new Core($('core'), 40), meters = {};                       // his face in the panel, and the laptop's readings under it
+const him = new Cosmos($('sky'), { stars: 3200, far: 260, clouds: false }), meters = {};        // he himself behind the words, and the laptop's readings
 const cards = new Map();                                             // open cards by id: { el, kind }
 
 const clockTime = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -12,6 +12,14 @@ const inCode = () => document.body.classList.contains('coding');
 const chatVisible = () => !inCode() || document.body.classList.contains('withchat');
 
 // ── the conversation ──
+// before the first words he fills the top of the panel; when you talk he moves up beside his name
+function place(now) {
+  const w = $('chat').clientWidth, first = !!$('empty'); if (!w) return;
+  document.body.classList.toggle('first', first);
+  if (first) { const top = $('log').offsetTop, r = Math.min(110, w * 0.15, $('chat').clientHeight * 0.1); him.place(w / 2, top + r * 1.75, r, now); } else him.place(40, 36, 15, now);
+  him.most = first ? 30 : 24;
+}
+new MutationObserver(() => place()).observe($('thread'), { childList: true });
 const nearEnd = () => { const l = $('log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 60; };
 function toEnd(force) { if (force) stick = true; if (stick) $('log').scrollTop = $('log').scrollHeight; $('latest').hidden = stick || nearEnd(); }
 function add(node) {
@@ -73,10 +81,10 @@ async function readings() {
   if (!shown || document.hidden || !api() || !api().vitals) return;
   let v; try { v = await api().vitals(); } catch (e) { return; }
   const put = (id, words, part, hot, title) => { const m = meters[id]; m.b.textContent = words; m.bar.style.transform = `scaleX(${Math.max(0, Math.min(1, part || 0))})`; m.box.classList.toggle('hot', !!hot); m.box.title = title || ''; };
+  him.readings(v.cpu / 100, v.ram / 100, v.battery === null ? 1 : v.battery / 100);
   put('cpu', `${Math.round(v.cpu)}%`, v.cpu / 100, v.cpu > 90, v.heat ? `${v.heat} \u00B0C` : ''); put('ram', `${Math.round(v.ram)}%`, v.ram / 100, v.ram > 90);
   meters.power.box.hidden = v.battery === null; put('power', `${v.battery}%`, v.battery / 100, !v.plugged && v.battery <= 20, v.plugged ? 'Plugged in' : 'On battery');
-  put('net', v.online === false ? 'Offline' : speedText(v.net), Math.min(1, v.net / 1000), v.online === false); put('brain', v.brain || 'Not used yet', 0, false, v.secs ? `${v.brain}, answers in about ${v.secs} s` : v.brain);
-  core.load(v.cpu);
+  put('net', v.online === false ? 'Offline' : speedText(v.net), Math.min(1, v.net / 1000), v.online === false); put('brain', v.brain || 'None free', 0, false, v.secs ? `${v.brain}, answers in about ${v.secs} s` : v.brain);
 }
 setInterval(readings, 3000);
 async function earlier() {
@@ -158,7 +166,7 @@ function reply(e) {
 
 function setState(s, text) {
   const was = state, ears = s === 'thinking' && text === 'Understanding'; state = s;     // ears: still turning your voice into words, no work yet
-  $('status').textContent = ears ? 'Understanding' : text || LABELS[s] || ''; core.set(s);
+  $('status').textContent = ears ? 'Understanding' : text || LABELS[s] || ''; him.set(s);
   if (ears) writing();
   document.body.dataset.state = s;
   $('mic').classList.toggle('on', s === 'listening');
@@ -266,7 +274,11 @@ function showSetup(brains) {
 }
 
 // ── the window: chat, Code view, Junior's browser ──
+const sky = () => him.show(shown && !document.hidden && chatVisible() && document.documentElement.dataset.theme === 'dark');       // drawn only where it can be seen
+document.addEventListener('visibilitychange', sky);
+document.addEventListener('pointermove', (e) => him.point(e.clientX / innerWidth, e.clientY / innerHeight), { passive: true });
 function layout() {
+  place(); sky();
   const w = $('panel').clientWidth, b = document.body.classList;
   b.toggle('over', inCode() && b.contains('withchat') && w < 860);         // too narrow for both: the chat lies over the code
   if (b.contains('docked')) reportSlot();
@@ -292,11 +304,11 @@ window.junior = {
   onEvent(e) {
     switch (e.type) {
       case 'show':
-        shown = true; $('panel').classList.remove('hidden'); tickOn(); welcome(); core.show(true); readings();
+        shown = true; $('panel').classList.remove('hidden'); tickOn(); welcome(); place(true); sky(); readings();
         if (e.focus && !typing()) setTimeout(() => { if (inCode() && !document.body.classList.contains('withchat')) Workbench.focus(); else $('input').focus({ preventScroll: true }); }, 50);
         toEnd(true); break;
-      case 'hide': shown = false; $('panel').classList.add('hidden'); core.show(false); break;
-      case 'level': core.level(e.v); break;
+      case 'hide': shown = false; $('panel').classList.add('hidden'); sky(); break;
+      case 'level': him.voice(e.v); break;
       case 'state': setState(e.state, e.text); break;
       case 'config':
         Object.assign(info, e); if (e.theme) { store.set('theme', e.theme); theme(); } document.body.classList.toggle('opaque', info.transparent === false); placeholder();
@@ -306,7 +318,7 @@ window.junior = {
       case 'you': addMsg('you', e.text, { voice: !!e.voice, at: saying }); hearing(''); if (!topCard('question')) { lastAsk = e.text; if (!['thinking', 'asking'].includes(state)) newTurn(); } break;
       case 'delta': delta(e); break;
       case 'reply': reply(e); break;
-      case 'tool': $('status').textContent = e.label; stepOn(e); break;
+      case 'tool': $('status').textContent = e.label; stepOn(e); him.pulse(); break;
       case 'tool_done': stepOff(e); break;
       case 'notice': toast(e.text); break;
       case 'permission': showPermission(e.id, e.question); break;
@@ -404,7 +416,7 @@ document.addEventListener('contextmenu', (ev) => { if (!ev.target.closest('input
 
 // light, dark, or as Windows has it
 const windowsDark = matchMedia('(prefers-color-scheme: dark)');
-function theme() { const want = store.get('theme', 'auto'); document.documentElement.dataset.theme = want === 'auto' ? (windowsDark.matches ? 'dark' : 'light') : want; core.colours(); }
+function theme() { const want = store.get('theme', 'dark'); document.documentElement.dataset.theme = want === 'auto' ? (windowsDark.matches ? 'dark' : 'light') : want; sky(); }
 windowsDark.addEventListener('change', theme); theme();
 { const w = store.get('chat', 0); if (w) $('panel').style.setProperty('--chat', `${w}px`); }
 window.addEventListener('pywebviewready', async () => {
@@ -415,4 +427,4 @@ window.addEventListener('pywebviewready', async () => {
   if (now.docked) window.junior.onEvent({ type: 'dock', open: true });
 });
 // Preview in a normal browser
-setTimeout(() => { if (!window.pywebview) { document.body.classList.add('opaque'); shown = true; $('panel').classList.remove('hidden'); welcome(); core.show(true); } }, 300);
+setTimeout(() => { if (!window.pywebview) { document.body.classList.add('opaque'); shown = true; $('panel').classList.remove('hidden'); welcome(); place(true); sky(); } }, 300);
