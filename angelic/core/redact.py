@@ -56,6 +56,14 @@ def names_key_file(cmd: str) -> bool:
     return any(key_file(w) for w in re.split(r"[\s'\"|;,()<>{}=]+", cmd or "") if w)
 
 
+_PRIVATE_KEY = re.compile(r"(?:^|[\\/])(?:id_(?:rsa|dsa|ecdsa|ed25519)|[^\\/]+\.(?:pem|ppk|key))$|[\\/]\.ssh[\\/][^\\/]*\*", re.I)
+
+
+def names_private_key(cmd: str) -> bool:
+    """Does a command name a private key file (or a wildcard in .ssh)?"""
+    return any(_PRIVATE_KEY.search(w) for w in re.split(r"[\s'\"|;,()<>{}=]+", cmd or "") if w)
+
+
 def only_shows(cmd: str) -> bool:
     """It just shows or lists it, so what it prints can be hidden. Anything else (encoding it, copying it, a program that reads it) can't be followed."""
     return bool(_LOOKS_ONLY.match(cmd or ""))

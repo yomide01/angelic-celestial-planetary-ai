@@ -876,7 +876,7 @@ class Agent:
         if not (self.cfg.get("assistant") or {}).get("instant_answers", True) or instant.find(user_text) is None:
             return None
         self.task_id = self.db.new_task(user_text, kind="instant", voice=voice)
-        self.ctx.extra.update(task_id=self.task_id, step_idx=0)
+        self.ctx.extra.update(task_id=self.task_id, step_idx=0, request=user_text)
         text = instant.answer(user_text, self.ctx)
         if text is None:                         # not one after all: a brain takes over with a task of its own
             self.db.set_task(self.task_id, status="done", result="handed to the thinking loop")
@@ -1014,7 +1014,7 @@ class Agent:
         except Exception:
             log_.exception("learning from the correction failed")
         self.memory.add_message("user", user_text)
-        self.ctx.extra["step_idx"] = 0
+        self.ctx.extra.update(step_idx=0, request=words or user_text)      # their words: my_manner opens the map only if asked
         if wishes.just_a_rule(user_text, self.ctx.extra["ruled"]):       # all they said is kept: no model needed to say so
             self.task_id = self.ctx.extra["task_id"] = self.db.new_task(user_text, kind="instant", voice=voice)
             return self._finish(f"Okay, that's a rule from now on: \"{self.ctx.extra['ruled']}\". Tell me to drop it whenever you like.", "done")

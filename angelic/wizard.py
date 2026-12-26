@@ -268,7 +268,7 @@ class Api:
             if coder == "opencode":
                 self._wanted.append("opencode")
             self._progress.update(error="", ready=False)
-        _state({"accent": english, "coder": coder, "reads_along_agreed": allowed["screen"], "reads_along_told": True, "title": None, "called": None, "ears_off": None})
+        _state({"accent": english, "coder": coder, "reads_along_agreed": allowed["screen"], "reads_along_told": True, "title": None, "called": None, "voice_gender": None, "ears_off": None})
         self._about(user, gender, call)
         threading.Thread(target=self._last_steps, args=(allowed["autostart"],), daemon=True, name="last-steps").start()
         return "ok"

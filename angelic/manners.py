@@ -10,14 +10,22 @@ _LEAD = r"^\W*(?:(?:angelic|hey|ok(?:ay)?|please|abeg|now|from now on|always|jus
 _CALL = re.compile(_LEAD + rf"(?:call|address|refer to) me (?:as |by )?(?P<what>(?:{_ANY})|(?:by )?(?:my )?(?:plain |real |first |own )?name|[a-z][\w'-]{{1,20}})"
                    r"(?:\W+(?:from now on|always|please|instead|not \w+|okay|angelic|again))*\W*$", re.I)
 _STOP = re.compile(_LEAD + rf"(?:(?:don'?t|do not|stop|never|quit) (?:call(?:ing)?|address(?:ing)?) me (?:as )?|(?:drop|no more|stop saying|stop with) (?:the )?)\W*(?:{_ANY})\W*(?:any ?more|again|please|thing|angelic|\W)*$", re.I)
+# "don't call me boss" (or a trailing "not boss") inside a longer sentence: taken out, what is left says what they want instead
+_NOT = re.compile(rf"(?:\bi (?:don'?t|do not) want you to (?:call|address) me|\b(?:don'?t|do not|stop|never|quit) (?:call(?:ing)?|address(?:ing)?) me)(?: as)? (?:{_ANY})\b(?: any ?more| again)?", re.I)
 _NOT_NAMES = {"back", "when", "if", "at", "in", "later", "tomorrow", "a", "an", "the", "on", "up", "now", "crazy", "names", "again", "anything", "what", "whatever", "something", "that", "this", "it"}
 
 
 def parse(text: str) -> tuple[str, str] | None:
     """("sir", ""), ("name", "") or ("name", "Tunde") when they say how they want to be called, else None."""
-    t = (text or "").strip()
+    t = (text or "").replace("\u2019", "'").strip()      # phones and speech-to-text write a curly apostrophe
     if not t or len(t) > 90:
         return None
+    rest, refused = _NOT.subn(" ", t)
+    if refused:
+        rest = re.sub(r"\b(?:but|instead|rather|and|then|i said)\b(?=\W+(?:call|address|refer)\b)", " ", rest, flags=re.I)
+        wanted = _CALL.match(rest.strip(" ,.;:!-"))
+        if wanted:
+            t = wanted[0]
     if _STOP.match(t):
         return NAME, ""
     m = _CALL.match(t)
@@ -46,6 +54,8 @@ def polite(text: str, title: str, name: str = "") -> str:
     text = re.sub(r"\bnol angelic\b", you, text, flags=re.I)
     if not title or title == NAME:
         return text
+    # a title he was told to drop (from an older line or the model's habit) becomes the one in use
+    text = re.sub(r"(?<=, )(?:sir|ma'?am|ma|boss|chief|oga)(?=[.!?]|\s*$)", title, text, flags=re.I)
     if name:
         n = re.escape(name)
         text = re.sub(rf"(?<=, ){n}(?=[.,!?]|\s*$)", title, text)                                      # "Done, Ayomide."

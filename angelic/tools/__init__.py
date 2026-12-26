@@ -484,11 +484,14 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
     trust.after(ctx, name, args, str(res.value or ""))
     if str(res.value or "").startswith("The user said no"):        # the tool itself had asked
         trust.said_no(ctx, name, args)
-    from ..core.redact import hide_given, hide_quoted_lines, mask, mask_project, names_key_file
+    from ..core.redact import hide_given, hide_quoted_lines, mask, mask_project, names_key_file, names_private_key
     # (Angelic's own keys never reach a model, whatever tool came across them, and neither do those of the user's projects)
     shown = hide_quoted_lines(str(res.value or ""))
     if name in ("run_powershell", "code_run") and names_key_file(str(args.get("command") or "")):
         shown = hide_given(shown)
+    # a slice of a private key has no BEGIN/END pair for the masks to find: none of it goes to a model
+    if name in ("run_powershell", "code_run") and names_private_key(str(args.get("command") or "")):
+        shown = "[hidden: this command reads a private key file]"
     return truncate(mask_project(mask(shown), _key_places(ctx, args)), limit)
 
 
