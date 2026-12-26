@@ -247,7 +247,7 @@ class Api:
         over = {"assistant": {"name": naming.PRODUCT if name == naming.CODE else name, "short_name": name, "user_name": user, "owner_title": call, "gender": gender},
                 "hud": {"voice": (accent.WOMEN if voice == "female" else accent.MEN)[english], "voice_gender": voice, "voice_trigger": True, "initiative": allowed["notice"], "character_thoughts": allowed["notice"]},
                 "local_brain": engine}
-        use = {k: str(v) for k, v in (d.get("use") or {}).items() if k in ("brain", "eyes", "ears", "voice") and isinstance(v, str)}
+        use = {k: str(v) for k, v in (d.get("use") or {}).items() if k in ("brain", "eyes", "ears", "voice", "songs") and isinstance(v, str)}
         have = [p["id"] for p in providers.ALL if config.keys().get(p["env"])]
 
         def order(what: str, auto: list[str], none: str) -> list[str]:
@@ -261,7 +261,7 @@ class Api:
             if sid in self._chosen and model:
                 self._chosen[sid][0]["model"] = str(model)
         had = [b for b in config.settings().get("brains") or [] if b["name"] not in chosen and b["name"].removesuffix("-eyes").removeprefix("own-") not in self._chosen]
-        config.save_settings({"config": over, "allowed": allowed, "brains": had + [b for some in self._chosen.values() for b in some], "use": {k: use.get(k, "") for k in ("brain", "eyes", "ears", "voice")}})
+        config.save_settings({"config": over, "allowed": allowed, "brains": had + [b for some in self._chosen.values() for b in some], "use": {k: use.get(k, "") for k in ("brain", "eyes", "ears", "voice", "songs")}})
         with self._lock:
             self._wanted = [x for x in (("light",) if local == "light" else (("ollama", local),) if local != "none" else ()) if x]
             coder = d.get("coder") if d.get("coder") in ("angelic", "opencode") else ""

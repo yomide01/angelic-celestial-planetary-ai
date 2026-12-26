@@ -85,7 +85,9 @@ def _skill_preview(a, ctx):
 
 
 @tool("create_skill",
-      "Give yourself a new ability by writing a REAL, working Python skill. code defines run(...), which does the whole job and RETURNS the result as text (print isn't seen). "
+      "Give yourself a new ability by writing a REAL, working Python skill. ONLY use this when the user explicitly asks you to create/save a reusable skill, "
+      "or for a genuinely recurring workflow that NO existing tool, command, or combination of tools can do. NEVER create a skill for one-off tasks or things you can already do normally. "
+      "code defines run(...), which does the whole job and RETURNS the result as text (print isn't seen). "
       "It is tried out at once with `test`, and only kept if that gives a real result: no placeholders, no pretending. You are told what to repair when it doesn't work; repair it and call this again. "
       "Installed packages may be used (install more with `install` first), and your own tools: import angelic; angelic.tool(\"web_search\", query=\"...\") gives that tool's text. "
       "A skill runs when it is called and then ends: nothing that waits or listens in the background. The same name again = a new version.",

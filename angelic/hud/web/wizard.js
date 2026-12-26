@@ -1,7 +1,7 @@
 // The first setup (wizard.py): the intro, one question at a time, the services in one list, and the last downloads.
 'use strict';
 const core = new Core($('core'));
-const A = { assistant: '', user: '', gender: '', call: '', models: {}, use: { brain: '', eyes: '', ears: '', voice: '' }, local: 'none', voice: 'male', accent: 'british', coder: '', allowed: {} };
+const A = { assistant: '', user: '', gender: '', call: '', models: {}, use: { brain: '', eyes: '', ears: '', voice: '', songs: '' }, local: 'none', voice: 'male', accent: 'british', coder: '', allowed: {} };
 const L = { q: '', cost: '', open: new Set() };          // the list of services: what is searched, which are ticked
 let D = null, pc = null, at = 0, works = {}, ended = false;
 const ask = (what, ...a) => (api() && api()[what] ? api()[what](...a) : Promise.resolve(DEMO[what] ? DEMO[what](...a) : null));
@@ -137,11 +137,11 @@ function service(s) {
 // who does what: any connected service that can, or automatic
 function jobs() {
   const box = $('jobs'); if (!box) return;
-  const extra = { ears: ['offline', 'This computer only (offline)'], voice: ['microsoft', 'Microsoft voices (free, no key)'] }, auto = { brain: 'Automatic: the best free moment of each', eyes: 'Automatic', ears: 'Automatic', voice: 'Automatic' };
-  box.replaceChildren(...['brain', 'eyes', 'ears', 'voice'].map((j) => { const can = connected(j), sel = el('select', { onchange: () => { A.use[j] = sel.value; } }, el('option', { value: '' }, can.length || extra[j] ? auto[j] : 'Connect a service first'), ...can.map((s) => el('option', { value: s.id, selected: A.use[j] === s.id }, s.name)), extra[j] ? el('option', { value: extra[j][0], selected: A.use[j] === extra[j][0] }, extra[j][1]) : null);
+  const extra = { ears: ['offline', 'This computer only (offline)'], voice: ['microsoft', 'Microsoft voices (free, no key)'], songs: ['builtin', 'Pre-installed built-in singing'] }, auto = { brain: 'Automatic: the best free moment of each', eyes: 'Automatic', ears: 'Automatic', voice: 'Automatic', songs: 'Built-in unless a studio key is set' };
+  box.replaceChildren(...['brain', 'eyes', 'ears', 'voice', 'songs'].map((j) => { const can = connected(j), sel = el('select', { onchange: () => { A.use[j] = sel.value; } }, el('option', { value: '' }, can.length || extra[j] ? auto[j] : 'Connect a service first'), ...can.map((s) => el('option', { value: s.id, selected: A.use[j] === s.id }, s.name)), extra[j] ? el('option', { value: extra[j][0], selected: A.use[j] === extra[j][0] }, extra[j][1]) : null);
     return el('label', null, el('span', null, D.jobs[j]), sel); }));
   for (const j of Object.keys(D.jobs)) core.light(j, connected(j).length > 0 || j === 'voice' || j === 'songs' || j === 'ears');
-  const n = connected('brain').length, s = $('spare'); s.className = ''; s.textContent = n > 1 ? `${n} brains connected. When one is busy, used up or down, the next takes over by itself.` : n ? 'One brain connected. A second one takes over whenever the first is busy or used up.' : 'Hearing and speaking already work without a key. Connect at least one brain; Google Gemini and Groq are quick, free ones to start with.';
+  const n = connected('brain').length, s = $('spare'); s.className = ''; s.textContent = n > 1 ? `${n} brains connected. When one is busy, used up or down, the next takes over by itself. Stronger or paid models make live mode, computer control, coding, trading analysis, and web navigation faster and more accurate.` : n ? 'One brain connected. A second one takes over whenever the first is busy or used up. Stronger or paid models make live mode, computer control, coding, trading analysis, and web navigation faster and more accurate.' : 'Hearing, speaking and built-in singing already work without a key. Connect at least one brain (free or paid); Google Gemini and Groq are quick free ones to start with.';
 }
 function servicesPage() {
   const box = el('div', { id: 'list', tabindex: '0', role: 'group', 'aria-label': 'AI services' });
