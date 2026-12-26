@@ -177,15 +177,18 @@ def laptop_care(ctx, action: str = "report"):
     return care.round() if action == "now" else care.report()
 
 
-@tool("my_manner", "Your own settings: change how YOU sound, address the user, listen, guard or think, when they ask, in whatever words (also when their words came out garbled by speech-to-text: \"speak bridge ish\" = British). "
+@tool("my_manner", "Your own settings: change how YOU sound, address the user, listen, guard or think, when they ask, in whatever words (also when their words came out garbled by speech-to-text: \"speak bridge ish\" = British, \"Jarvis female voice\" = female voice). "
+      "voice: male or female (changes YOUR own voice online and offline — never touch Windows Narrator, Cortana, or the registry). "
       "accent: british, american, nigerian. call_them: sir, ma, boss, name. brain: a model's name, local, automatic. needs_name: must they say your name before you listen? speak_typed: also say answers aloud when they type. "
       "guard_quietly: true = on guard you make no noise at all, only take pictures and report later; false = warn and siren. show: map = your live workflow / architecture / inner workings on the whole screen (\"show me your workflow\": never describe it in words instead).",
-      {"accent": {"type": "string", "enum": ["british", "american", "nigerian"]}, "call_them": {"type": "string"}, "brain": {"type": "string"}, "needs_name": {"type": "boolean"}, "speak_typed": {"type": "boolean"}, "guard_quietly": {"type": "boolean"}, "live_voice": {"type": "string", "enum": ["fast", "own"], "description": "in live mode: fast = answers at once in the live model's voice; own = your usual voice, some seconds later"}, "show": {"type": "string", "enum": ["map"]}}, group="self")
-def my_manner(ctx, accent: str = "", call_them: str = "", brain: str = "", show: str = "", needs_name: bool | None = None, speak_typed: bool | None = None, guard_quietly: bool | None = None, live_voice: str = ""):
+      {"voice": {"type": "string", "enum": ["male", "female"]}, "accent": {"type": "string", "enum": ["british", "american", "nigerian"]}, "call_them": {"type": "string"}, "brain": {"type": "string"}, "needs_name": {"type": "boolean"}, "speak_typed": {"type": "boolean"}, "guard_quietly": {"type": "boolean"}, "live_voice": {"type": "string", "enum": ["fast", "own"], "description": "in live mode: fast = answers at once in the live model's voice; own = your usual voice, some seconds later"}, "show": {"type": "string", "enum": ["map"]}}, group="self")
+def my_manner(ctx, voice: str = "", accent: str = "", call_them: str = "", brain: str = "", show: str = "", needs_name: bool | None = None, speak_typed: bool | None = None, guard_quietly: bool | None = None, live_voice: str = ""):
     from .. import instant, lessons, manners, mind
     hud, said = ctx.extra.get("hud"), []
     if hud is None:
         return "Error: my voice and body aren't running."
+    if voice:
+        said.append(hud.set_voice_gender(voice))
     if accent:
         said.append(hud.set_accent(accent))
     if call_them:

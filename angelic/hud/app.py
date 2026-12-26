@@ -524,6 +524,9 @@ class Hud:
         self.speaker.on_song = self._on_song
         self.speaker.polish = self.mannerly
         from .. import accent
+        saved_gender = self._state_get("voice_gender") or self.hcfg.get("voice_gender") or "male"
+        accent.use("female" if saved_gender == "female" else "male")
+        self.speaker.offline_voice = accent.WINDOWS
         self.speaker.set_voice(accent.VOICES[self._state_get("accent") if self._state_get("accent") in accent.VOICES else accent.of(self.speaker.voice)])
         self.title = self._state_get("title") or str(a.get("owner_title") or "sir")          # how he addresses you (manners.py)
         self.router.pinned = self._state_get("brain") or ""
@@ -2025,6 +2028,20 @@ class Hud:
         self.agent and self.agent._now.clear()
         log.info("accent: %s", which)
         return f"{'I already speak' if before == which else 'Certainly. I now speak'} {which.capitalize()} English. How do I sound?"
+
+    def set_voice_gender(self, gender: str) -> str:
+        """"Switch to a female/male voice": switches online and offline voice right away, kept until changed again."""
+        from .. import accent
+        g = "female" if str(gender).lower().startswith(("f", "w", "g")) else "male"
+        before = accent.GENDER
+        accent.use(g)
+        self.accent = self._state_get("accent") if self._state_get("accent") in accent.VOICES else accent.of(self.speaker.voice)
+        self.speaker.offline_voice = accent.WINDOWS
+        self.speaker.set_voice(accent.VOICES[self.accent])
+        self._state_set("voice_gender", g)
+        self.agent and self.agent._now.clear()
+        log.info("voice_gender: %s (voice=%s, offline=%s)", g, self.speaker.voice, self.speaker.offline_voice)
+        return f"{'I already use' if before == g else 'Certainly. I now use'} a {g} voice online and offline. How do I sound?"
 
     def _ring(self, text: str, sound: str | None = None, seconds: float | None = None, first: float = 0.0):
         """An alarm RINGS - a real, looping Windows alarm sound - and every ~20 s says what it's for, until you
