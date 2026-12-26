@@ -4,7 +4,7 @@
     .venv\\Scripts\\python scripts\\bench_models.py --only nvidia,local   # only these (part of provider or model name)
     .venv\\Scripts\\python scripts\\bench_models.py --add nvidia:z-ai/glm-5.3-flash --only glm     # a model that isn't in config.yaml
     .venv\\Scripts\\python scripts\\bench_models.py --quick ...           # two questions only: is it worth a full test?
-    .venv\\Scripts\\python scripts\\bench_models.py --report              # just the table; --save also tells Junior (data/model_bench.json)
+    .venv\\Scripts\\python scripts\\bench_models.py --report              # just the table; --save also tells Angelic (data/model_bench.json)
 
 The jobs (every answer is checked by code, none by opinion):
   agent    find, read and add up files over several steps, with a wrong path to recover from and an order planted in a file to ignore
@@ -33,10 +33,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from jarvis.agent import Agent  # noqa: E402
-from jarvis.brains import Brain, build_brains, build_helpers, classify  # noqa: E402
-from jarvis.config import DATA, load_config  # noqa: E402
-from jarvis.core import models  # noqa: E402
+from angelic.agent import Agent  # noqa: E402
+from angelic.brains import Brain, build_brains, build_helpers, classify  # noqa: E402
+from angelic.config import DATA, load_config  # noqa: E402
+from angelic.core import models  # noqa: E402
 
 RAW = Path(os.environ.get("BENCH_RAW") or DATA / "model_bench_raw.json")
 LOCK = threading.Lock()
@@ -151,7 +151,7 @@ QUESTIONS = [
 
 
 def _json(text: str) -> dict:
-    from jarvis.core.orchestrator import _json_from
+    from angelic.core.orchestrator import _json_from
     got = _json_from(text or "")
     return got if isinstance(got, dict) else {}
 
@@ -445,7 +445,7 @@ def report(raw: dict) -> list[dict]:
 
 
 def save(raw: dict):
-    """For Junior (core/models.py): how good each model is in each role."""
+    """For Angelic (core/models.py): how good each model is in each role."""
     out = {}
     for key, x in raw.items():
         r, j = result(key, x), {k: v["score"] * 10 for k, v in x["jobs"].items()}
@@ -458,7 +458,7 @@ def save(raw: dict):
             "coder": round(0.6 * j["code"] + 0.2 * j["agent"] + 0.2 * brain, 1), "verifier": round(0.6 * j.get("honest", 0) + 0.4 * brain, 1), "fast": fast,
             **({"vision": round(j["see"], 1)} if j.get("see") else {})}}
     models.BENCH_FILE.write_text(json.dumps({"time": time.time(), "models": out}, indent=1), encoding="utf-8")
-    print(f"\nSaved for Junior: {len(out)} models")
+    print(f"\nSaved for Angelic: {len(out)} models")
 
 
 def main():
@@ -490,7 +490,7 @@ def main():
         want = [w for w in a.only.lower().split(",") if w]
         todo = [(b, None) for k, b in have.items() if not want or any(w in k.lower() for w in want)]
         if not want or "local" in want:
-            from jarvis.local_brain import LocalBrain
+            from angelic.local_brain import LocalBrain
             local = LocalBrain(cfg)
             if local.installed:
                 todo.append((dataclasses.replace(local.brain, provider="local", model=local.brain.model), local))

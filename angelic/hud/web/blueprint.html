@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Angelic: how I work</title>
+<style>
+:root{--ink:#05070c;--line:#232c40;--soft:#7f8ba3;--text:#dfe6f2;--star:#ffd8a1;--live:#8fe3ff;--ok:#9fe0b4;--rest:#c9a06a}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%;background:var(--ink);color:var(--text);font:14px/1.45 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;overflow:hidden}
+#sky,#links{position:fixed;inset:0;width:100%;height:100%}
+#links path{fill:none;stroke:var(--line);stroke-width:1.2}
+#links path.live{stroke:var(--star);stroke-opacity:.55}
+#links circle{fill:var(--star)}
+header{position:fixed;left:32px;right:32px;top:20px;display:flex;align-items:baseline;gap:18px;z-index:2}
+h1{font:600 22px/1 "Segoe UI Variable Display","Segoe UI",sans-serif;letter-spacing:-.01em}
+#now{color:var(--star)}
+#hint{margin-left:auto;color:var(--soft);font-size:13px}
+button.x{background:none;border:1px solid var(--line);border-radius:6px;color:var(--text);font:inherit;font-size:13px;padding:4px 12px;cursor:pointer}
+button.x:hover,button.x:focus-visible{border-color:var(--star);outline:none}
+main{position:fixed;inset:64px 32px 24px;display:grid;grid-template-columns:minmax(200px,250px) minmax(330px,1fr) minmax(300px,400px);grid-template-rows:auto 1fr auto;gap:16px 76px;z-index:1}
+.col{display:flex;flex-direction:column;justify-content:center;gap:14px;min-height:0}
+.n{position:relative;background:#0a0e17;border:1px solid var(--line);border-radius:10px;padding:10px 13px;text-align:left;color:inherit;font:inherit;width:100%;display:block}
+.n b{display:block;font-weight:600}
+.n span{color:var(--soft);font-size:13px;display:block}
+.n.live{border-color:var(--star)}
+#mind{padding:16px 18px;border-radius:14px}
+#mind h2{font-size:17px;font-weight:600;margin-bottom:2px}
+#mind .step{display:grid;grid-template-columns:96px 1fr;gap:4px 12px;margin:11px 0 12px;font-size:13px;color:var(--soft)}
+#mind .step i{font-style:normal;color:var(--text)}
+#brains{display:grid;gap:3px;max-height:25vh;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.br{display:grid;grid-template-columns:10px 1fr auto;gap:9px;align-items:center;padding:3px 6px;border-radius:6px;font-size:13px}
+.br u{width:8px;height:8px;border-radius:50%;background:var(--ok);display:block}
+.br.rest u{background:none;border:1.5px solid var(--rest)}
+.br.on{background:#1a1a1c;color:var(--star)}
+.br.on u{background:var(--star);box-shadow:0 0 10px var(--star)}
+.br em{font-style:normal;color:var(--soft);font-variant-numeric:tabular-nums}
+#tools{display:grid;grid-template-columns:1fr 1fr;gap:5px 7px;align-content:center}
+.t{padding:3px 10px;border-radius:8px;cursor:pointer}
+.t b{display:flex;justify-content:space-between;font-weight:500;font-size:13.5px}
+.t b small{color:var(--soft);font-variant-numeric:tabular-nums;font-size:12.5px}
+.t:hover,.t:focus-visible,.t.sel{border-color:var(--live);outline:none}
+#job{grid-column:1/-1;border-bottom:1px solid var(--line);padding-bottom:14px;min-width:0}
+#ask{display:flex;gap:12px;align-items:baseline;font-size:15px;white-space:nowrap}
+#ask b{font-weight:600;overflow:hidden;text-overflow:ellipsis}
+#ask span{color:var(--soft);font-size:13px;margin-left:auto}
+#flow{display:flex;margin-top:10px;overflow:hidden;justify-content:flex-start}
+.s{flex:0 1 178px;min-width:92px;position:relative;padding:14px 12px 0 0;font-size:13px}
+.s::before{content:"";position:absolute;left:0;right:0;top:4px;height:2px;background:var(--line)}
+.s:last-child::before{right:auto;width:9px}
+.s u{position:absolute;left:0;top:0;width:10px;height:10px;border-radius:50%;background:var(--ok)}
+.s b,.s span{display:block;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s span{color:var(--soft);font-size:12.5px}
+.s.bad u{background:var(--rest)}
+.s.wait u{background:var(--ink);border:2px solid var(--line)}.s.wait b{color:var(--soft)}
+.s.go b{color:var(--star)}
+.s.go u{background:var(--star);animation:go 1.1s ease-in-out infinite alternate}
+@keyframes go{to{box-shadow:0 0 0 5px #ffd8a133}}
+#foot{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:16px}
+#more{min-height:62px;margin-top:4px;color:var(--soft);font-size:13px;max-height:104px;overflow:auto}
+#more b{color:var(--text)}
+@media (max-width:1100px){main{gap:16px 40px}}
+@media (prefers-reduced-motion:reduce){.s.go u{animation:none}#links circle{display:none}}
+</style>
+<canvas id="sky"></canvas>
+<svg id="links" aria-hidden="true"></svg>
+<header><h1 id="who">How I work inside</h1><span id="now"></span><span id="hint">Click a set of tools to see what is in it</span><button class="x" id="close">Close (Esc)</button></header>
+<main>
+  <section id="job" aria-label="The job I am on" aria-live="off"><div id="ask"><b></b><span></span></div><div id="flow"></div></section>
+  <section class="col" id="in" aria-label="What reaches me">
+    <div class="n" id="ears"><b>Ears</b><span></span></div>
+    <div class="n" id="eyes"><b>Eyes</b><span>The camera and your screen, when needed</span></div>
+    <div class="n" id="typed"><b>Typing</b><span>The panel and shortcuts</span></div>
+    <div class="n" id="clock"><b>My own initiative</b><span>Reminders, schedules, things I notice</span></div>
+  </section>
+  <section class="col">
+    <div class="n" id="quick"><b>Instant answers</b><span>Time, volume, apps, timers, accents: done at once, with no AI model</span></div>
+    <div class="n" id="mind">
+      <h2>Mind</h2><span id="mode"></span>
+      <div class="step"><i>Understand</i>what you want to end up with<i>Plan</i>split long jobs into steps, or give parts to helpers<i>Act</i>use tools, look at what happened<i>Check</i>prove it worked, or try another way</div>
+      <div id="brains"></div>
+    </div>
+  </section>
+  <section class="col" aria-label="What I can do"><div id="tools"></div><div id="more"></div></section>
+  <section id="foot">
+    <div class="n" id="memory"><b>Memory</b><span></span></div>
+    <div class="n" id="safety"><b>Safety</b><span></span></div>
+    <div class="n" id="mcp"><b>Outside services (MCP)</b><span></span></div>
+    <div class="n" id="voice"><b>Voice and body</b><span></span></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id), NS = 'http://www.w3.org/2000/svg';
+const words = {idle: 'Resting, listening for you', listening: 'Listening', thinking: 'Thinking', working: 'Working', speaking: 'Speaking', asking: 'Waiting for your answer', error: 'Something went wrong', transcribing: 'Writing down what you said'};
+const names = {core: 'Always at hand', pc: 'Laptop controls', windows: 'Windows skills', self: 'About myself', team: 'Helper team', mcp: 'MCP', desktop: 'App windows', computer: 'Mouse and keys', video: 'Video', blender: '3D', skills: 'New skills'};
+let last = null, picked = '';
+const say = (id, text) => { const s = $(id).querySelector('span'); if (s.textContent !== text) s.textContent = text; };
+const left = s => s > 5400 ? Math.round(s / 3600) + ' h' : s > 90 ? Math.round(s / 60) + ' min' : Math.max(1, Math.round(s)) + ' s';
+function rows(box, list, make) {            // changed in place, so scrolling and focus stay where they are
+  while (box.children.length > list.length) box.lastChild.remove();
+  list.forEach((x, i) => { const el = box.children[i] || box.appendChild(make()); el._fill(x); });
+}
+function brain() {
+  const el = document.createElement('div'), dot = document.createElement('u'), n = document.createElement('div'), e = document.createElement('em');
+  el.append(dot, n, e);
+  el._fill = b => { el.className = 'br' + (b.on ? ' on' : '') + (b.ready ? '' : ' rest'); n.textContent = b.name + (b.chosen ? ' (your choice)' : '');
+    e.textContent = b.on ? 'thinking with this' : !b.ready ? 'back in ' + left(b.wait) : b.left != null ? Math.round(b.left * 100) + '% left today' : b.by; };
+  return el;
+}
+function toolset() {
+  const el = document.createElement('button'); el.className = 'n t';
+  const b = document.createElement('b'), a = document.createElement('span'), c = document.createElement('small');
+  a.style.color = 'inherit'; a.style.fontSize = 'inherit'; b.append(a, c); el.append(b);
+  el._fill = t => { a.textContent = names[t.group] || t.group[0].toUpperCase() + t.group.slice(1); c.textContent = t.names.length; el.classList.toggle('sel', picked === t.group);
+    el.onclick = () => { picked = picked === t.group ? '' : t.group; draw(last); }; };
+  return el;
+}
+function stage() {
+  const el = document.createElement('div'), u = document.createElement('u'), b = document.createElement('b'), a = document.createElement('span');
+  el.append(u, b, a);
+  el._fill = x => { el.className = 's ' + x.how; b.textContent = x.what; a.textContent = x.about || ''; el.title = x.what + (x.about ? ': ' + x.about : ''); };
+  return el;
+}
+const long = s => s >= 90 ? Math.round(s / 60) + ' min' : s + ' s';
+function flow(s) {                           // the job as a line of stages: what is done, what is going on, what is still to come
+  const j = s.job, [ask, info] = $('ask').children;
+  if (!j) { ask.textContent = 'No job yet. Ask me for something and watch it here'; info.textContent = ''; rows($('flow'), [], stage); return; }
+  const on = s.brains.find(b => b.on), who = s.local && s.local.on ? s.local.name : on ? on.name : 'choosing a brain', over = !j.busy, bad = /fail|cancel|incomplete|interrupt/.test(j.status);
+  ask.textContent = '\u201c' + j.ask + '\u201d';
+  info.textContent = (over ? (bad ? 'Not finished, ' : 'Last job, done in ') : 'Working on it, ') + long(j.secs) + (j.more ? ', ' + j.more + ' earlier actions' : '');
+  const planned = j.steps.length, ready = j.steps.filter(x => x.status === 'done').length, list = [{what: 'Heard you', how: 'ok', about: 'your words'}];
+  if (planned) list.push({what: 'Plan', how: 'ok', about: ready + ' of ' + planned + ' steps done'});
+  j.did.forEach(d => list.push({what: d.what, how: d.ok ? 'ok' : 'bad', about: d.secs + ' s' + (d.about ? ', ' + d.about : '')}));
+  if (!over) {
+    if (j.now.length) j.now.forEach(d => list.push({what: d.what, how: 'go', about: d.about || 'now'}));
+    else list.push({what: s.state === 'speaking' ? 'Answering' : 'Thinking', how: 'go', about: who});
+    const next = j.steps.find(x => x.status !== 'done' && x.status !== 'running');
+    if (next) list.push({what: next.text, how: 'wait', about: 'next step'});
+    list.push({what: 'Check and answer', how: 'wait', about: 'still to come'});
+  } else list.push({what: bad ? 'Stopped' : s.state === 'speaking' ? 'Answering' : 'Answered', how: bad ? 'bad' : s.state === 'speaking' ? 'go' : 'ok', about: bad ? j.status : ''});
+  const room = Math.max(5, Math.floor($('flow').clientWidth / 128));
+  while (list.length > room) list.splice(planned ? 2 : 1, 1);           // the newest matter most
+  rows($('flow'), list, stage);
+}
+function draw(s) {
+  if (!s) return;
+  last = s;
+  $('who').textContent = 'How ' + s.name + ' works inside';
+  $('now').textContent = (words[s.state] || s.state) + (s.online ? '' : ', without internet');
+  flow(s);
+  say('ears', s.ears.on ? 'On. Your voice is told apart from others, then turned into words' : 'Off, because you told me to stop listening');
+  $('mode').textContent = s.pinned ? 'Thinking with the brain you chose; the others stand in when it is used up' : s.online ? 'The best free brain for each job, chosen each time' : 'Thinking on this laptop alone';
+  const list = s.brains.filter(b => !b.helper).sort((a, b) => b.on - a.on || b.ready - a.ready);
+  if (s.local) list.push({name: s.local.name, by: 'on this laptop', on: s.local.on, ready: true, left: null});
+  rows($('brains'), list, brain);
+  rows($('tools'), s.tools, toolset);
+  const t = s.tools.find(x => x.group === picked), m = $('more');
+  m.textContent = '';
+  if (t) { const b = document.createElement('b'); b.textContent = t.names.join(', '); m.append(t.about[0].toUpperCase() + t.about.slice(1) + '. ', b); }
+  else m.textContent = s.tools.reduce((n, x) => n + x.names.length, 0) + ' tools in ' + s.tools.length + ' sets. Only the sets a job needs are taken along, which keeps me quick.';
+  const k = s.memory, kb = k.bytes ? ', ' + (k.bytes > 1e6 ? (k.bytes / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(k.bytes / 1024)) + ' KB') + ' on disk' : '';
+  say('memory', (k.messages != null ? k.messages + ' messages and ' + (k.facts || 0) + ' facts' : 'Everything we said, and facts about you') + kb + ', on this laptop only');
+  say('safety', 'I ask before anything ' + s.asks.join(', ').replace(/, ([^,]*)$/, ' or $1') + '. Trading orders are ' + s.trading);
+  say('mcp', s.mcp.length ? 'Connected: ' + s.mcp.join(', ') : 'None connected yet. Say "connect to DeepWiki"');
+  say('voice', s.voice.accent[0].toUpperCase() + s.voice.accent.slice(1) + ' English' + (s.voice.speaking ? ', speaking now' : '') + '. The figure on your screen shows what I do');
+  const st = s.state;
+  $('ears').classList.toggle('live', /listen|transcrib/.test(st)); $('mind').classList.toggle('live', /think|work/.test(st)); $('voice').classList.toggle('live', st === 'speaking');
+  wires(st);
+}
+const LINKS = [['ears', 'quick'], ['eyes', 'mind'], ['typed', 'mind'], ['clock', 'mind'], ['quick', 'tools'], ['mind', 'tools'], ['mind', 'memory', 1], ['mind', 'safety', 1], ['mind', 'mcp', 1], ['mind', 'voice', 1], ['ears', 'mind']];
+let drawn = '';
+function wires(st) {
+  const box = id => $(id).getBoundingClientRect(), busy = /think|work/.test(st);
+  const paths = LINKS.map(([a, b, down]) => {
+    const p = box(a), q = box(b);
+    let x1 = p.right, y1 = p.top + p.height / 2, x2 = q.left, y2 = q.top + q.height / 2;
+    if (a !== 'mind' && b === 'mind') y2 = q.top + q.height * (0.2 + 0.6 * ['ears', 'eyes', 'typed', 'clock'].indexOf(a) / 3);
+    if (down) { x1 = p.left + p.width * (0.14 + 0.24 * ['memory', 'safety', 'mcp', 'voice'].indexOf(b)); y1 = p.bottom; x2 = q.left + q.width / 2; y2 = q.top; const d = (y2 - y1) * 0.55; return [`M${x1} ${y1}C${x1} ${y1 + d} ${x2} ${y2 - d} ${x2} ${y2}`, a, b]; }
+    const d = (x2 - x1) * 0.5;
+    return [`M${x1} ${y1}C${x1 + d} ${y1} ${x2 - d} ${y2} ${x2} ${y2}`, a, b];
+  });
+  const key = paths.map(p => p[0]).join() + st;
+  if (key === drawn) return;
+  drawn = key;
+  const svg = $('links'); svg.textContent = '';
+  paths.forEach(([d, a, b], i) => {
+    const live = busy && a === 'mind' && b !== 'voice' || st === 'speaking' && b === 'voice' || /listen|transcrib/.test(st) && a === 'ears';
+    const p = svg.appendChild(document.createElementNS(NS, 'path')); p.setAttribute('d', d); if (live) p.setAttribute('class', 'live');
+    const c = svg.appendChild(document.createElementNS(NS, 'circle')); c.setAttribute('r', live ? 2.6 : 1.5); c.setAttribute('opacity', live ? 1 : .55);
+    const m = c.appendChild(document.createElementNS(NS, 'animateMotion')); m.setAttribute('dur', (live ? 1.5 : 7 + i % 4) + 's'); m.setAttribute('begin', -i * 0.9 + 's'); m.setAttribute('repeatCount', 'indefinite'); m.setAttribute('path', d);
+  });
+}
+function sky() {                 // still stars, drawn once: no work while the page is open
+  const c = $('sky'), g = c.getContext('2d'); c.width = innerWidth; c.height = innerHeight;
+  let r = 7; const rnd = () => (r = r * 16807 % 2147483647) / 2147483647;
+  for (let i = 0; i < 260; i++) { const b = rnd() ** 4; g.fillStyle = `rgba(${200 + rnd() * 55 | 0},215,255,${0.12 + b * 0.6})`; g.beginPath(); g.arc(rnd() * c.width, rnd() * c.height, 0.4 + b * 1.1, 0, 7); g.fill(); }
+}
+const api = () => window.pywebview && window.pywebview.api, shut = () => api() ? api().close() : window.close();
+let over = false;
+async function tick() { if (over) return; try { if (api()) draw(await api().state()); } catch (e) { } setTimeout(tick, last && last.job && last.job.busy ? 400 : 1000); }
+$('close').onclick = shut;
+addEventListener('keydown', e => { if (e.key === 'Escape') shut(); });
+addEventListener('resize', () => { sky(); drawn = ''; draw(last); });
+sky();
+if (window.pywebview) tick(); else addEventListener('pywebviewready', tick, { once: true });
+</script>
+</html>

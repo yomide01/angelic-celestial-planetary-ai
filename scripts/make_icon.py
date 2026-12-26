@@ -1,4 +1,4 @@
-"""Draws Junior's icon (jarvis/hud/web/junior.ico): his orb as web/dot.js shows it, a galaxy in a dark globe with rings round it.
+"""Draws Angelic's icon (angelic/hud/web/angelic.ico): his orb as web/dot.js shows it, a galaxy in a dark globe with rings round it.
 
     .venv\\Scripts\\python.exe scripts\\make_icon.py [where.ico]
 
@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 SIZES = (16, 20, 24, 32, 40, 48, 64, 128, 256)
-WHERE = Path(__file__).resolve().parents[1] / "jarvis" / "hud" / "web" / "junior.ico"
+WHERE = Path(__file__).resolve().parents[1] / "angelic" / "hud" / "web" / "angelic.ico"
 MAIN, SECOND, THIRD, NIGHT = (92, 214, 240), (74, 138, 235), (110, 235, 200), (8, 16, 42)
 LEAN = -0.42
 

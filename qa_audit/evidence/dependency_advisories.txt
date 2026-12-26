@@ -1,2 +1,0 @@
-﻿checked 151 packages against osv.dev 12/26/2026 05:25:53
-pillow 13.0.0: GHSA-rr9w-vmjp-9cg9

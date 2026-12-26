@@ -40,7 +40,7 @@ pystray               # tray icon
 pywin32               # the taskbar button
 aiohttp               # live mode: the open line to Gemini Live
 edge-tts              # natural neural voice
-praat-parselmouth     # Junior's singing: moves its recorded voice onto notes (offline)
+praat-parselmouth     # Angelic's singing: moves its recorded voice onto notes (offline)
 gradio_client         # whole songs from a free open music model (Hugging Face)
 scipy
 miniaudio             # decodes that voice for playback

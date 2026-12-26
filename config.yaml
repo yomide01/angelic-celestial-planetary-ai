@@ -1,11 +1,11 @@
-# =========================== AAT Junior: settings ===========================
+# =========================== Angelic Celestial Planetary AI: settings ===========================
 assistant:
-  name: AAT Junior
-  short_name: Junior       # what it mostly calls itself
-  user_name: Ayomide            # your name; he says "sir" (owner_title), not the name, until you say "call me by my name"
-  owner_title: sir              # sir, ma, boss... or name. Changed by asking: "call me ma"
+  name: Angelic Celestial Planetary AI
+  short_name: Angelic      # the name you give it at the setup
+  user_name: ""                 # your name (the setup asks for it and keeps it encrypted in data/settings.sealed, over this file)
+  owner_title: name             # sir, ma, boss... or name. Changed by asking: "call me boss"
   instant_answers: true    # battery, time, volume, "open Notepad"...: done at once, without an AI model
-  max_tool_steps: 30       # most actions Junior may take for one request
+  max_tool_steps: 30       # most actions Angelic may take for one request
   history_messages: 16     # recent chat messages sent along with each request (fewer = fewer rate limits)
   tool_output_chars: 8000  # longest tool result passed to the brain
 
@@ -15,11 +15,11 @@ assistant:
 # over as soon as it recovers. Add more entries for more fallbacks: any
 # OpenAI-compatible provider works.
 #
-# model: auto   Junior lists the provider's models every day, skips deprecated
+# model: auto   Angelic lists the provider's models every day, skips deprecated
 #               ones, ranks the rest with `prefer` (earlier pattern = better,
 #               newer version = better) and tests the pick with one tiny call.
 #               If a model disappears, gets marked deprecated, or the provider
-#               silently redirects it, Junior tells you and switches.
+#               silently redirects it, Angelic tells you and switches.
 # model: <id>   Pin an exact model instead (still watched for deprecation).
 brains:
   - name: main
@@ -85,7 +85,7 @@ brains:
     # with it), 3 Flash 20 a day, 3.5 Flash-Lite 500 a day (2.5 Flash is counted with it). So 3.7, 3.5 and 2.5 would add nothing.
     # 3.5 Flash-Lite leads: first of all free models in the test of 26 Dec (scripts/bench_models.py --report): 1.5 s a step, right on
     # the many-step job, the code and the picture. It is weaker at reasoning (58%), so planning and checking go to others first (roles).
-    # The day starts at midnight Pacific time (9:00 here). Junior counts along and picks by what is left.
+    # The day starts at midnight Pacific time (9:00 here). Angelic counts along and picks by what is left.
     model: gemini-3.5-flash-lite
     roles: {planner: 6.5, verifier: 6}
     fallback_models: [gemini-3.8-flash, gemini-3.6-flash, gemini-3-flash-preview, {model: gemini-3.1-flash-lite, roles: {planner: 5, verifier: 5}}]
@@ -98,7 +98,7 @@ brains:
     max_prompt_tokens: 200000   # Gemini reads up to ~1M tokens; free-tier per-minute limits are lower
     max_output_tokens: 8192
 
-  # Optional: stays off until a free SAMBANOVA_API_KEY (https://cloud.sambanova.ai) is in .env, then joins by itself.
+  # Optional: stays off until a free SAMBANOVA_API_KEY (https://cloud.sambanova.ai) is connected, then joins by itself.
   - name: backup-4
     provider: sambanova
     base_url: https://api.sambanova.ai/v1
@@ -113,7 +113,7 @@ brains:
 
 # --- Offline brain ----------------------------------------------------------
 # A small open model (Qwen3.5-4B, Apache 2.0) on this laptop. It answers only when there is no internet, or when EVERY
-# online model has used up its free allowance for the day; Junior goes back online by itself. It is loaded only when
+# online model has used up its free allowance for the day; Angelic goes back online by itself. It is loaded only when
 # needed, runs behind everything else (low priority) and is unloaded after `idle_minutes`.
 local_brain:
   enabled: true
@@ -166,21 +166,21 @@ helpers:
 # Multi-step requests get a plan (shown in the panel), are worked step by step, then checked by a second model.
 # Each job goes to the model best at it (planner / executor / coder / verifier / vision / fast): see
 # scripts/bench_models.py, which measures the models and writes data/model_bench.json.
-# Free models only: Junior refuses to use a paid model, even if one is written in this file.
+# Free models only, except for a paid service you chose yourself at the setup.
 orchestrator:
   plan: true           # plan multi-step requests first
   verify: true         # check the work against the request before answering
   fix_rounds: 1        # if the check finds a problem: one more round to fix it, then report honestly
 
 # --- Safety policy -------------------------------------------------------------
-# Junior has full authority over the laptop. Only these ask you first (remove one to stop being asked for it):
+# Angelic has full authority over the laptop. Only these ask you first (remove one to stop being asked for it):
 #   destructive = can't be undone: deleting for good, formatting, wiping, or shutting down when you didn't ask for it
 #   external    = sending, posting, publishing in your name, git push
 #   financial   = orders and payments (always asks, whatever this list says)
-# Junior never touches Windows / Program Files / its own program files, and never types passwords.
+# Angelic never touches Windows / Program Files / its own program files, and never types passwords.
 policy:
   ask_for: [destructive, external, financial]
-  workspace: ~/Documents/Code      # coding projects: Junior may create and overwrite files here freely
+  workspace: ~/Documents/Code      # coding projects: Angelic may create and overwrite files here freely
 
 # More questions, if you ever want them: true = also ask before that kind of action
 safety:
@@ -200,18 +200,18 @@ privacy:
 hud:
   camera: 0                     # which camera he uses, if the laptop has several (0 = the first)
   hotkey: ctrl+alt+j            # opens / closes the typing panel (same as clicking the dot)
-  voice_trigger: true           # hands-free: start any request with "Junior" ("Junior, open Chrome")
+  voice_trigger: true           # hands-free: start any request with "Angelic" ("Angelic, open Chrome")
   trigger_model: tiny.en        # small offline model that listens for the name (on this laptop only)
-  follow_up_seconds: 5          # before Junior knows your voice: listen this long for a follow-up (0 = off)
+  follow_up_seconds: 5          # before Angelic knows your voice: listen this long for a follow-up (0 = off)
   voice_id: true                # recognise YOUR voice (offline voiceprint, learns as you use it)
   voice_id_threshold: 0.4       # measured: your voice scores 0.54-0.85, ten other voices at most 0.33
-  only_my_voice: true           # once it knows your voice, ignore other people (even if they say "Junior")
-  commands_without_name: true   # in your voice, "open Chrome" / "what's the time" work without "Junior"
-  conversation_seconds: 180     # after any answer (spoken or typed), keep talking without saying "Junior"
+  only_my_voice: true           # once it knows your voice, ignore other people (even if they say "Angelic")
+  commands_without_name: true   # in your voice, "open Chrome" / "what's the time" work without "Angelic"
+  conversation_seconds: 180     # after any answer (spoken or typed), keep talking without saying "Angelic"
   end_of_speech_seconds: 1.4    # how long a pause means you've finished speaking (raise it if you get cut off)
   max_request_seconds: 40       # longest single spoken request
   vad: true                     # spot speech with Silero (offline, ships with faster-whisper) instead of loudness
-  barge_in: true                # talk over Junior to interrupt it ("stop", "wait", or a new request). Needs your
+  barge_in: true                # talk over Angelic to interrupt it ("stop", "wait", or a new request). Needs your
                                 # voiceprint: that's how it tells your voice from its own coming out of the speakers
   barge_in_frames: 11           # how much of your speech (x 80 ms) before a longer interruption counts
   # Reminders / alarms / timers live in data/schedule.db (they survive restarts). An alarm or timer rings until you
@@ -227,27 +227,27 @@ hud:
                                 # you do, has something for you, or you talk to him. false = he keeps you company all the time
   hide_while_you_work: true     # the idle orb steps aside while you type/click in other apps
   you_idle_seconds: 10          # ...and comes back after this many seconds without input
-  hide_while_working: true      # hide the dot/panel while Junior uses the screen, apps or browser
+  hide_while_working: true      # hide the dot/panel while Angelic uses the screen, apps or browser
   hide_in_fullscreen: true      # hide the dot during full-screen videos, games and slideshows
   voice: en-GB-OliverNeural     # British, the calm butler (needs internet). "Speak Nigerian English" / "speak American English" switches, for good
   voice_style: machine          # a refined machine sound on the British voice; plain = without it
-  offline_voice: David          # without internet Supertonic 3 speaks, then Piper's John (both in data/models); this Windows voice only if neither can
+  # without internet Supertonic 3 speaks, then (a man's voice) Piper's John, both in data/models; Windows' own voice only if neither can
   voice_rate: "+0%"
   # Songs: first a free open music model on Hugging Face (only the lyrics and the style are sent; about one song a day, more with
-  # a free HF_TOKEN in .env), then Junior's own singing. false = always its own singing, nothing sent.
+  # a free Hugging Face key), then Angelic's own singing. false = always its own singing, nothing sent.
   sing_studio: true
   # Live mode ("go live" / "stop live"): sees the screen, hears you and acts within a second or two, over the free Gemini key.
   live:
     models: [gemini-4-live, gemini-live-1]   # tried in this order
     speed: fast                 # how the hand moves and types: deliberate, balanced or fast ("move slower" changes it too)
     end_of_speech_seconds: 0.55 # the pause after which he answers
-    voice: fast                 # fast = the live model's own voice, which comes with the answer; own = Junior's usual voice, a few seconds later
-    voice_name: Charon          # which of Google's voices: Charon, Orus, Puck, Fenrir, Kore, Aoede
+    voice: fast                 # fast = the live model's own voice, which comes with the answer; own = Angelic's usual voice, a few seconds later
+    # voice_name: Charon        # one of Google's voices (Charon, Orus, Puck, Fenrir; Kore, Aoede). Not set: a man's or a woman's, as chosen at the setup
     off_after_minutes: 10       # nothing said for this long: live mode ends by itself
-  # Fish Audio's free voice model (s3-pro-free): more human. Speaks when FISH_API_KEY is in .env; otherwise, or when it fails, the voice above
+  # Fish Audio's free voice model (s3-pro-free): more human. Speaks when its key is connected; otherwise, or when it fails, the voice above
   fish_voice: {on: true}
   speak_typed_replies: true     # he also says his answer when you typed ("only speak when I speak" / "always speak" changes it)
-  initiative: true              # Junior notices things by itself and says something when it's worth it
+  initiative: true              # Angelic notices things by itself and says something when it's worth it
   initiative_a_day: 36          # at most this many remarks and thoughts of his own a day
   chat_every_minutes: 45        # after this long without a word he may start a conversation
   help_every_minutes: 12        # how often he asks himself whether he could do part of your work better or faster
@@ -284,15 +284,15 @@ voice:
 # --- Trading (MetaTrader 5) -------------------------------------------------
 trading:
   mt5_path: ""                # empty = the MT5 that's running, else the first one installed
-  max_risk_percent: 2         # Junior never risks more than this % of the balance on one trade
-  # Junior ANALYSES (setups, reports, chart reading). Placing / closing / changing orders is a separate tool that
+  max_risk_percent: 2         # Angelic never risks more than this % of the balance on one trade
+  # Angelic ANALYSES (setups, reports, chart reading). Placing / closing / changing orders is a separate tool that
   # stays OFF unless you change this yourself:  off = analysis only | demo = demo accounts only | live = also
-  # real money. Junior can't edit this file. When on, every order needs a stop-loss and asks you first. There is
+  # real money. Angelic can't edit this file. When on, every order needs a stop-loss and asks you first. There is
   # no automatic trading: an order only happens when you ask for that specific trade.
   execution: off
 
-# --- Junior's browser ----------------------------------------------------------
+# --- Angelic's browser ----------------------------------------------------------
 browser:
   cookies: reject      # cookie banners are answered automatically: reject (privacy-friendly) or accept
   type_keys_up_to: 400 # text up to this long is typed key by key like a person; longer text is pasted
-  captcha_wait: 300    # seconds to wait for you to complete a CAPTCHA Junior handed to you
+  captcha_wait: 300    # seconds to wait for you to complete a CAPTCHA Angelic handed to you
