@@ -208,7 +208,12 @@ def my_manner(ctx, voice: str = "", accent: str = "", call_them: str = "", brain
         lessons.add("When you keep guard: make no noise, just take the person's picture and report to me when I'm back." if guard_quietly else "When you keep guard: warn them out loud and sound the siren.", source="told")
         said.append("On guard I make no noise from now on: I take their picture and tell you when you're back." if guard_quietly else "On guard I warn out loud and sound the siren from now on.")
     if show:
-        said.append(mind.answer(hud, ctx.router, "show me your architecture", instant._model_name) or "Error: the map didn't open.")
+        import re as _re
+        req = str(getattr(hud, "last_request", "") or ctx.extra.get("request") or "")
+        if req and not _re.search(r"\b(map|work ?flow|walk ?flow|architecture|blueprint|diagram|chart|inner|inside|how you work|under the hood)\b", req, _re.I):
+            said.append("Skipped opening the workflow chart because the user didn't ask to see it.")
+        else:
+            said.append(mind.answer(hud, ctx.router, "show me your architecture", instant._model_name) or "Error: the map didn't open.")
     return " ".join(said) or "Error: say what to change."
 
 
