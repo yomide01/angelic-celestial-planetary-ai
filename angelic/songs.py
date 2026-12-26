@@ -316,24 +316,25 @@ def record(hud, text: str, history: str = "", owner: str = "the owner"):
 
     from .hud import acemusic, naija, singer, studio
     quit_ = hud.recording = threading.Event()
+    studios, ace = hud.speaker.sing_studio, hud.speaker.sing_ace      # the singer chosen at the setup
 
     def run():
         song, style, pcm, page = None, "pop", None, None
         try:
-            if acemusic.composes():
+            if ace and acemusic.composes():
                 plan = brief(hud.router, text, history, owner, quit_)
                 page = None if quit_.is_set() else acemusic.compose(plan["idea"], quit_.is_set)
                 if page:
                     style = singer.style_name(plan["style"])
                     song = {"title": page["title"], "lyrics": page["lyrics"], "for": plan["for"], "style": plan["style"], "artist": artist(text), "beatbox": plan["style"] == "beatbox"}
             if page is None and not quit_.is_set():
-                song = write(hud.router, text, history, owner, quit_, whole=acemusic.ready())
+                song = write(hud.router, text, history, owner, quit_, whole=ace and acemusic.ready())
                 style = singer.style_name(str((song or {}).get("style") or "pop"))
             if song and page is None and not quit_.is_set():
-                if song.get("lyrics") and acemusic.ready():
+                if ace and song.get("lyrics") and acemusic.ready():
                     song.update(polish(hud.router, song, text, quit_))
-                page = acemusic.make(song, style, manner(song.get("artist") or ""), quit_.is_set)
-                if page is None and song.get("lyrics") and not quit_.is_set():
+                page = acemusic.make(song, style, manner(song.get("artist") or ""), quit_.is_set) if ace else None
+                if studios and page is None and song.get("lyrics") and not quit_.is_set():
                     song["lyrics"] = short(song["lyrics"])
                     pcm = studio.make(singer._sections(naija.spoken(song["lyrics"])), style, str(song.get("delivery") or "auto"), quit_.is_set, studio.LONG, manner(song.get("artist") or ""))
         except Exception:
@@ -406,7 +407,7 @@ def perform(hud, job: dict):
 
 
 def _perform(hud, job: dict, song: dict, who: str, title: str, page: dict | None, stage):
-    hud.emit(type="reply", text=f"{'It is ready' if job['pcm'] is not None or page else 'The studio was not free, so I sing it myself'}: \"{title}\"" + (f", for {who}." if who else "."))
+    hud.emit(type="reply", text=f"{'It is ready' if job['pcm'] is not None or page else 'The studio was not free, so I sing it myself' if hud.speaker.sing_studio else 'Here it is, in my own voice'}: \"{title}\"" + (f", for {who}." if who else "."))
     hud.speaker.say(f"{who}, this one is for you." if who else "Here is your song.")
     if hud.speaker._stop.is_set() or job["quit"].is_set():
         return

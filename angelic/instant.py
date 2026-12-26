@@ -332,7 +332,7 @@ def _song(run, m):
     from .hud import acemusic, studio
     history, owner = "\n".join(f"- {str(h['content'])[:240]}" for h in lately), str(ctx.cfg.get("assistant", {}).get("user_name") or "the owner")
     box = re.search(r"beat ?box", run.text, re.I) is not None
-    if ctx.extra["hud"].speaker.sing_studio and not songs.in_a_hurry(run.text) and (acemusic.composes() or acemusic.ready() or studio.ready(slow=True) and not box):
+    if ctx.extra["hud"].speaker.sing_studio and not songs.in_a_hurry(run.text) and (ctx.extra["hud"].speaker.sing_ace and (acemusic.composes() or acemusic.ready()) or studio.ready(slow=True) and not box):
         songs.record(ctx.extra["hud"], run.text, history, owner)
         return ("You're right, I hadn't sung. " if songs._DIDNT.match(run.text) else "") + "I'm on it. Give me a minute or two in the studio, and I'll sing it for you as soon as it's done. You can ask me other things meanwhile."
     song = songs.write(router, run.text, history, owner, cancel=ctx.cancel)

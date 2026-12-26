@@ -131,6 +131,10 @@ def load_config() -> dict:
             b["roles"] = {**(b.get("roles") or {}), **dict.fromkeys(("planner", "executor", "coder", "fast"), 13)}
         if b.get("provider") == use.get("eyes") and b.get("vision"):
             b["roles"] = {**(b.get("roles") or {}), "vision": 13}
+    if use.get("songs") == "builtin":                 # nothing about a song is sent to a studio
+        cfg["hud"]["sing_studio"] = False
+    elif use.get("songs") == "hf":                    # the Hugging Face studios only, not ACE Music
+        cfg["hud"].update(sing_studio=True, sing_ace=False)
     from . import accent, naming
     naming.use(cfg["assistant"].get("short_name") or naming.CODE)
     accent.use(cfg["hud"].get("voice_gender") or "male")

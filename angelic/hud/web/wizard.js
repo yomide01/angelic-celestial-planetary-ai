@@ -137,7 +137,7 @@ function service(s) {
 // who does what: any connected service that can, or automatic
 function jobs() {
   const box = $('jobs'); if (!box) return;
-  const extra = { ears: ['offline', 'This computer only (offline)'], voice: ['microsoft', 'Microsoft voices (free, no key)'], songs: ['builtin', 'Pre-installed built-in singing'] }, auto = { brain: 'Automatic: the best free moment of each', eyes: 'Automatic', ears: 'Automatic', voice: 'Automatic', songs: 'Built-in unless a studio key is set' };
+  const extra = { ears: ['offline', 'This computer only (offline)'], voice: ['microsoft', 'Microsoft voices (free, no key)'], songs: ['builtin', 'Pre-installed built-in singing'] }, auto = { brain: 'Automatic: the best free moment of each', eyes: 'Automatic', ears: 'Automatic', voice: 'Automatic', songs: 'Automatic: a free studio when one is free, else built-in' };
   box.replaceChildren(...['brain', 'eyes', 'ears', 'voice', 'songs'].map((j) => { const can = connected(j), sel = el('select', { onchange: () => { A.use[j] = sel.value; } }, el('option', { value: '' }, can.length || extra[j] ? auto[j] : 'Connect a service first'), ...can.map((s) => el('option', { value: s.id, selected: A.use[j] === s.id }, s.name)), extra[j] ? el('option', { value: extra[j][0], selected: A.use[j] === extra[j][0] }, extra[j][1]) : null);
     return el('label', null, el('span', null, D.jobs[j]), sel); }));
   for (const j of Object.keys(D.jobs)) core.light(j, connected(j).length > 0 || j === 'voice' || j === 'songs' || j === 'ears');

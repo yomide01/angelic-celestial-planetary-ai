@@ -91,6 +91,7 @@ class Speaker:
         self.style = str(h.get("voice_style", "machine"))          # "machine": hud/tone.py; "plain": the voices as they come
         self._voices, self._windows_only = set(), False
         self.sing_studio = bool(h.get("sing_studio", True))
+        self.sing_ace = self.sing_studio and bool(h.get("sing_ace", True))
         self.rate = str(h.get("voice_rate", "+4%"))
         self.offline_voice = str(h.get("offline_voice") or accent.WINDOWS)
         self.offline_rate = int(cfg.get("voice", {}).get("tts_rate", 185))
