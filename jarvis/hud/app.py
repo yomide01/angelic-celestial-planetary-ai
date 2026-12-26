@@ -435,6 +435,8 @@ class Hud:
         self.apps_open = False                            # an app is open on your screen: he stays away (keeps_away)
         self.hcfg["only_when_curious"] = self._state_get("only_when_curious", self.hcfg.get("only_when_curious", True))
         self._told_slow = 0.0
+        self.festive: dict | None = None                # what day it is, on a special one (festive.py)
+        self.show_look, self.started = None, time.time()
         self.visit_until, self._was_active = 0.0, False   # ...except for a short visit
         self.quitting = False
         self._face_lock = threading.RLock()
@@ -632,13 +634,87 @@ class Hud:
         from . import winutil
         return {"name": self.name, "short": self.short, "wake": self.listener.wake_ready,
                 "transparent": self.transparent, "user": self.user,
-                "state": self.state, "docked": self.docked, "coding": self.coding, "theme": self._state_get("theme") or "dark",
+                "festive": self.festive, "state": self.state, "docked": self.docked, "coding": self.coding, "theme": self._state_get("theme") or "dark",
                 "hotkey": winutil.pretty_hotkey(self.hotkey_text) if self.hotkey_ok else ""}
 
     def set_theme(self, look: str):
         """The panel's own look: "dark", "light" or "auto" (as Windows has it)."""
         self._state_set("theme", look)
         self.config_changed()
+
+    # ── special days ──
+    def _facts(self) -> list:
+        try:
+            with self.memory.vault.lock:
+                return list(self.memory.vault.facts.values())
+        except Exception:
+            return []
+
+    def dress(self) -> bool:
+        """Put on what today asks for (festive.py), or the look somebody wants to see for a moment. True if it changed."""
+        from .. import festive
+        off = self._state_get("festive") is False
+        try:
+            now = None if off else festive.today(facts=self._facts())
+        except Exception:
+            log.exception("what day it is")
+            now = None
+        if self.show_look and time.time() < self.show_look[1]:
+            look = self.show_look[0]
+            now = {"look": look, "name": festive.SAMPLE[look][0], "wish": festive.SAMPLE[look][1], "day": False, "people": []}
+        else:
+            self.show_look = None
+        if now == self.festive:
+            return False
+        self.festive = now
+        if self.character is not None:
+            self.character.body.look.festive = now["look"] if now else ""
+        log.info("dressed for: %s", now["look"] if now else "an ordinary day")
+        self.config_changed()
+        return True
+
+    def set_festive(self, on: bool):
+        """Special days on or off: the look and the wishes. Kept."""
+        self._state_set("festive", on)
+        self.show_look = None
+        self.dress()
+
+    def try_look(self, look: str, seconds: float = 60):
+        """Show one of the looks now, for a minute."""
+        self.show_look = (look, time.time() + seconds)
+        self.dress()
+
+    def wish(self) -> str:
+        """Today's wish, if it hasn't been said yet today; it counts as said."""
+        now = self.festive
+        if not now or not now["day"] or self.show_look:
+            return ""
+        key = f"{datetime.date.today()} {now['wish']}"
+        if self._state_get("wished") == key:
+            return ""
+        self._state_set("wished", key)
+        return now["wish"]
+
+    def _feast(self):
+        """Called now and then: dress for the day, and say the wish when it is a good moment (they are here, and nothing is going on)."""
+        from . import winutil
+        from .. import festive
+        self.dress()
+        now, clock = self.festive, datetime.datetime.now()
+        if not now or self.show_look or self.busy or self.locked or self.fullscreen or self.state != "idle" or self.speaker.speaking or self._asked_quiet() \
+                or time.time() - self.started < 90 or winutil.idle_seconds() > 60:
+            return
+        if clock.hour < 7 and not (now["wish"] in ("Happy New Year", "Happy birthday") and clock.hour < 1):       # at night only what people stay up for
+            return
+        words, who = self.wish(), f", {self.user}" if self.user else ""
+        if words:
+            self.him("feel", "praise")
+            self.say(f"{words}{who}!")
+        key = f"{clock.date()} {', '.join(now['people'])}"
+        if now["people"] and self._state_get("told_birthday") != key:
+            self._state_set("told_birthday", key)
+            names = festive._and(now["people"])
+            self.say(f"Don't forget: today is {names}'s birthday. If you like, say \"sing happy birthday for {names.replace('your ', 'my ')}\" and I'll do it.")
 
     def config_changed(self):
         self.emit(type="config", **self.info())
@@ -2167,11 +2243,14 @@ class Hud:
             extra = " Good to see you." if seen else ""
             if kind == "start" and self._unfinished:
                 extra += f" I still have an unfinished job: {self._unfinished[:80]}. Say continue to pick it up."
-            text = (f"Good {part}{who}. {self.short} is online.{extra}" if kind == "start"
-                    else f"Welcome back{who}.{extra}")
+            self.dress()
+            wish = self.wish()
+            text = (f"{wish or f'Good {part}'}{who}. {self.short} is online.{extra}" if kind == "start"
+                    else f"{f'{wish}{who}. ' if wish else ''}Welcome back{'' if wish else who}.{extra}")
             mine = self.ctx.extra.get("initiative")
-            self.say(mine.greeting("they just started the laptop" if kind == "start" else "they just came back to the laptop", text)
-                     if mine and self.router.mode == "online" else text)
+            said = (mine.greeting("they just started the laptop" if kind == "start" else "they just came back to the laptop", text)
+                    if mine and self.router.mode == "online" else text)
+            self.say(f"{wish}{who}! {said}" if wish and wish.lower() not in said.lower() else said)
         threading.Thread(target=run, daemon=True).start()
 
     def on_eyes_event(self, kind: str, away: float = 0):
@@ -2210,9 +2289,15 @@ class Hud:
 
     def _watch(self):
         from . import winutil
-        dead, seen_alive = 0, False
+        dead, seen_alive, day_at = 0, False, 0.0
         while True:
             time.sleep(1.5)
+            if time.time() > day_at or self.show_look and time.time() > self.show_look[1]:
+                day_at = time.time() + 20
+                try:
+                    self._feast()
+                except Exception:
+                    log.exception("special days")
             if self.taskbar and self.taskbar.orange and (not (self.question or self.permissions) or winutil.foreground() == self.hwnd_panel):
                 self.taskbar.calm()
             # watchdog: if the display engine died (e.g. something closed all "Edge" processes), restart

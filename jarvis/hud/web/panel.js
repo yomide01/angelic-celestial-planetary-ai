@@ -63,12 +63,13 @@ function hearing(text) {
 function writing() {
   if (!saying || !saying.isConnected) { hearing('\u2026'); saying.classList.add('wait'); }
 }
+const SONGS = { christmas: 'Sing me a Christmas song', newyear: 'Sing me a New Year song', love: 'Sing me a love song', easter: 'Sing me an Easter song', birthday: 'Sing Happy Birthday', eid: 'Sing me an Eid song' };
 function welcome() {
   if ($('thread').children.length) return;
   const h = new Date().getHours(), part = h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening';
-  const box = el('div', { id: 'empty' }, el('h1', null, `Good ${part}${info.user ? `, ${info.user}` : ''}`),
+  const box = el('div', { id: 'empty' }, el('h1', null, `${info.festive && info.festive.wish || `Good ${part}`}${info.user ? `, ${info.user}` : ''}`),
     el('p', null, info.wake ? 'Type a message, or say \u201CJunior\u201D and what you want. You can do that without opening this panel.' : 'Type a message below, or press the microphone and speak.'));
-  box.append(el('div.tries', null, ...['What is on my schedule today?', 'Check how my laptop is doing', 'Play chess with me', 'Be my home screen'].map((t) => el('button', { type: 'button', onclick: () => ask(t) }, t))));
+  box.append(el('div.tries', null, ...['What is on my schedule today?', 'Check how my laptop is doing', 'Play chess with me', (info.festive && SONGS[info.festive.look]) || 'Be my home screen'].map((t) => el('button', { type: 'button', onclick: () => ask(t) }, t))));
   if (info.hotkey) box.append(el('p.quiet', null, el('kbd', null, info.hotkey), ' opens and closes this panel.'));
   if (api() && api().history) box.append(el('button.link', { type: 'button', onclick: earlier }, 'Show earlier messages'));
   $('thread').append(box);
@@ -311,7 +312,7 @@ window.junior = {
       case 'level': him.voice(e.v); break;
       case 'state': setState(e.state, e.text); break;
       case 'config':
-        Object.assign(info, e); if (e.theme) { store.set('theme', e.theme); theme(); } document.body.classList.toggle('opaque', info.transparent === false); placeholder();
+        Object.assign(info, e); if ('festive' in e) { const look = (e.festive && e.festive.look) || ''; document.documentElement.dataset.look = look; him.dress(look); } if (e.theme) { store.set('theme', e.theme); theme(); } document.body.classList.toggle('opaque', info.transparent === false); placeholder();
         if ($('empty')) { $('empty').remove(); welcome(); }
         break;
       case 'hearing': hearing(e.text); break;

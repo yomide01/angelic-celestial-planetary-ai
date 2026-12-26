@@ -86,6 +86,54 @@ void main(){
   gl_FragColor = vec4(c, back > 0. ? 1. : max(max(g.r, g.g), g.b));
 }`;
 
+// ── special days (jarvis/festive.py says which): his resting colours, what falls or flies, and a string of lights along the top ──
+const DRESS = {          // his light, the second light; the colours of what flies; what it is; how much of it; a string of lights
+  christmas: [[0.42, 1.00, 0.66], [1.00, 0.42, 0.30], [[1.0, .25, .22], [.25, .95, .45], [1.0, .78, .30], [.45, .75, 1.0]], 1, 150, true],
+  newyear:   [[1.00, 0.84, 0.46], [0.62, 0.86, 1.00], [[1.0, .80, .35], [.40, .85, 1.0], [1.0, .45, .75], [.75, 1.0, .60]], 5, 760, true],
+  love:      [[1.00, 0.46, 0.64], [1.00, 0.80, 0.74], [[1.0, .25, .45], [1.0, .50, .65], [1.0, .72, .78], [.95, .30, .60]], 2, 34, false],
+  easter:    [[1.00, 0.92, 0.66], [0.80, 0.72, 1.00], [[1.0, .72, .82], [1.0, .93, .80], [.80, .72, 1.0], [1.0, .85, .60]], 3, 60, false],
+  nigeria:   [[0.32, 1.00, 0.56], [0.92, 1.00, 0.95], [[.15, .90, .42], [.95, 1.0, .97], [.15, .90, .42], [.95, 1.0, .97]], 4, 110, false],
+  eid:       [[0.40, 0.96, 0.80], [1.00, 0.86, 0.48], [[1.0, .84, .42], [.55, 1.0, .85], [1.0, .93, .70], [1.0, .84, .42]], 6, 70, false],
+  birthday:  [[1.00, 0.52, 0.84], [1.00, 0.86, 0.42], [[1.0, .35, .65], [1.0, .82, .30], [.35, .80, 1.0], [.55, 1.0, .60]], 4, 130, true],
+  family:    [[1.00, 0.70, 0.62], [1.00, 0.90, 0.74], [[1.0, .62, .60], [1.0, .90, .78], [1.0, .78, .45], [1.0, .70, .75]], 3, 60, false],
+};
+// one point of light each, as everything here: snow 1, hearts that rise 2, petals 3, confetti 4, fireworks 5, stars and new moons 6
+const FALL_V = `
+attribute vec4 a; attribute float i; uniform vec2 res; uniform vec3 pal[4]; uniform float t, px, kind, dim; varying vec4 col; varying vec4 how;
+float h(float x){ return fract(sin(x*127.1)*43758.5453); }
+void main(){
+  float near = .3 + .7*a.z*a.z, pick = floor(a.w*3.999), s, l; vec2 p; how = vec4(kind, a.w*6.2832 + t*(a.x-.5)*2.4, 1., a.w);
+  vec3 c = pick < .5 ? pal[0] : pick < 1.5 ? pal[1] : pick < 2.5 ? pal[2] : pal[3];
+  if (kind < 1.5) { p = vec2(a.x + .022*sin(t*(.25+a.w*.4) + a.w*40.), fract(a.y + t*(.012+.030*near))); s = 3. + 9.*near*near; l = .32 + .60*near; c = mix(vec3(.80,.92,1.), c, step(.90, a.y)*.7); }
+  else if (kind < 2.5) { float y = fract(a.y + t*(.016+.020*near)); p = vec2(a.x + .02*sin(t*.5 + a.w*30.), 1.05 - y*1.1); s = 9. + 20.*near; l = (.18 + .45*near)*sin(3.1416*y); how.y = .30*sin(t*.7 + a.w*20.); }
+  else if (kind < 3.5) { p = vec2(fract(a.x + t*.008*near) + .035*sin(t*.45 + a.w*30.), fract(a.y + t*(.014+.020*near))); s = 7. + 12.*near; l = .20 + .42*near; how.z = .35 + .65*abs(sin(t*.8 + a.x*30.)); }
+  else if (kind < 4.5) { p = vec2(a.x + .025*sin(t*.9 + a.w*30.), fract(a.y + t*(.030+.045*near))); s = 6. + 9.*near; l = .28 + .50*near; how.z = .15 + .85*abs(sin(t*2.2*(.5+a.z) + a.x*30.)); }
+  else if (kind < 5.5) {                                         // seven rockets that take turns; each grain knows its own
+    float b = floor(i*7.), w = t/5.2 + b/7., k = fract(w), n = floor(w) + b*17., e = 1. - pow(1. - k, 3.), an = a.x*6.2832, v = (.35 + .65*sqrt(a.y))*(.75 + .5*h(n+3.));
+    vec2 at = vec2(.08 + .84*h(n), .10 + .34*h(n+1.)); p = at + vec2(cos(an), sin(an))*v*e*.17*vec2(res.y/res.x, 1.) + vec2(0., .10*k*k);
+    float q = floor(h(n+2.)*3.999); c = q < .5 ? pal[0] : q < 1.5 ? pal[1] : q < 2.5 ? pal[2] : pal[3]; c = mix(vec3(1.), c, smoothstep(0., .25, k));
+    s = 4.2 + 3.*(1.-k); l = 1.35*pow(1. - k, 1.3)*(.65 + .35*sin(t*22. + a.w*60.))*smoothstep(0., .06, k);
+  }
+  else { p = vec2(a.x, fract(a.y + t*.004*near)); s = 5. + 13.*near*near; l = (.25 + .55*near)*(.55 + .45*sin(t*(.6+a.w) + a.x*50.)); how.y = -.35; }
+  gl_Position = vec4(p*vec2(2.,-2.) + vec2(-1.,1.), 0., 1.); gl_PointSize = s*px; col = vec4(c*l*dim, 0.);
+}`;
+const FALL_F = `
+precision mediump float; varying vec4 col; varying vec4 how;
+void main(){
+  vec2 d = gl_PointCoord*2.-1.; float r = length(d), s = sin(how.y), c = cos(how.y), l; vec2 q = vec2(d.x*c - d.y*s, d.x*s + d.y*c);
+  if (how.x < 1.5 || (how.x > 4.5 && how.x < 5.5)) { l = max(0., 1.-r*r); l *= l; }
+  else if (how.x < 2.5) { vec2 p = vec2(q.x, -q.y)*1.32 + vec2(0., .06); float u = 1.2*p.y - .92*sqrt(abs(p.x)), f = p.x*p.x + u*u; l = smoothstep(1., .82, f)*(.62 + .38*smoothstep(.9, .1, f)); }  else if (how.x < 2.5) { vec2 p = vec2(q.x*1.25, -q.y*1.25 + .15); float a = p.x*p.x + p.y*p.y - .62; float f = a*a*a - p.x*p.x*p.y*p.y*p.y; l = smoothstep(.03, -.05, f)*(.55 + .45*smoothstep(-.02, -.2, f)); }
+  else if (how.x < 3.5) { vec2 p = vec2(q.x/(.62*how.z), q.y); float w = 1. - abs(p.y); l = smoothstep(1., .55, abs(p.x)/max(.01, sqrt(max(0., w))*1.05))*step(0., w)*(.65 + .35*p.y); }
+  else if (how.x < 4.5) { vec2 p = abs(vec2(q.x/how.z, q.y*1.7)); l = smoothstep(.72, .58, max(p.x, p.y))*(.55 + .45*how.z); }
+  else if (how.w < .16) l = smoothstep(.86, .74, r)*smoothstep(.64, .78, length(q - vec2(.36, -.06)));                  // a new moon
+  else { vec2 p = abs(d); l = max(0., 1.-r)*(.06/(p.x*p.y*9. + .06)); }
+  gl_FragColor = col*l;
+}`;
+const LAMP_V = `attribute vec4 a; uniform vec2 res; uniform vec3 pal[4]; uniform float t, px, dim; varying vec3 c; varying float bulb;
+void main(){ float k = mod(a.z, 4.); c = k < .5 ? pal[0] : k < 1.5 ? pal[1] : k < 2.5 ? pal[2] : pal[3]; bulb = a.w; c *= dim*(.62 + .38*sin(t*1.7 + a.z*2.1)); gl_Position = vec4(a.xy/res*vec2(2.,-2.) + vec2(-1.,1.), 0., 1.); gl_PointSize = 26.*px; }`;
+const LAMP_F = `precision mediump float; varying vec3 c; varying float bulb; uniform float wire; void main(){ if (wire > .5) { gl_FragColor = vec4(.10,.16,.15,0.); return; } if (bulb < .5) discard;
+  vec2 d = gl_PointCoord*2.-1.; float r = length(d), core = smoothstep(.27, .17, length(d*vec2(1.25, .95))); gl_FragColor = vec4(c*core + vec3(.5)*core*smoothstep(.16, 0., length(d + vec2(.05,.07))) + c*.42*exp(-r*r*5.)*step(r, 1.), 0.); }`;
+
 class Cosmos {
   // stars: how many he is made of; far: how many behind him; clouds: a sky of its own (home screen) or see-through (panel)
   constructor(canvas, { stars = 7000, far = 900, clouds = true, dim = 1, most = 30 } = {}) {
@@ -111,7 +159,7 @@ class Cosmos {
       return { p, u, at: (n) => g.getAttribLocation(p, n) };
     };
     const buffer = (data) => { const b = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, b); g.bufferData(g.ARRAY_BUFFER, new Float32Array(data), g.STATIC_DRAW); return b; };
-    this.star = make(STAR_V, STAR_F); this.ring = make(RING_V, RING_F); this.cloud = make(QUAD_V, CLOUD_F); this.back = make(QUAD_V, BACK_F);
+    this.star = make(STAR_V, STAR_F); this.ring = make(RING_V, RING_F); this.cloud = make(QUAD_V, CLOUD_F); this.back = make(QUAD_V, BACK_F); this.fall = make(FALL_V, FALL_F); this.lamp = make(LAMP_V, LAMP_F); this.lamps = null;
     const N = Math.max(this.n, this.far), pts = []; for (let k = 0; k < N; k++) pts.push(Math.random(), Math.random(), Math.random(), Math.random(), ((k * 0.61803398875) % 1));
     this.points = buffer(pts); this.quad = buffer([-1, -1, 3, -1, -1, 3]);
     const line = [], ticks = []; for (let k = 0; k <= 180; k++) line.push(k / 180, 0); for (let k = 0; k < 120; k++) ticks.push(k / 120, 0.018, k / 120, k % 10 ? 0.036 : 0.062);
@@ -125,6 +173,8 @@ class Cosmos {
   // where he is, in the page's own pixels; he glides there (now = at once)
   place(x, y, R, now = false) { this.to = [x, y, R]; if (now || !this.R) [this.x, this.y, this.R] = this.to; }
   set(state) { if (HUES[state] && state !== this.state) { this.state = state; if (state === 'thinking' || state === 'listening') this.pulse(); } }
+  // what day it is: his resting colours, and what falls or flies ('' = an ordinary day)
+  dress(look) { const d = DRESS[look] || null; if (d === this.day) return; this.day = d; this.festive = 0; if (d) this.pulse(); }
   voice(v) { this.v = Math.max(0, Math.min(1, +v || 0)); }
   readings(cpu, ram, power) { this.want = [cpu, ram, power].map((v) => Math.max(0, Math.min(1, v || 0))); }
   pulse() { this.wave = 0.001; }
@@ -132,13 +182,14 @@ class Cosmos {
   show(on) { this.on = on; cancelAnimationFrame(this.raf); this.raf = 0; if (on) { this.last = 0; this.go(); } }
   go() { this.raf = requestAnimationFrame((now) => { if (!this.on) return; const gap = now - this.last; if (gap >= 1000 / this.most - 3) { this.step(Math.min(0.1, this.last ? gap / 1000 : 0.033)); this.last = now; } this.go(); }); }
   step(dt) {
-    const s = this.state, [a, b, sp] = HUES[s], k = 1 - Math.exp(-dt * 2.6), near = (x, y, q = k) => x + (y - x) * q;
+    const s = this.state, sp = HUES[s][2], [a, b] = this.day && s === 'idle' ? this.day : HUES[s], k = 1 - Math.exp(-dt * 2.6), near = (x, y, q = k) => x + (y - x) * q;
     if (this.still) { dt *= 0.15; }
     this.t += dt; this.born = Math.min(1, this.born + dt / 2.6); this.speed = near(this.speed, sp); this.spin += dt * this.speed;
     for (let i = 0; i < 3; i++) { this.shape[i] = near(this.shape[i], SHAPE[s][i]); this.c1[i] = near(this.c1[i], a[i]); this.c2[i] = near(this.c2[i], b[i]); this.part[i] = near(this.part[i], this.want[i], k * 0.6); }
     for (let i = 0; i < 2; i++) this.eye[i] = near(this.eye[i], this.look[i], k * 0.6);
     const talk = s === 'listening' || s === 'speaking'; this.level = near(this.level, talk ? this.v : 0, 1 - Math.exp(-dt * 14)); this.talk = near(this.talk, s === 'speaking' ? 1 : -0.6);
     if (this.to) { const q = 1 - Math.exp(-dt * 5); this.x = near(this.x, this.to[0], q); this.y = near(this.y, this.to[1], q); this.R = near(this.R, this.to[2], q); }
+    if (this.day) this.festive = Math.min(1, (this.festive || 0) + dt / 3);
     if (this.wave) { this.wave += dt / 1.5; if (this.wave >= 1) this.wave = 0; }
     this.draw();
   }
@@ -172,6 +223,26 @@ class Cosmos {
       g.bindBuffer(g.ARRAY_BUFFER, this.line); g.vertexAttribPointer(at, 2, g.FLOAT, false, 0, 0); g.drawArrays(g.LINE_STRIP, 0, 181);
       if (R > 60) { g.bindBuffer(g.ARRAY_BUFFER, this.ticks); g.vertexAttribPointer(at, 2, g.FLOAT, false, 0, 0); g.drawArrays(g.LINES, 0, 240); }
     });
+    if (this.day) this.celebrate(W, H, r);
+  }
+  celebrate(W, H, r) {
+    const g = this.g, [, , colours, kind, many, lights] = this.day, pal = this.pal && this.pal.of === colours ? this.pal : Object.assign(new Float32Array(colours.flat()), { of: colours }); this.pal = pal;
+    const p = this.fall, u = p.u, a = p.at('a'), i = p.at('i'), small = this.clouds ? 1 : 0.62;
+    g.useProgram(p.p); g.bindBuffer(g.ARRAY_BUFFER, this.points); g.enableVertexAttribArray(a); g.vertexAttribPointer(a, 4, g.FLOAT, false, 20, 0);
+    if (i >= 0) { g.enableVertexAttribArray(i); g.vertexAttribPointer(i, 1, g.FLOAT, false, 20, 16); }
+    g.uniform2f(u.res, W, H); g.uniform3fv(u['pal[0]'], pal); g.uniform1f(u.t, this.t); g.uniform1f(u.px, r * (this.clouds ? 1 : 0.8)); g.uniform1f(u.kind, kind); g.uniform1f(u.dim, this.festive * (this.clouds ? 0.9 : 0.42));
+    g.drawArrays(g.POINTS, 0, Math.min(this.n, Math.round(many * small)));
+    if (i >= 0 && i !== a) g.disableVertexAttribArray(i);
+    if (!lights || !this.clouds) return;
+    if (!this.lamps || this.lampW !== W || this.lampR !== r) {              // the string: swags from nail to nail, a lamp every few steps
+      const pts = [], swags = Math.max(3, Math.round(W / r / 230)), steps = 32; let lamp = 0;
+      for (let s = 0; s < swags; s++) for (let k = 0; k < steps; k++) { const x = k / steps, on = k % 8 === 4; pts.push((s + x) / swags * W, (3 + 4 * x * (1 - x) * 20) * r, on ? lamp++ : 0, on ? 1 : 0); }
+      pts.push(W, 3 * r, 0, 0); if (this.lamps) g.deleteBuffer(this.lamps);
+      this.lamps = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, this.lamps); g.bufferData(g.ARRAY_BUFFER, new Float32Array(pts), g.STATIC_DRAW); this.lampN = pts.length / 4; this.lampW = W; this.lampR = r;
+    }
+    const q = this.lamp, v = q.u, at = q.at('a'); g.useProgram(q.p); g.bindBuffer(g.ARRAY_BUFFER, this.lamps); g.enableVertexAttribArray(at); g.vertexAttribPointer(at, 4, g.FLOAT, false, 0, 0);
+    g.uniform2f(v.res, W, H); g.uniform3fv(v['pal[0]'], pal); g.uniform1f(v.t, this.t); g.uniform1f(v.px, r); g.uniform1f(v.dim, this.festive);
+    g.uniform1f(v.wire, 1); g.drawArrays(g.LINE_STRIP, 0, this.lampN); g.uniform1f(v.wire, 0); g.drawArrays(g.POINTS, 0, this.lampN);
   }
 }
 

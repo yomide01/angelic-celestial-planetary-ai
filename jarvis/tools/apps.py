@@ -12,7 +12,7 @@ import psutil
 
 from ..core import runtime
 from ..util import run_powershell
-from . import ask_if, tool
+from . import ask_if, request_of, tool
 
 _start_apps: list[dict] | None = None
 _start_apps_at = 0.0
@@ -258,13 +258,22 @@ def _end(procs: list[psutil.Process]) -> None:
 
 @tool("close_app", "Close one of the USER's applications by name or window title (e.g. chrome, notepad, "
       "spotify, Films & TV). It closes the normal way, so an app with unsaved work asks about saving: then tell the "
-      "user. force=true only if they say to discard the work. Not for your own browser (`browser` hide).",
+      "user. force=true only if they say to discard the work. Not for your own browser (`browser` hide), and never for yourself: "
+      "\"switch yourself off\", \"close your application\" is `self_control` quit.",
       {"name": {"type": "string"}, "force": {"type": "boolean"}}, ["name"],
       confirm=lambda a, ctx: ask_if(ctx, "ask_before_closing_apps", f"Close {a.get('name')}?"))
 def close_app(ctx, name: str, force: bool = False):
     import ctypes
 
+    from .. import leave
     from ..core import runtime
+    asked = request_of(ctx)
+    act = leave.asked(asked)
+    if leave.is_me(name) or act:                         # they mean HIM; the app in front has nothing to do with it
+        from .selftools import self_control
+        return self_control(ctx, act or "quit")
+    if not leave.named(name, asked):
+        return f"Error: nothing was closed. The user didn't ask to close {name}. If the job really needs it, ask them first."
     if re.search(r"\b(your|ur|junior'?s?|own)\b.*\bbrowser\b|^browser$", name, re.I):
         from ..browser_pane import current_browser
         b = current_browser()

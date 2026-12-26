@@ -13,6 +13,8 @@ from __future__ import annotations
 import datetime
 import re
 
+from . import festive
+
 POLITE = re.compile(r"^\W*(?:(?:please|junior|hey|hi|ok(?:ay)?|so|now|um+|uh+|can you|could you|would you|will you|"
                     r"help me(?: to)?|i want you to|i need you to|just|kindly|quickly|tell me|do you know|"
                     r"let me know|i said|i mean|abeg|pls|plz|oya|biko|i want to know)\b\W*)+", re.I)
@@ -147,6 +149,42 @@ def _hello(run, m):
     h = datetime.datetime.now().hour
     day = "Good morning" if 4 <= h < 12 else "Good afternoon" if 12 <= h < 17 else "Good evening"
     return random.choice((f"{day}. What do you need?", "Hello. What are we doing?", "I'm here. What do you need?"))
+
+
+_SOME_DAY = r"christ?mas|xmas|new ?year'?s?|valentine'?s?|easter|independence|eid|sallah|birthday"
+_NEXT_DAY = re.compile(r"\W*(?:junior\W+)?(?:(?:what(?:'s| is)|which is|when(?:'s| is)) (?:the )?next (?:public )?(?:holiday|celebration|festival|special day)|(?:is|are) (?:today|there) (?:a |any )?(?:public )?(?:holiday|special day)s?(?: today| coming(?: up)?| soon)?|"
+                       r"what (?:day|holiday|celebration) is (?:it )?(?:being )?(?:celebrated )?today)\W*", re.I)
+_DRESS = re.compile(rf"\W*(?:junior\W+)?(?:please )?(?:(?P<off>(?:turn|switch) off|remove|stop|take (?:off|down)|disable)|(?P<on>(?:turn|switch) (?:back )?on|enable|bring back|put (?:on|up|back))|(?P<show>show(?: me)?|let me see|preview|try(?: on)?|wear|test))"
+                    rf" (?:all )?(?:the |your |my |a |an )*(?:(?P<day>{_SOME_DAY})(?: day|'?s eve)? )?(?:holiday |festive |festival |seasonal |celebration )?(?:looks?|themes?|decorations?|mode|dress|outfit|lights|effects?|style|design)(?: off| on| again)?(?: please)?\W*", re.I)
+
+
+def _next_day(run, m):
+    day = festive.for_him(run.ctx.memory.vault.facts.copy().values()) if getattr(run.ctx, "memory", None) else festive.for_him()
+    if not day:
+        n = festive.coming(within=120)[:1]
+        return f"Today is an ordinary day. The next one is {n[0][0]}, in {n[0][1]} days." if n else None
+    return re.sub(r"\bthe user's own\b|\bthe user's\b", "your", day[:1].upper() + day[1:])
+
+
+def _dress(run, m):
+    """"Turn off the Christmas look", "show me the Valentine look"."""
+    hud = run.ctx.extra.get("hud")
+    if not hasattr(hud, "try_look"):
+        return None
+    look = festive.look_for(m.group("day") or "")
+    if m.group("off"):
+        if not (m.group("day") or re.search(r"holiday|festive|festival|season|celebrat|decoration", m.string, re.I)):
+            return None                                    # ("turn off the lights" is about something else)
+        hud.set_festive(False)
+        return "Done. I'll stay in my everyday look, special day or not. Say \"turn on the festive look\" to bring it back."
+    if look and m.group("show"):
+        hud.try_look(look)
+        return f"This is my {festive.SAMPLE[look][0].replace('Your birthday', 'birthday')} look. It goes back by itself in a minute."
+    if not (look or re.search(r"holiday|festive|festival|season|celebrat|decoration", m.string, re.I)):
+        return None
+    hud.set_festive(True)
+    now = hud.festive
+    return f"Done. I'm dressed for {now['name']}." if now and now["look"] else "Done. I'll dress up when the next special day comes."
 
 
 def _here(run, m):
@@ -686,40 +724,24 @@ class _Match:
     """A regex match where the group `t` also covers its alternative `t2`."""
 
     def __init__(self, m):
-        self.m = m
+        self.m, self.string = m, m.string
 
     def group(self, name):
         d = self.m.groupdict()
         return next((d[n] for n in (name, name + "2", name + "3") if d.get(n) is not None), None)
 
 
-_SELF_QUIT = re.compile(
-    r"^\W*(?:(?:hey|hi|ok(?:ay)?|please|abeg|now|so|alright)\W+)*(?:junior\W+)?(?:please\W+)?"
-    r"(?:(?:close|shut ?down|turn off|switch off|quit|exit|stop|end)\s+yourself|"
-    r"(?:quit|exit|close|shut ?down)\s+(?:junior|aat junior))"
-    r"(?:\W+(?:please|now|junior|for me|abeg|for today|for now|for the day|for the night))*"
-    r"(?:[.!?\n;]|(?:\s+(?:because|since|i\s+(?:no longer|don'?t)\s+need|for\s+the\s+(?:day|night)|for\s+today|until|thanks|thank you)\b).*|\W*$)",
-    re.I,
-)
-_SELF_RESTART = re.compile(
-    r"^\W*(?:(?:hey|hi|ok(?:ay)?|please|abeg|now|so|alright)\W+)*(?:junior\W+)?(?:please\W+)?"
-    r"(?:restart|reboot|relaunch|reload)\s+(?:yourself|junior|aat junior)"
-    r"(?:\W+(?:please|now|junior|for me|abeg))*"
-    r"(?:[.!?\n;].*|\W*$)",
-    re.I,
-)
-_NEG_EXIT = re.compile(r"\b(?:don'?t|do not|never|not)\b[^.?!]{0,20}\b(?:close|quit|exit|shut|turn|restart|reboot)\b", re.I)
-
-
 def _asks_self_exit(text: str) -> str:
-    t = (text or "").strip()
-    if not t or _NEG_EXIT.search(t):
-        return ""
-    if _SELF_QUIT.match(t):
-        return "quit"
-    if _SELF_RESTART.match(t):
-        return "restart"
-    return ""
+    from . import leave
+    return leave.asked(text)
+
+
+def _meant_him(run, m):
+    """"Not Claude, I mean Junior": he goes, if the last thing you wanted was to have something closed."""
+    from . import leave
+    db, me = run.ctx.extra.get("taskdb"), run.ctx.extra.get("task_id")
+    before = [t["request"] for t in (db.recent_tasks(4) if db else []) if t and t["id"] != me and t["request"] != run.text][:1]
+    return run("self_control", {"action": "quit"}) if before and leave.meant_me(run.text, before[0]) else None
 
 
 def _self_exit(run, m):
@@ -739,7 +761,10 @@ def find(text: str):
         return None
     if _asks_self_exit(text):
         return _self_exit, _Match(re.match(r"", ""))
-    for pat, fn in ((_HELLO, _hello), (_THERE, _here)):
+    from . import leave
+    if leave.meant_me(text, "close"):
+        return _meant_him, _Match(re.match(r"", ""))
+    for pat, fn in ((_HELLO, _hello), (_THERE, _here), (festive.GREETS, lambda run, m: festive.answer(m.group("wish"))), (_NEXT_DAY, _next_day), (_DRESS, _dress)):
         m = pat.fullmatch(text or "")
         if m:
             return fn, _Match(m)

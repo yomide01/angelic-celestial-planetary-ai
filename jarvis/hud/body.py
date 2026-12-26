@@ -21,6 +21,7 @@ from ctypes import wintypes as wt
 
 import numpy as np
 
+from .. import festive
 from . import dances, pixel, spirit
 
 log = logging.getLogger("junior.body")
@@ -532,7 +533,8 @@ class Body:
         ease = 1 - math.exp(-dt * 4)
         asleep = a.posture == "sleep"
         danced = "dance " + dances.family(a.song["style"]) if a.gesture == "dance" and a.song else ""
-        want = spirit.TINTS.get(self.colour or danced or ("sleep" if asleep else LOOKS.get(a.gesture, "")), spirit.TINTS[""])
+        doing = self.colour or danced or ("sleep" if asleep else LOOKS.get(a.gesture, ""))
+        want = festive.LOOKS[self.look.festive][0] if self.look.festive and not doing else spirit.TINTS.get(doing, spirit.TINTS[""])
         turning = max(abs(c - w) for c, w in zip(self.tint, want, strict=True)) > 4
         self.tint = [c + (w - c) * ease for c, w in zip(self.tint, want, strict=True)]
         wings = a.wings if a.gesture == "dance" else 1.0 if a.gesture in ("celebrate", "stretch", "guard", "fight", "loop", "spin", "flex") else 0.12 if a.gesture in ("scared", "hide") else 0.85 if moving or a.gesture in ("wave", "point") else 0.3 if asleep else 0.62

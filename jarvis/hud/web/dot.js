@@ -8,6 +8,11 @@
 //
 // Light on the laptop: glass and galaxy are small pictures made once (again only when the colour changes); a frame is a few
 // drawImage calls and thin lines. 30 frames a second at work, 12 at rest, none after a while of rest or when hidden.
+const DAYS = {                                                             // his resting colours on special days (jarvis/festive.py)
+  christmas: [[80, 220, 140], [225, 70, 70], [255, 205, 100]], newyear: [[255, 205, 100], [90, 170, 235], [255, 130, 200]], love: [[255, 100, 145], [215, 70, 130], [255, 185, 195]],
+  easter: [[245, 215, 140], [180, 150, 245], [255, 185, 210]], nigeria: [[60, 205, 110], [30, 140, 75], [235, 255, 240]], eid: [[90, 215, 180], [45, 135, 125], [255, 215, 120]],
+  birthday: [[255, 120, 195], [165, 105, 235], [255, 210, 95]], family: [[255, 170, 150], [215, 115, 125], [255, 220, 150]],
+};
 const PALETTES = {
   idle:      [[76, 180, 200], [70, 120, 190], [60, 200, 170]],
   listening: [[64, 156, 235], [40, 205, 225], [90, 125, 230]],
@@ -341,6 +346,7 @@ function frame() {
 }
 
 // ── when to draw ──
+const PLAINLY = PALETTES.idle;
 let running = false, timer = 0, asked = 0, gone = false;   // gone: the window is hidden, whatever the page thinks
 function next(gap, from) {
   const wait = gap - (performance.now() - from) - 9;                    // (the browser's own step is up to 16 ms)
@@ -366,7 +372,7 @@ window.junior = {
       if (state !== 'speaking') song = false;
       if (state !== 'speaking' && state !== 'listening') level = 0;
       cv.title = TITLES[state] || 'Junior: click to type';
-    } else if (e.type === 'config') document.body.classList.toggle('opaque', e.transparent === false);
+    } else if (e.type === 'config') { document.body.classList.toggle('opaque', e.transparent === false); if ('festive' in e) PALETTES.idle = (e.festive && DAYS[e.festive.look]) || PLAINLY; }
     else if (e.type === 'appear') { vis = unfold = 0; gone = false; }   // fade in gently, and the rings open out
     else if (e.type === 'tool') tool = true;              // (these are not sent yet; the orb is ready for them)
     else if (e.type === 'tool_done') tool = false;
@@ -394,5 +400,5 @@ wake();
 
 window.addEventListener('pywebviewready', async () => {
   const info = await api().ready();
-  document.body.classList.toggle('opaque', info.transparent === false);
+  window.junior.onEvent(Object.assign({ type: 'config' }, info));
 });

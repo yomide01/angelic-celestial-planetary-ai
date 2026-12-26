@@ -79,6 +79,7 @@ _YEAR = r"(?:,?\s+(20\d\d))?\b"
 MONTH_DAY = re.compile(rf"\b{_MONTH}\.?\s+(?:the\s+)?(\d{{1,2}})(?:st|nd|rd|th)?(?!\d|:|\s*[ap]m\b){_YEAR}")            # "december 25"
 DAY_MONTH = re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?\s+{_MONTH}\b\.?{_YEAR}")                                # "25th of december 2026"
 FEASTS = ((r"\bchristmas eve\b", 12, 24), (r"\bboxing day\b", 12, 26), (r"\b(?:christmas|xmas)\b", 12, 25),
+          (r"\bvalentine'?s?\b|\bval(?:'s)? day\b", 2, 14), (r"\bindependence day\b", 10, 1), (r"\bchildren'?s day\b", 5, 27), (r"\bdemocracy day\b", 6, 12), (r"\bworkers'? day\b", 5, 1),
           (r"\bnew year'?s? eve\b", 12, 31), (r"\bnew year\b|\bnew year'?s day\b", 1, 1))
 
 
@@ -98,6 +99,11 @@ def _named(t: str, now: datetime) -> datetime | None:
     for words, month, day in FEASTS:
         if re.search(words, t):
             return _next(day, month, now)
+    if re.search(r"\beaster\b", t):
+        from ..festive import easter
+        plus = timedelta(days=1 if "monday" in t else 0)
+        d = datetime.combine(easter(now.year), datetime.min.time()) + plus
+        return d if d.date() >= now.date() else datetime.combine(easter(now.year + 1), datetime.min.time()) + plus
     m = re.search(r"\bthe (\d{1,2})(?:st|nd|rd|th)\b", t)
     if m and 1 <= int(m[1]) <= 31:
         d = datetime.combine(now.date(), datetime.min.time())

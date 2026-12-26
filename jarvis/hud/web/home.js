@@ -4,7 +4,7 @@
 const WORDS = { idle: '', listening: 'I\u2019m listening', thinking: 'Working on it', speaking: '', asking: 'I need your answer', error: 'Something went wrong' };
 const him = new Cosmos($('sky'), { stars: 11000, far: 1100, clouds: true });
 const past = { cpu: [], ram: [], net: [] }, gauges = {};
-let state = 'idle', user = '', fade = 0, moved = 0;
+let state = 'idle', user = '', fade = 0, moved = 0, feast = null;
 const plain = (t) => String(t || '').replace(/```[\s\S]*?```/g, ' (code in the chat) ').replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[*_`#>|]/g, '').trim();
 
 function place(now) { const w = innerWidth, h = innerHeight; him.place(w / 2, h * 0.385, Math.min(h * 0.235, w * 0.15), now); }
@@ -13,7 +13,11 @@ function tick() {
   $('hm').textContent = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }); $('sec').textContent = String(d.getSeconds()).padStart(2, '0');
   $('date').textContent = d.toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
 }
-function hello() { const h = new Date().getHours(); return `Good ${h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening'}${user ? `, ${user}` : ''}`; }
+function dress(f) {           // a special day: its name under the date, its colours, and what falls
+  feast = f && f.look ? f : null; him.dress(feast ? feast.look : ''); document.documentElement.dataset.look = feast ? feast.look : '';
+  $('feast').textContent = feast ? feast.name : ''; $('feast').hidden = !feast;
+}
+function hello() { if (feast && feast.wish) return `${feast.wish}${user ? `, ${user}` : ''}`; const h = new Date().getHours(); return `Good ${h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening'}${user ? `, ${user}` : ''}`; }
 function setState(s, text) {
   state = s; document.body.dataset.state = s; him.set(s);
   const quiet = s === 'idle' && !$('answer').textContent && !$('said').textContent;
@@ -73,7 +77,7 @@ for (const t of ['dragover', 'drop']) document.addEventListener(t, (e) => e.prev
 window.junior = {
   onEvent(e) {
     switch (e.type) {
-      case 'config': user = e.user || user; if (state === 'idle') setState('idle'); break;
+      case 'config': user = e.user || user; if ('festive' in e) dress(e.festive); if (state === 'idle') setState('idle'); break;
       case 'state': setState(e.state, e.text); break;
       case 'level': him.voice(e.v); break;
       case 'you': said(e.text); break;

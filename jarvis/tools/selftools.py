@@ -180,13 +180,24 @@ def my_manner(ctx, accent: str = "", call_them: str = "", brain: str = "", show:
       {"action": {"type": "string", "enum": ["quit", "restart"]}}, ["action"], group="self")
 def self_control(ctx, action: str):
     import threading
+    import time
+
+    def when_said(go):
+        """He finishes his goodbye first (it is fetched and spoken after this answer)."""
+        voice, end, heard = getattr(hud, "speaker", None), time.time() + 10, False
+        while voice is not None and time.time() < end:
+            time.sleep(0.2)
+            heard |= bool(voice.speaking)
+            if not voice.speaking and (heard or time.time() > end - 6):
+                break
+        go()
     hud = ctx.extra.get("hud")
     if hud is None:
         return "I am running without the HUD window here, so there is no background assistant window to close."
     if action == "quit":
-        threading.Timer(2.0, hud.quit).start()
+        threading.Thread(target=when_said, args=(hud.quit,), daemon=True).start()
         return "Closing myself down now. Have a good rest."
     if action == "restart":
-        threading.Timer(2.0, lambda: hud.restart("you asked me to restart")).start()
+        threading.Thread(target=when_said, args=(lambda: hud.restart("you asked me to restart"),), daemon=True).start()
         return "Restarting myself now. I'll be right back."
     return "Error: action must be 'quit' or 'restart'."

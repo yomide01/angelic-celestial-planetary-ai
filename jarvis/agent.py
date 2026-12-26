@@ -460,6 +460,13 @@ class Agent:
             parts.append("The user can choose your brain by saying so: \"use your local brain\", \"switch to Gemini\", \"go back to automatic\". So never say it can't be done.")
         now = datetime.datetime.now().astimezone()
         parts.append(f"Now: {now:%A %d %B %Y, %H:%M %Z}." + ("" if small else f" Laptop: {self.laptop_summary}"))
+        from . import festive
+        try:
+            day = festive.for_him(self.memory.vault.facts.copy().values())
+        except Exception:
+            day = ""
+        if day:
+            parts.append(day)
         owner = self.ctx.extra.get("owner_present")
         if owner and not small:
             parts.append(f"Your camera recognised your owner at {owner}.")

@@ -16,6 +16,15 @@
   --bad: #ff8375; --bad-soft: #3a1c1a; --warn: #ffb648; --add: #0f2d24; --add2: #1f5a46; --del: #371a1b; --del2: #6d3330; --sel: #1d5470;
   --hk: #7cc0ff; --hs: #f0ab86; --hn: #8fe0a8; --hc: #7a93a1; --hf: #ecd78c; --hy: #6fe0d6; --ht: #ff9c92; --ha: #d8c884; --hx: #ffb26b;
 }
+/* special days (jarvis/festive.py): only the lights change, never the colours that mean something */
+:root[data-theme=dark][data-look=christmas] { --accent: #8ff0b8; --accent-soft: #0b2c1e; --gold: #ff9a86; --ice: #8ff0b8; }
+:root[data-theme=dark][data-look=newyear] { --accent: #ffd98a; --accent-soft: #2c2410; --gold: #ffd98a; --ice: #9fdcff; }
+:root[data-theme=dark][data-look=love] { --accent: #ff9fba; --accent-soft: #331522; --gold: #ff9fba; --ice: #ffc4d2; }
+:root[data-theme=dark][data-look=easter] { --accent: #f3dfa4; --accent-soft: #2a2514; --gold: #f3dfa4; --ice: #d5c6ff; }
+:root[data-theme=dark][data-look=nigeria] { --accent: #7df0a8; --accent-soft: #0b2c1a; --gold: #7df0a8; --ice: #c9f7da; }
+:root[data-theme=dark][data-look=eid] { --accent: #8cecd2; --accent-soft: #0b2b25; --gold: #ffdd8c; --ice: #8cecd2; }
+:root[data-theme=dark][data-look=birthday] { --accent: #ffa6da; --accent-soft: #33142a; --gold: #ffd873; --ice: #ffa6da; }
+:root[data-theme=dark][data-look=family] { --accent: #ffc0ae; --accent-soft: #321c17; --gold: #ffdca0; --ice: #ffc0ae; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; font: 14px/1.55 var(--ui); color: var(--text); -webkit-font-smoothing: auto; }

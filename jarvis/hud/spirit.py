@@ -13,6 +13,7 @@ import math
 import cv2
 import numpy as np
 
+from .. import festive
 from . import dances
 from .pixel import CX, FLOOR, FORE, ORB_Y, UPPER, H, W, joint
 
@@ -81,6 +82,7 @@ _FOLD = 0.03 + 0.10 * _SV
 _ORBITS = ((1.38, 0.30, -0.46), (1.84, 0.24, -0.20))                                         # the orb's rings: how wide, how round they look, where they lean
 # The halo is an atom over his head: three rings, each with an electron, that turn round a small nucleus the way planets go round a sun
 _ATOM = tuple((i * 2 * math.pi / 3, r, speed) for i, (r, speed) in enumerate(((9.2, 2.3), (8.4, -2.9), (8.8, 1.8))))      # where it leans first, how wide, how fast its electron goes
+_HEART = np.array([x + 1j * y for x, y in ((0, 1.1), (-0.95, 0.1), (-1.0, -0.45), (-0.55, -0.85), (0, -0.4), (0.55, -0.85), (1.0, -0.45), (0.95, 0.1))])
 _LEAN, _SEEN = 0.42, 0.16                                                                     # how steep the rings are; how far we look down on them
 _RA = np.linspace(0, 2 * np.pi, 40, endpoint=False)
 
@@ -96,6 +98,7 @@ def ring(i: int, a, t: float):
 
 
 class Spirit:
+    festive = ""                  # the look of a special day (festive.LOOKS): coloured electrons, and something that falls or rises round him
     N = {"head": 330, "body": 330, "robe": 1000, "arm": 110, "wing": 560, "halo": 90, "motes": 80}
 
     def __init__(self):
@@ -454,12 +457,33 @@ class Spirit:
                 self._line(out, px, o + q, _ink(_mix(tint, NIGHT, 0.12), 0.60 if front else 0.40), 0.75)
                 self._line(out, px, o + q, _ink(_mix(WHITE, tint, 0.30), 0.95 if front else 0.60), 0.32)
             a = t * speed
+            tint = festive.LOOKS[self.festive][1][i] if self.festive else tint
             z, near = ring(i, np.array([a]), t)
             if near[0] * side > 0 or front and near[0] == 0:
                 e, big = o + complex(z[0]), 0.95 + 0.30 * float(near[0])      # an electron is bigger when it is on our side
                 self._blob(out, px, e.real, e.imag, big * 1.7, big * 1.7, tint, 0.6, 0.8)
                 self._ball(out, px, e, big, _ink(_mix(tint, NIGHT, 0.12)))
                 self._ball(out, px, e, big * 0.7, _ink(WHITE))
+
+    def _feast(self, out, at: dict, px: int, t: float):
+        """What a special day lets fall round him: snow, petals, confetti; hearts and sparks go up."""
+        cx, cy = at["chest"]
+        r, q, up = self.phase, self.size, self.festive in ("love", "newyear", "eid")
+        for i, colour in enumerate(festive.LOOKS[self.festive][1]):
+            at_ = slice(i * 14, i * 14 + 14)
+            a, b, c = r[at_] / 6.283, q[at_], self.pace[at_]
+            k = (b + t * (0.035 + 0.035 * c)) % 1
+            x, y = cx + (a - 0.5) * 62 + np.sin(t * (0.5 + b) + a * 20) * 2.2, cy + ((0.5 - k) if up else (k - 0.5)) * 66
+            light = np.sin(np.pi * k) * (0.45 + 0.55 * b)
+            if self.festive == "love":
+                for u, v, w, p in zip(x[:5].tolist(), y[:5].tolist(), light[:5].tolist(), b[:5].tolist(), strict=True):
+                    big, z = 0.9 + 0.9 * p, complex(u, v)
+                    if w > 0.15 and 2 < u < W - 2 and 2 < v < H - 2:
+                        self._shape(out, px, z + _HEART * big, _ink(colour, 0.9 * w))
+                continue
+            if self.festive == "christmas" and i:                            # (snow is white; a few flakes catch the lights)
+                colour = (255, 255, 255) if i == 1 else colour
+            self._dots(out, px, x, y, light, colour, max(2, round(px * 0.8)))
 
     def _face(self, out, p: dict, at: dict, px: int, tint, t: float):
         o, turned, yaw, turn = complex(*at["face"]), complex(*at["head"]), p["yaw"], abs(p["yaw"])
@@ -770,6 +794,8 @@ class Spirit:
         out = self._figure(p, at, px, tint, t, level)
         self._dust(out, x, y, light, k, px, tint)
         self._glow(out, px, tint)
+        if self.festive:
+            self._feast(out, at, px, t)
         if screen:
             self._screen(out, p, at, px, tint, t)
         if light_as:
