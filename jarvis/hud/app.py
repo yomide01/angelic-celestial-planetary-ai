@@ -819,8 +819,9 @@ class Hud:
         self.update_dot()
 
     def _he_shows(self) -> bool:
+        from .blueprint import is_open as map_open
         active = self.state in ACTIVE
-        if self.home.shown:                               # he is the whole home screen: a second one of him flying about is one too many
+        if self.home.shown or map_open():                 # he is the whole home screen (or the map of himself): a second one of him flying about is one too many
             return False
         if self._was_active and not active:               # his answer is out: he doesn't vanish on the last word
             self.visit_until = max(self.visit_until, time.time() + 4)
@@ -831,7 +832,7 @@ class Hud:
         """The face shows unless the laptop is locked, Junior is working on the screen, or you hid it.
         When idle it's a faint little orb that also steps aside while you're busy in another app or a
         full-screen app; when Junior listens, thinks or speaks it grows into the full face."""
-        from . import winutil
+        from . import blueprint, winutil
         if not self.hwnd_dot or not self.face_anchor:
             return
         with self._face_lock:
@@ -846,7 +847,7 @@ class Hud:
             centered = self.centered and not self.panel_open
             out_of_your_way = ((self.fullscreen or self.user_busy or self.keeps_away()) and not active and not self.panel_open
                                and not centered)
-            want = not (self.locked or self.stealth or self.user_hid_dot or out_of_your_way or self.home.shown)
+            want = not (self.locked or self.stealth or self.user_hid_dot or out_of_your_way or self.home.shown or blueprint.is_open())
             big = want and (active or centered) and not self.panel_open
             mode = (big, centered)
             if want and (mode != self._face_mode or not self.dot_shown):
@@ -1103,6 +1104,8 @@ class Hud:
             return
         self.stealth = True
         self._panel_before_stealth = self.panel_open
+        from . import blueprint
+        blueprint.close()                        # he has to see your screen, not the map of himself
         if self.panel_open:
             self.hide_panel(instant=True)
         self.update_dot()

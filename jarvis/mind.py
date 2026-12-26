@@ -16,7 +16,14 @@ _NAMED = re.compile(_LEAD + rf"(?:(?:switch|change|move|set|go)\b(?: over)?(?: (
 _MAP = re.compile(_LEAD + r"(?:(?:show|open|bring up|display|draw|let me see|pull up|give me|see|view)\b(?: me)?(?: up)? (?:a |an |the )?(?:full |whole |complete |entire )?(?:view |picture |map |diagram |chart )?(?:of )?)"
                   r"(?:(?:your|junior'?s|his) (?:own )?(?:\w+ ){0,3}?(?:architecture|work ?flow|system map|inner workings|blueprint|insides?|internals?|system design|system diagram|structure|brain map)\b.*"
                   r"|(?:how you work|how you are built|the inside of you)(?: inside| internally)?)" + r"(?:\W+(?:on (?:the |my )?(?:screen|laptop)(?: screen)?|in full(?: view| screen)?|full ?screen|please|now))*\W*$", re.I)
-_MAP_OFF = re.compile(_LEAD + r"(?:close|hide|remove|take away|exit)\b (?:the |your )?(?:system )?(?:map|architecture|work ?flow|blueprint|diagram)" + _END, re.I)
+# ...and said in any other way ("your workflow, let me see it", "join me your live work flow on the screen"): his own workings are named, and nothing is to be made
+_INNER = r"(?:(?:work|walk)[ -]?(?:flow|floor|float)s?|architectures?|inner workings?|internal workings?|blueprints?|system (?:map|design|diagram|structure)|brain map|internals|insides)"
+_HIS = re.compile(rf"\b(?:(?:your|you're|ur|junior'?s?|his)\b(?: own)?(?:[ ,]+(?!(?:my|the|this|that|for|of|in|on|to|and|project|code|website|app)\b)[\w'-]+){{0,5}}?|live(?: ai| system| internal)*|ai (?:internal |system )+) *{_INNER}\b(?! (?:lectures?|videos?|course|lessons?|class|songs?|show|news|jobs?|firm)\b)|"
+                  r"\bhow (?:do )?you (?:really |actually )?(?:work|think|function|are built)(?: on the)? ?(?:inside|internally|under the hood|behind the scenes?|live)\b", re.I)
+_NOT_HIS = re.compile(rf"\b(?:build|create|write|design|make|fix|improve|update|upgrade|change|edit|draft|automate|delete|save|send|push|commit|github|git|n8n|zapier|yaml|word|pdf|power ?point|document)\b|"
+                      rf"\b{_INNER} (?:for|of|in|to) (?:my|the|this|a|an|our)\b(?! (?:full|whole|big|screen|laptop))|\bmy (?:\w+ ){{0,2}}{_INNER}", re.I)
+_MAP_OFF = re.compile(_LEAD + r"(?:close|hide|remove|take away|exit|leave)\b (?:the |your |this |that )?(?:live |system |ai )*(?:map|architecture|work ?flow|blueprint|diagram)(?: (?:view|screen|map|page))?" + _END, re.I)
+_IT_OFF = re.compile(_LEAD + r"(?:(?:close|hide|remove|exit|leave)(?: (?:it|this|that|the (?:screen|page|window|view)))?|go back|i'?ve seen (?:it|enough))" + _END, re.I)
 
 
 _MAKES = re.compile(r"\b(?:gemini|gemma|groq|nemo ?tron|nvidia|gpt|oss|qwen|llama|open ?router|kimi|deep ?seek|mistral|glm|minimax|samba ?nova|helium|hydrogen)\b", re.I)
@@ -44,9 +51,14 @@ def parse(text: str) -> tuple[str, str] | None:
     t = (text or "").strip()
     if not t or len(t) > 140:
         return None
+    if _IT_OFF.match(t):                           # "close it" with the map in front means the map
+        from .hud import blueprint
+        return ("map off", "") if blueprint.is_open() else None
     for what, p in (("map off", _MAP_OFF), ("map", _MAP), ("auto", _AUTO), ("local", _LOCAL), ("other", _OTHER)):
-        if p.match(t):
+        if p.match(t) and not (what == "map" and _NOT_HIS.search(t)):
             return what, ""
+    if _HIS.search(t) and not _NOT_HIS.search(t):
+        return "map", ""
     m = _NAMED.match(t)
     if not m:
         return None
@@ -71,10 +83,10 @@ def answer(hud, router, text: str, nice) -> str | None:
             hud.agent and hud.agent._now.clear()
     if what == "map":
         from .hud import blueprint
-        return "Here is how I work inside, live. Press Esc to close it." if blueprint.show(hud) else None
+        return "This is how I work, live. Give me a job and watch it go through. Press Esc to close it." if blueprint.show(hud) else None
     if what == "map off":
         from .hud import blueprint
-        return "Closed." if blueprint.close() else None
+        return "Closed." if blueprint.close() else "It is closed already." if re.search(rf"{_INNER}|\byour\b", text, re.I) or time.time() - blueprint.closed_at < 600 else None
     if what == "auto":
         pin("")
         return "I choose the best brain for each job myself again."

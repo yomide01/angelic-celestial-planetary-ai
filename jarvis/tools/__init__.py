@@ -158,7 +158,7 @@ GROUPS = {
              "voice learning, quitting or restarting yourself",
              r"\b(my day|been (doing|working)|(seen|read|saw|noticed) (on )?(my|the) screen|on my screen|unfinished|abandon\w*|left off|"
              r"was i (doing|working)|did i do|how long (have|did) i|leave me alone|disturb|interrupt\w*|be quiet|quiet mode|"
-             r"yourself|(close|quit|exit|shut ?down|restart|reboot) (yourself|junior)|accents?|(speak|talk) (like|in)|(ai |your )?(brain|model)s?|architecture|address me|call me|"
+             r"yourself|(close|quit|exit|shut ?down|restart|reboot) (yourself|junior)|accents?|(speak|talk) (like|in)|(ai |your )?(brain|model)s?|architecture|work ?flow|inner workings|address me|call me|"
              r"(british|american|nigerian) (english|voice)|your (skills?|status|brains?|memory|voice|ears|lessons?|rules?)|create a skill|new skill|forget (that|my|about)|"
              r"learn my|(recogni[sz]e|learn|know|hear|listen to|forget)\b.{0,40}\bvoice|stop listening|start listening|remember (this|that) rule|teach yourself)\b"),
 }

@@ -60,11 +60,26 @@ class Verdict:
 TEAM = re.compile(r"\b(?:your|the|a|some|several|\d|two|three|four|five) (?:team|swarm|(?:sub ?-?)?agents?|workers?|helpers?)\b|\bsub-?agents?\b|\bswarm\b", re.I)
 
 
+# "How many files are in Downloads, and which are the biggest? Then tell me the free space": only questions, however many. Looking
+# up and answering is all there is to it (as a plan of six steps it took 50 s and three models on 2026-12-26).
+_ASKS = re.compile(r"^\W*(?:(?:hey|ok(?:ay)?|so|and|please|junior|sir)\W+)*(?:how|what(?:'?s)?|which|who(?:'?s)?|when|where(?:'?s)?|why|is|are|am|was|were|do|does|did|has|have|"
+                   r"(?:can|could|will) you (?:please )?(?:tell|show|say)|tell me|let me know|show me (?:how|what|which|where))\b", re.I)
+_DOES = re.compile(r"\b(?:open|create|write|send|download|install|uninstall|move|copy|rename|delete|remove|save|close|book|fill|upload|email|schedule|remind|draw|fix|commit|push|"
+                   r"reply|share|export|convert|organi[sz]e|clean|build|make|edit|change|turn|switch|start|stop|run|play|put|add|type|click|go to|post|order|buy|report|document|"
+                   r"spreadsheet|research|investigate|compare)\b", re.I)
+
+
+def only_asks(text: str) -> bool:
+    return bool(_ASKS.match(text or "")) and not _DOES.search(text) and len(text.split()) <= 60
+
+
 def needs_plan(text: str, groups: set[str] | frozenset = frozenset()) -> bool:
     """Multi-step requests get a plan; quick commands and questions don't (planning costs a model call)."""
     t = (text or "").strip()
     words = len(t.split())
     if words < 7:
+        return False
+    if only_asks(t):
         return False
     if TEAM.search(t) and not _BUILD.search(t):
         return False             # you said who does it and how: the jobs are the plan
@@ -153,7 +168,8 @@ Reply with ONLY a JSON object:
 - ok = true only if the evidence shows the request was achieved. Reading/answering requests are ok when the
   reply answers the question from tool results.
 - If not ok, "problems" says concretely what is missing or wrong, so it can be fixed (one or two sentences).
-- If the reply claims something the actions don't show, that is a problem.
+- If the reply claims something the actions don't show, that is a problem. But a result marked "[shortened for you only...]" was
+  complete for the agent: that you can't see the rest of it is never a problem.
 - If the request says HOW to do it (right-click, by hand, in a certain app) and it was done another way, that is a
   problem unless the reply openly says so.
 - If there's no plan, return "steps": []."""
@@ -348,6 +364,26 @@ def plain_facts(request: str, actions: list[dict], answer: str) -> tuple[str, st
     return facts, " ".join(problems)
 
 
+CUT = "[shortened for you only, the agent read all of it]"
+
+
+def evidence(actions: list[dict], room: int = 9000) -> tuple[list[str], bool]:
+    """The actions and what they returned, for the checker, and whether anything had to be shortened. (With 300 characters each, correct
+    answers about a long list were called "not done", because the checker had never seen the rest of the list.)"""
+    acts, lines, cut = actions[-25:], [], False
+    each = max(300, min(3500, room // max(1, len(acts))))
+    for a in acts:
+        res, most = (a.get("result") or "").replace("\n", " | "), 4000 if a["tool"] == "subagents" else each
+        if len(res) > most:
+            res, cut = res[:most] + f" {CUT}", True
+        cut |= CUT in res
+        lines.append(f"- {a['tool']} {a.get('args', '')[:160]} -> {a['status']} -> {res}")
+    return lines, cut
+
+
+_ONLY_CUT = re.compile(r"\b(?:cut (?:off|short)|truncat\w*|shortened|not (?:fully|completely) (?:shown|displayed|visible))\b", re.I)
+
+
 def verify(router, request: str, steps: list[dict], actions: list[dict], answer: str, exclude_model: str = "",
            cancel=None) -> Verdict:
     facts, wrong = plain_facts(request, actions, answer)
@@ -357,10 +393,7 @@ def verify(router, request: str, steps: list[dict], actions: list[dict], answer:
     if proven(steps, actions):
         log.info("checked by code: ok")
         return Verdict(ok=True, steps=[], brain="code", checked=True)
-    lines = []
-    for a in actions[-25:]:
-        res = (a.get("result") or "").replace("\n", " ")
-        lines.append(f"- {a['tool']} {a.get('args', '')[:160]} -> {a['status']} -> {res[:4000 if a['tool'] == 'subagents' else 300]}")
+    lines, cut = evidence(actions)
     prompt = VERIFIER.format(request=request[:1500], plan=plan_text(steps) if steps else "(no plan)",
                              actions="\n".join(lines) or "(none)", answer=answer[:1500],
                              state=facts + "\n" + (final_state(actions) or "(no app windows were used)"))
@@ -400,6 +433,9 @@ def verify(router, request: str, steps: list[dict], actions: list[dict], answer:
         said = {x.get("idx"): x["text"] for x in steps}
         data["problems"] = str(data.get("problems") or "").strip() or (
             "Not really done: " + "; ".join(f"step {i} ({str(said.get(i, ''))[:110]})" for i in bad) + ".")
+    if not ok and cut and not bad and _ONLY_CUT.search(str(data.get("problems") or "")):      # it couldn't see everything: that says nothing about the work
+        log.info("verifier %s only missed the shortened part", brain.model)
+        return Verdict(brain=brain.model or "")
     log.info("verified by %s: %s %s", brain.model, "ok" if ok else "NOT ok", (data.get("problems") or "")[:200])
     return Verdict(ok=ok, problems=str(data.get("problems") or "")[:600], steps=st, brain=brain.model or "",
                    checked=True)

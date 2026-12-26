@@ -28,9 +28,10 @@ BENCH_FILE = DATA / "model_bench.json"
 
 # (model id pattern, scores). First match wins. Unknown models get DEFAULT.
 PRIORS: list[tuple[str, dict]] = [
-    (r"gemini-4-(helium|hydrogen)", dict(planner=9, executor=9, coder=8.5, verifier=9, vision=9, fast=7)),
     (r"gemini-3\.[6-9]-flash$", dict(planner=8, executor=8, coder=7.5, verifier=8, vision=8, fast=8)),
+    (r"gemini-3-flash", dict(planner=7.5, executor=7.5, coder=7.5, verifier=7.5, vision=8, fast=8)),
     (r"gemini-3\.5-flash$", dict(planner=7.5, executor=7.5, coder=7, verifier=7.5, vision=8, fast=8)),
+    (r"gemini-3\.5-flash-lite", dict(planner=5.5, executor=8, coder=7, verifier=6, vision=8, fast=9.5)),    # first of all in the tests of 2026-12-26
     (r"gemini-.*flash-lite", dict(planner=5.5, executor=6, coder=5, verifier=6, vision=7, fast=9.5)),
     (r"gemini-2\.5-flash", dict(planner=6.5, executor=6.5, coder=6, verifier=6.5, vision=7, fast=7)),
     (r"gpt-oss-120b", dict(planner=8, executor=7.5, coder=8, verifier=8, vision=0, fast=8.5)),

@@ -28,7 +28,7 @@ They are tried in this order. You need one key at least; the first four together
 | **main**: NVIDIA | nemotron-3-nano-omni, then nemotron-3.5-super-vl | <https://build.nvidia.com> | Winner of my test of all free models; about 3 s a step, no daily limit seen. Not used for pictures. |
 | **backup-1**: Groq | gpt-oss-120b, then qwen3.8-27b | <https://console.groq.com/keys> | Very fast; 100 requests a day per model, 8,000 tokens a minute. Also turns your voice into text (Whisper). |
 | **backup-2**: OpenRouter | particle-1, then nemotron-3.5-super-vl | <https://openrouter.ai/keys> | 50 requests a day for the whole account. |
-| **backup-3**: Google Gemini | gemini-4-helium, gemini-4-hydrogen, then the Flash models | <https://aistudio.google.com/apikey> | His eyes. Helium and Hydrogen allow 20 requests a day; every Flash model adds its own allowance. |
+| **backup-3**: Google Gemini | gemini-3.5-flash-lite, then 3.8, 3.6, 3 Flash and 3.1 Flash-Lite | <https://aistudio.google.com/apikey> | His eyes. 3.5 Flash-Lite won the latest test: 1.5 s a step, 500 requests a day. The bigger ones allow only 20 a day each. |
 | **backup-4**: SambaNova (optional) | gemma-4-31B | <https://cloud.sambanova.ai> | Off until its key is there; 20 requests a day. |
 | **offline** | Qwen3.5-4B on this laptop | no key | Without internet, when everything online is used up, or when you say "use your local brain". Simple jobs, slowly. |
 
@@ -56,6 +56,8 @@ Keys live only in `.env` on this laptop. Never share that file.
   has something for you, or you talk to him. "Keep me company" keeps him there; "hide while I work" sends him off again. He never appears while he
   is your home screen.
 - **Colours:** blue = listening, purple or gold = working, teal = speaking, amber = needs you, red = problem.
+- **His workflow, live:** "show me your live workflow" fills the screen with how he works: the job he is on, step by step, the brains and what each has left,
+  his tools and memory. "Close it" or Esc ends it.
 - **Panel:** "make your panel light / dark / auto".
 - **Special days:** Christmas, New Year, Valentine's, Easter, the Eids, Independence Day, Mother's and Father's Day and birthdays he knows change his
   colours and effects, and he says the day's wish once. "Show me your New Year look", "turn off the festive look", "what's the next holiday?".

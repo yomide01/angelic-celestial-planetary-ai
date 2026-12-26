@@ -22,6 +22,11 @@ def redact(text) -> str:
     return _redact(text).encode("utf-8", "replace").decode("utf-8")
 
 
+def kept(text: str, most: int = 4000) -> str:
+    """As much of a result as the record holds; where it was cut is said, so nobody takes the rest for missing."""
+    return text if len(text) <= most else text[:most] + " [shortened for you only, the agent read all of it]"
+
+
 _TASK_COLS = ("id", "created", "updated", "request", "kind", "status", "goal", "result", "voice", "verified")
 _UPDATABLE_TASK_COLS = frozenset({"updated", "request", "kind", "status", "goal", "result", "voice", "verified"})
 
@@ -164,7 +169,7 @@ class TaskDB:
                 "VALUES (?,?,?,?,?,?,?,?,?)",
                 (task_id or 0, step_idx, time.time(), tool,
                  json.dumps(redact_args(args), ensure_ascii=False, default=str).encode("utf-8", "replace").decode("utf-8")[:1500], tier, status,
-                 redact(result)[:600], round(seconds, 2)))
+                 kept(redact(result)), round(seconds, 2)))
             self.db.commit()
             return cur.lastrowid
 

@@ -49,7 +49,7 @@ def plan(ctx, steps: list):
 
 
 _LOOKING = re.compile(r"\W*(confirm|check|verify|report|record|read|note|tell|make sure|review|inspect|look|answer|"
-                      r"summari[sz]e|give|list|describe|capture)\b", re.I)    # steps that may need no action of their own
+                      r"summari[sz]e|give|list|describe|capture|rank|compare|count|identify|determine|decide|calculate|compute|work out|state|present|explain)\b", re.I)    # steps that may need no action of their own
 
 
 _COMMON = frozenset("open switch look locate identify analyze analyse draw drawing check using with that this from into then "

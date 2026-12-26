@@ -128,7 +128,7 @@ Get-WinEvent -FilterHashtable @{LogName='System','Application'; Level=1,2; Start
     "sleep_history": ("when the laptop slept, woke up, started and shut down", {}, r"""
 $n = @{1='woke up'; 42='went to sleep'; 6005='started'; 6006='shut down'; 6008='was cut off suddenly before this'; 41='restarted without shutting down properly'}
 Get-WinEvent -FilterHashtable @{LogName='System'; Id=1,41,42,6005,6006,6008; StartTime=(Get-Date).AddDays(-4)} -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match $(if ($_.Id -eq 1) {'Power-Troubleshooter'} elseif ($_.Id -in 41,42) {'Kernel-Power'} else {'EventLog'}) } | Select-Object -First 25 | ForEach-Object { "$($_.TimeCreated.ToString('ddd d MMM HH:mm'))  $($n[[int]$_.Id])" }"""),
-    "virus_scan": ("Windows Defender quick scan, or scan one file or folder", {"path": "file or folder; empty = quick scan"}, r"""
+    "virus_scan": ("STARTS a new Windows Defender scan (minutes) of the laptop, or of one file or folder; whether the antivirus is on: health_check", {"path": "file or folder; empty = quick scan"}, r"""
 $c = Get-ChildItem "$env:ProgramData\Microsoft\Windows Defender\Platform\*\MpCmdRun.exe","$env:ProgramFiles\Windows Defender\MpCmdRun.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
 if (-not $c) { 'Error: Windows Defender is not on this laptop.'; exit }
 if ($o.path -and -not (Test-Path -LiteralPath $o.path)) { "Error: not found: $($o.path)"; exit }

@@ -156,7 +156,7 @@ def laptop_care(ctx, action: str = "report"):
 
 
 @tool("my_manner", "Change how YOU sound, address the user, or think, when they ask (also when their words came out garbled by speech-to-text: \"speak bridge ish\" = British). "
-      "accent: british, american, nigerian. call_them: sir, ma, boss, name. brain: a model's name, local, automatic. show: map = your inner workings, full screen.",
+      "accent: british, american, nigerian. call_them: sir, ma, boss, name. brain: a model's name, local, automatic. show: map = your live workflow / architecture / inner workings on the whole screen (\"show me your workflow\": never describe it in words instead).",
       {"accent": {"type": "string", "enum": ["british", "american", "nigerian"]}, "call_them": {"type": "string"}, "brain": {"type": "string"}, "show": {"type": "string", "enum": ["map"]}}, group="self")
 def my_manner(ctx, accent: str = "", call_them: str = "", brain: str = "", show: str = ""):
     from .. import instant, manners, mind
