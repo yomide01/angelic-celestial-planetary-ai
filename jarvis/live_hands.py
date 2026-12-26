@@ -6,6 +6,9 @@ own controls, then the printed words). Only a thing without any name is clicked 
 
 Every step still goes through tools/computer.py `_one`: the trading guard, no typing in password boxes, and the question before anything
 is sent, bought or deleted for good.
+
+And a step counts as done when its result is there, not when the mouse has clicked: a closed window is gone, an opened one is there, a
+maximised one fills the screen. If a click changed nothing, that is said.
 """
 from __future__ import annotations
 
@@ -127,19 +130,165 @@ def spot(on: str, x=None, y=None, exact: bool = True) -> tuple[int, int, str]:
         return *px, on if kind not in NAMED or not said else said                        # an icon, a picture, a canvas: by sight
 
 
-def _window(s: dict) -> str:
+# ── did it really happen? ──
+def _until(test, most: float) -> bool:
+    """Is it so, now or within this many seconds?"""
+    end = time.time() + most
+    while not test():
+        if time.time() > end:
+            return False
+        runtime.sleep(0.12)
+    return True
+
+
+def _listed(hwnd: int):
+    """That window as it is now; None when it isn't on the screen or in the taskbar any more."""
+    from .env import desktop
+    return next((w for w in desktop.windows() if w.hwnd == hwnd), None)
+
+
+def _in_front(w) -> bool:
+    """Is it the window in front, or is a box of its own there?"""
+    import ctypes
+
+    from .env import desktop
+    return any(v.foreground and (v.hwnd == w.hwnd or ctypes.windll.user32.GetWindow(v.hwnd, 4) == w.hwnd) for v in desktop.windows())
+
+
+def _gone(w, there: set, most: float = 3.0) -> str:
+    """After a window was asked to close: "Done: ..." only when it is gone. there: the windows that were open before."""
+    from .env import desktop
+    if _until(lambda: _listed(w.hwnd) is None, most):
+        return f"Done: closed {w.title[:60]} (checked: it is gone)."
+    asks = next((v.title for v in desktop.windows() if v.pid == w.pid and v.hwnd not in there), "")
+    return (f"Error: {w.title[:60]} is still open. " + (f"It is asking something first ('{asks[:60]}'), probably whether to save changes: tell them, and let them choose."
+            if asks else "It may be asking whether to save changes. Look before you try again; don't just repeat it."))
+
+
+def _in_place(w, where: str) -> bool:
+    """Is the window's corner where that half or quarter of the screen begins? (Its size may differ: some windows can't be made small.)"""
+    from .env import desktop
+    now = _listed(w.hwnd)
+    if now is None or now.minimized:
+        return False
+    mons = desktop.monitors()
+    l, t, r, b = desktop.work_area(mons[now.monitor - 1] if 1 <= now.monitor <= len(mons) else mons[0])
+    fx, fy, _, _ = desktop.PLACES[where]
+    return abs(now.rect[0] - (l + (r - l) * fx)) <= 24 and abs(now.rect[1] - (t + (b - t) * fy)) <= 24
+
+
+def _find(name: str):
+    """The window they mean. File Explorer's windows are called after their folder, and "my browser" is whichever one they use."""
+    from .env import desktop
+    from .everyday import BROWSERS
+    from .tools.apps import EXPLORER, _folder_windows
+    if EXPLORER.fullmatch(name):
+        ids = {w[0] for w in _folder_windows()}
+        w = next((w for w in desktop.windows() if w.hwnd in ids), None)
+        if w is None:
+            raise ValueError("no File Explorer window is open")
+        return w
+    if re.fullmatch(r"\W*(?:(?:the|that|this|my|web|internet)\s+)*browser(?:\s+window)?\W*", name, re.I):
+        w = next((w for w in desktop.windows() if w.process.lower().removesuffix(".exe") in BROWSERS), None)
+        if w is None:
+            raise ValueError("none of their browsers is open")
+        return w
+    return desktop.find_window(name)
+
+
+def _front() -> int:
+    import ctypes
+    return ctypes.windll.user32.GetForegroundWindow()
+
+
+def _shut(w) -> str:
+    """Closing a window the way its X does, by a message to that window alone: quick, and in a trading terminal no key or click is involved."""
+    from .env import desktop
+    there = {v.hwnd for v in desktop.windows()}
+    desktop.window_action(w, "close")
+    return _gone(w, there)
+
+
+def _window(ctx, s: dict) -> str:
     from .env import desktop
     where = str(s.get("where") or "focus").lower().replace("-", "_").replace(" ", "_")
     where = {"snap_left": "left", "snap_right": "right", "maximise": "maximize", "minimise": "minimize", "full": "maximize", "front": "focus"}.get(where, where)
+    name = str(s.get("name") or s.get("on") or "")
     if where == "side_by_side" or s.get("names"):
-        return desktop.arrange([str(n) for n in s.get("names") or []]) if s.get("names") else "Error: give names = the windows, 2 to 4."
-    return "Done: " + desktop.window_action(desktop.find_window(str(s.get("name") or s.get("on") or "")), where)
+        if not s.get("names"):
+            return "Error: give names = the windows, 2 to 4."
+        out = desktop.arrange([str(n) for n in s["names"]])
+        hidden = [str(n) for n in s["names"][:4] if desktop.find_window(str(n)).minimized]
+        return f"Error: {', '.join(hidden)} is still minimised, so they aren't side by side." if hidden else out
+    if where == "close" and re.search(r"\b(?:your|junior'?s?|own)\b.*\bbrowser\b", name, re.I):        # his own window isn't in the list of apps
+        from .tools import run_tool
+        out = run_tool("close_app", {"name": name}, ctx)
+        return f"Done: {out}" if out.startswith("Closed") else f"Error: {out}"
+    w = _find(name)
+    title = w.title[:60]
+    if where == "close":
+        there = {v.hwnd for v in desktop.windows()}
+        desktop.window_action(w, where)
+        return _gone(w, there)
+    said = desktop.window_action(w, where)
+    if where == "maximize":
+        ok = _until(lambda: getattr(_listed(w.hwnd), "maximized", False), 1.5)
+    elif where == "minimize":
+        ok = _until(lambda: (_listed(w.hwnd) or w).minimized, 1.5)
+    elif where == "restore":
+        ok = _until(lambda: (v := _listed(w.hwnd)) is not None and not v.minimized and not v.maximized, 1.5)
+    elif where == "focus":
+        ok = _until(lambda: _in_front(w), 1.0)
+    elif where in desktop.PLACES:
+        ok = _until(lambda: _in_place(w, where), 1.5)
+    else:
+        return "Done: " + said
+    how = {"maximize": "maximised", "minimize": "minimised", "restore": "back at its normal size", "focus": "in front"}.get(where, f"at the {where.replace('_', ' ')}")
+    if ok:
+        return f"Done: {title} is {how} now."
+    return f"Error: {title} is not {how}: Windows or the app didn't do it. Don't just repeat it; look first, and tell them if it can't be done."
+
+
+def _shows(title: str, name: str) -> bool:
+    """Does a window's title speak of this app, file or site? ("https://www.bbc.com/news" and "BBC News - Google Chrome")"""
+    from .env import desktop
+    t = desktop._clean_title(title)
+    key = re.sub(r"^(?:https?://)?(?:www\.)?", "", name.strip().lower())
+    key = key.split("/")[0].split(".")[0] if SITE.fullmatch(name.strip()) else re.split(r"[\\/]", key)[-1]
+    return len(key) >= 3 and key in t
+
+
+def _opened(name: str, before: list, out: str) -> str:
+    """"Opened" counts when there is something to see: a new window, another one in front, or a page or title that changed."""
+    from .env import desktop
+    from .everyday import BROWSERS
+    was, front = {w.hwnd: w.title for w in before}, next((w.hwnd for w in before if w.foreground), 0)
+    site = SITE.fullmatch(name.strip()) is not None
+
+    def there() -> bool:
+        now = desktop.windows()
+        if any(w.hwnd not in was for w in now):
+            return True
+        head = next((w for w in now if w.foreground), None)
+        if head is None:
+            return False
+        browser = head.process.lower().removesuffix(".exe") in BROWSERS
+        if site:
+            return browser and (head.hwnd != front or head.title != was.get(head.hwnd) or _shows(head.title, name))
+        return head.hwnd != front or _shows(head.title, name)
+    if _until(there, 6.0):
+        return f"Done: {out}"
+    if site and any(w.foreground and w.process.lower().removesuffix(".exe") in BROWSERS for w in desktop.windows()):
+        return f"Done: {out} The browser is in front, but I couldn't see its page change: check that it is the right one."
+    return f"Error: I started {name[:60]}, but no window of it has come up. It may still be loading: look again before you try once more, and don't say it is open."
 
 
 def _open(ctx, name: str) -> str:
+    from .env import desktop
     from .tools import run_tool
     if not name:
         return "Error: say what to open (name)."
+    before = desktop.windows()
     if SITE.fullmatch(name.strip()):
         out = run_tool("open_target", {"target": name if "://" in name else f"https://{name}"}, ctx)
     else:
@@ -149,7 +298,13 @@ def _open(ctx, name: str) -> str:
     if out.startswith(("Error", "Refused", "I couldn't", "The user said no", "Stopped", "Not found")):
         return out if not out.startswith("Not found") else f"Error: {out}"
     _ready()
-    return f"Done: {out}"
+    if "already open" in out:                   # it was there: is it really in front now?
+        shown = re.search(r"in front now \((['\"])(.*)\1\)", out)
+        w = next((w for w in desktop.windows() if shown and w.title == shown[2]), None)
+        if w is None or _until(lambda: _in_front(w), 1.0):
+            return f"Done: {out}"
+        return f"Error: {name[:60]} is open, but Windows didn't let it come to the front."
+    return _opened(name, before, out)
 
 
 def _ready(most: float = 5.0) -> None:
@@ -170,8 +325,47 @@ def _ready(most: float = 5.0) -> None:
         runtime.sleep(0.1)
 
 
+NOTHING = "but nothing on the screen changed"
+HAND_OVER = (" Don't try it another way here. If it is about a chart (opening one, analysing, drawing), hand this over: call `junior` with the whole task, "
+             "your other half does that in MetaTrader and TradingView. Orders are the user's own: never hand over a click on buy, sell or close.")
+
+
+def _refused(out: str) -> str:
+    """The money guard said no in a trading terminal: who can do it then?"""
+    return out + HAND_OVER if re.search(r"^(?:Error: )?(?:Refused in (?:MetaTrader|cTrader|TradingView|NinjaTrader|thinkorswim)|that's the .{3,20} trading terminal)", out) else out
+
+
+def _target():
+    """The window the last step worked in."""
+    from .env import computer as pc
+    t = pc._state.get("target")
+    return _listed(t[0]) if t else None
+
+
+def _checked(ctx, a: dict, closes=None) -> str:
+    """A click or a key, and what came of it. closes(window) -> is this the kind that closes the window it is in?"""
+    from .env import desktop
+    from .tools.computer import _one
+    there, before = {w.hwnd for w in desktop.windows()}, glance()
+    w = _target() if closes else None
+    closing = w is not None and closes(w)
+    out = _one(ctx, a)
+    if not out.startswith("Done"):
+        return out
+    if closing:
+        said = _gone(w, there, 2.5)
+        return f"{out[:-1]}, and {w.title[:60]} is gone." if said.startswith("Done") else said
+    if a["action"] in ("click", "double_click", "right_click") and before is not None and not _until(lambda: not unchanged(before, glance()), 0.7):
+        return f"{out.rstrip('.')}, {NOTHING}."
+    return out
+
+
 def step(ctx, s: dict) -> str:
     """One step. Returns "Done: ..." or why it wasn't done."""
+    return _refused(_step(ctx, s))
+
+
+def _step(ctx, s: dict) -> str:
     from .env import computer as pc
     from .env.desktop import DesktopError
     from .tools.computer import _one
@@ -182,10 +376,17 @@ def step(ctx, s: dict) -> str:
         if act == "open":
             return _open(ctx, str(s.get("name") or s.get("on") or s.get("text") or ""))
         if act == "window":
-            return _window(s)
+            return _window(ctx, s)
         if act in ("click", "double_click", "right_click", "hover"):
             x, y, what = spot(str(s.get("on") or ""), s.get("x"), s.get("y"))
-            return _one(ctx, {"action": act, "x": x, "y": y, "sure": True, "label": what if not s.get("on") else str(s["on"]), "seconds": s.get("seconds")})
+            a = {"action": act, "x": x, "y": y, "sure": True, "label": what if not s.get("on") else str(s["on"]), "seconds": s.get("seconds")}
+            if act == "hover":
+                return _one(ctx, a)
+            # the X in the corner of the window, not a "Close" somewhere inside it
+            corner = act == "click" and re.fullmatch(r"(?:the )?(?:close|x|[\u00d7\u2715\u2716])(?: (?:button|window))?", str(s.get("on") or what).strip(), re.I) is not None
+            if corner and (top := _target() or _listed(_front())) is not None and 0 <= top.rect[2] - x < 80 and -8 <= y - top.rect[1] < 34:
+                return _shut(top)
+            return _checked(ctx, a, (lambda w: 0 <= w.rect[2] - x < 80 and -8 <= y - w.rect[1] < 60) if corner else None)
         if act == "type":
             text = str(s.get("text") or "")
             if s.get("on") or s.get("x") is not None:
@@ -219,6 +420,9 @@ def step(ctx, s: dict) -> str:
             a["sure"] = True
         else:
             pc.aim()
+        if act == "key" and str(s.get("keys") or s.get("text") or "").lower().replace(" ", "") == "alt+f4":
+            top = _target() or _listed(_front())
+            return _shut(top) if top is not None else _checked(ctx, a, lambda w: True)
         return _one(ctx, a)
     except DesktopError as e:
         return f"Error: {e}"

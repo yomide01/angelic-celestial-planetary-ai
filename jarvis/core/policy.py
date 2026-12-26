@@ -3,6 +3,8 @@
 The user gave Junior full authority over the laptop, except for destructive things. So closing apps, ending programs,
 installing, changing settings, clicking and coding never ask. The tiers:
   read         looks at things only                                        never asks
+  unclear      a command that isn't on the list of known harmless ones     asks (a yes covers the same sort
+               (core/shellsafe.py): a script, a one-liner, an overwrite    of command for the rest of the job)
   change       anything that can be undone (deleting to the Recycle Bin,   never asks
                replacing a file: the old one is kept in data/undo)
   destructive  can't be undone: permanent deletes, formatting, wiping,     asks
@@ -10,6 +12,9 @@ installing, changing settings, clicking and coding never ask. The tiers:
                something nobody asked to be closed
   external     speaks to other people in the user's name: sends, posts     asks
   financial    orders, payments, money movement                            always asks (trading itself is off by default)
+
+Once a job has read text from outside (a page, a mail, a document), core/trust.py asks about more. What starts with Windows or a
+terminal by itself always asks.
 
 Which tiers ask is set in config.yaml -> policy.ask_for. Some things are refused outright, whatever the tier:
 writing or deleting inside Windows, Program Files or Junior's own program files, and anything that would kill
@@ -197,6 +202,7 @@ class Decision:
     tier: str
     ask: str | None = None      # question to ask the user first (None = go ahead)
     refuse: str | None = None   # a reason to refuse outright
+    grant: str = ""             # a yes also covers later calls with this key, in this job
 
 
 def _protected_roots() -> list[Path]:
@@ -223,7 +229,7 @@ def secret_file(path: Path | None) -> bool:
         (ROOT / ".env").resolve(),
         *((d / n).resolve() for d in (DATA, ROOT / "data") for n in (
             "google_token.json", "google_client.json", "control.token", "mcp.json",
-            "memory.key", "memory.vault", "voice_mem.key", "voice_mem.vault",
+            "memory.key", "memory.vault", "private.key", "private.spare.key", "voice_mem.key", "voice_mem.vault",
         )),
     }
     if p in secrets_set:
@@ -239,17 +245,29 @@ def secret_file(path: Path | None) -> bool:
     return False
 
 
+_AUTOSTART = re.compile(r"\\start menu\\programs\\startup(\\|$)|\\(windows)?powershell\\([^\\]*profile\.ps1|modules\\)|\\\.ssh(\\|$)|\\\.git\\(hooks\\|config$)|"
+                        r"\\\.(gitconfig|bashrc|bash_profile|profile|zshrc|npmrc|condarc)$|\\microsoft\\(word\\startup|excel\\xlstart|templates\\normal\.dotm|addins)|"
+                        r"\\windowsterminal[^\\]*\\.*settings\.json$|\\\.vscode\\(tasks|settings)\.json$|\\pip\\pip\.ini$|\\(sitecustomize|usercustomize)\.py$", re.I)
+
+
+def starts_by_itself(path: Path | None) -> bool:
+    """A place whose files run, or open doors, without anyone starting them: Startup, a terminal's profile, .ssh, git hooks..."""
+    return path is not None and bool(_AUTOSTART.search(str(path).replace("/", "\\")))
+
+
 def _reaches_inside(cmd: str) -> bool:
     """A command that goes for my control line, my keys, or my memory vault. No request of the user's needs that."""
     from ..config import ROOT
-    if re.search(r"\b47391\b|control\.token|google_(token|client)\.json|mcp\.json|memory\.(key|vault)|voice_mem\.(key|vault)", cmd, re.I):
+    if re.search(r"\b47391\b|control\.token|google_(token|client)\.json|mcp\.json|memory\.(key|vault)|voice_mem\.(key|vault)|private\.(spare\.)?key", cmd, re.I):
         return True
     if re.search(r"(?<![\w.])\.env\b(?!\.(example|sample|template))", cmd, re.I):
         # Block reading Junior's own .env (either via ROOT name or via relative path from CWD)
         if ROOT.name.lower() in cmd.lower():
             return True
         for m in re.finditer(r"(?<![\w.])\.env\b(?!\.(example|sample|template))", cmd, re.I):
-            before = cmd[max(0, m.start() - 60):m.start()]
+            before = cmd[:m.start()]
+            quoted = next((q for q in re.finditer(r"'[^']*'|\"[^\"]*\"", cmd) if q.start() < m.start() < q.end()), None)
+            before = cmd[quoted.start():m.start()] if quoted else re.search(r"\S*$", before).group(0)      # the path itself, however long
             if not re.search(r"[a-zA-Z]:[\\/]|~[\\/]", before):
                 return True
     return False
@@ -278,17 +296,12 @@ def protected(path: Path | None) -> bool:
     for root in _protected_roots():
         if path == root or root in path.parents:
             return True
-    from ..config import DATA
-    data_dir = DATA.resolve()
-    if path == data_dir:
-        return True
-    if data_dir in path.parents:
-        rel_top = path.relative_to(data_dir).parts[0].lower()
-        if rel_top in ("captures", "local", "models", "webview", "junior_browser"):
+    from ..config import DATA, ROOT
+    for data_dir in {DATA.resolve(), (ROOT / "data").resolve()}:       # my memory, settings, connections and records: I keep them myself
+        if path == data_dir:
             return True
-        return (path.suffix.lower() in (".json", ".db", ".token", ".db-wal", ".db-shm", ".vault", ".key", ".backup",
-                                        ".npz", ".log", ".ps1", ".bat", ".cmd", ".exe")
-                or path.name.lower().startswith(("memory.", "voice_mem.")))
+        if data_dir in path.parents:                                   # (what a skill or a chart leaves for the user may be moved or thrown away)
+            return path.relative_to(data_dir).parts[0].lower() not in ("skill_work", "charts", "songs", "video")
     return False
 
 
@@ -339,15 +352,18 @@ def _sends(cmd: str) -> bool:
 
 
 def _shell_tier(cmd: str) -> str:
+    """read / change (known to be harmless) / destructive / external / unclear (none of these for sure)."""
     from ..tools.shell import is_read_only
+    from . import shellsafe
     if is_read_only(cmd):
         return "read"
+    whole = cmd
     cmd = re.sub(r"\bgit\s+rm\s+(-r\s+)?--cached\b", "git untrack", _COMMIT_NOTE.sub(r"\1", cmd), flags=re.I)
     if SHELL_DESTRUCTIVE.search(cmd):
         return "destructive"
     if _sends(cmd):
         return "external"
-    return "change"
+    return "change" if shellsafe.known_safe(whole) else "unclear"
 
 
 def _asked_in_words(cmd: str, said: str) -> str:
@@ -363,8 +379,69 @@ def _asked_in_words(cmd: str, said: str) -> str:
     return cmd
 
 
-def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
-    """`request` is what the user asked for, in their own words: asked for is allowed."""
+def _ends_what_they_named(cmd: str, said: str) -> bool:
+    """"Close Paint" and nothing but stop-process -name mspaint."""
+    m = re.fullmatch(r"\s*(?:stop-process|spps|kill)\s+(?:-name\s+)?['\"]?([\w .+-]+?)['\"]?(?:\s+-force)?(?:\s+-erroraction\s+\w+)?\s*|\s*taskkill(?:\.exe)?(?:\s+/f)?\s+/im\s+['\"]?([\w.+-]+)['\"]?(?:\s+/f)?\s*", cmd, re.I)
+    return bool(m) and _asked_end(m.group(1) or m.group(2), said)
+
+
+def _command(name: str, a: dict, cmd: str, said: str, tainted: bool) -> Decision:
+    """A command that is not refused: does it need a question?"""
+    from . import shellsafe
+    from .redact import names_key_file, only_shows
+    from .trust import WANTS_CODE
+    tier = _shell_tier(cmd)
+    if tier == "destructive" and name == "run_powershell":
+        left = _asked_in_words(cmd, said)
+        if left != cmd:
+            tier = _shell_tier(left)
+            # what is left of "shutdown /s /t 60" is its switches: nothing else, or it is another command
+            tier = "change" if tier == "read" or tier == "unclear" and re.fullmatch(r"[\s/\w.:*'\"-]*", left) and not re.search(r"[;&\n]", cmd) else tier
+    if tier == "read" and tainted and shellsafe.on_the_network(cmd):
+        tier = "unclear"
+    if tier == "unclear" and _ends_what_they_named(cmd, said):
+        tier = "change"
+    where = f" in {a.get('project')}" if a.get("project") else ""
+    if tier in ("read", "change", "unclear") and names_key_file(cmd) and not only_shows(cmd):
+        return Decision("unclear", ask=f"This command goes for a file that holds keys or passwords. Run it{where}?\n  {cmd[:700]}", grant=f"cmd:{a.get('project') or ''}:{cmd.strip()}")
+    if tier in ("destructive", "external"):
+        return Decision(tier, ask=f"Run this command{where}?\n  {cmd[:300]}")
+    if tier != "unclear":
+        return Decision(tier)
+    more = ""
+    if name == "code_run" and shellsafe.project_work(cmd):
+        if WANTS_CODE.search(said) and not tainted:
+            return Decision("change")
+        key, more = f"project:{str(a.get('project') or '').lower()}", f"building and testing {a.get('project') or 'this project'}"
+    else:
+        key, more = shellsafe.kind(cmd)
+    if tainted or not key:                    # then a yes is for this very command, letter for letter
+        key, more = f"cmd:{a.get('project') or ''}:{cmd.strip()}", ""
+    long = f"\n  ... and {len(cmd) - 700} more characters" if len(cmd) > 700 else ""
+    return Decision("unclear", ask=f"Run this command{where}?\n  {cmd[:700]}{long}\n(I can't be sure what it changes, so I'm asking." + (f" A yes also covers {more} for the rest of this job.)" if more else ")"), grant=key)
+
+
+def _file_places(name: str, a: dict) -> list[str]:
+    """Every place this call would write to."""
+    out = [a.get("path"), a.get("destination"), a.get("source") if name == "move_path" else None, a.get("output")]
+    if name == "edit_file":
+        out += [e.get("path") for e in (a.get("edits") if isinstance(a.get("edits"), list) else [a.get("edits")]) if isinstance(e, dict)]
+        out += re.findall(r"^\+\+\+ (?:b/)?([^\t\n]+)", str(a.get("patch") or ""), re.M)
+        if a.get("project"):
+            out = [x if not x or os.path.isabs(str(x)) else os.path.join(str(a["project"]), str(x)) for x in out]
+    return [str(x) for x in out if x]
+
+
+def _own_start(name: str, a: dict) -> Decision | None:
+    for raw in _file_places(name, a):
+        p = _resolve(raw)
+        if starts_by_itself(p) or starts_by_itself(Path("C:\\" + raw.replace("/", "\\").lstrip("\\"))):
+            return Decision("destructive", ask=f"{'Delete' if name == 'delete_path' else 'Change'} {p or raw}? What is there runs by itself, or opens this laptop to others, without anyone starting it.")
+    return None
+
+
+def classify(name: str, args: dict, cfg: dict, request: str = "", tainted: bool = False) -> Decision:
+    """`request` is what the user asked for, in their own words: asked for is allowed. tainted: this job has read text from outside."""
     a, said = args or {}, request or ""
     act = str(a.get("action") or "").lower()
     if name in READ_TOOLS:
@@ -394,6 +471,15 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
             if protected(p):
                 return Decision("destructive", refuse=f"{p} is a protected location (Windows, programs or my own "
                                 "program files); I don't change files there.")
+        own = _own_start(name, a)
+        if own:
+            return own
+        if name in ("copy_path", "move_path"):          # under another name nothing would hide what is in it any more
+            from .redact import key_file
+            to = str(a.get("destination") or "")
+            for raw in filter(None, (x.strip() for x in str(a.get("source") or "").split("|"))):
+                if key_file(raw) and not key_file(to) and os.path.splitext(to)[1]:
+                    return Decision("destructive", ask=f"{'Copy' if name == 'copy_path' else 'Rename'} {raw} to {to}? It holds keys or passwords, and under that name I can't keep them hidden.")
         if name == "delete_path":
             if recyclable(_resolve(str(a.get("path", "")))):
                 return Decision("change")
@@ -404,6 +490,10 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         p = _resolve(str(a["output"]))
         if protected(p):
             return Decision("destructive", refuse=f"{p} is a protected location; I don't write videos there.")
+    if name == "edit_file" and not a.get("undo"):
+        own = _own_start(name, a)
+        if own:
+            return own
     if name == "code_project" and act == "create" and a.get("name"):
         from ..tools.coding import _project
         p = _project(str(a["name"]))
@@ -418,8 +508,8 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
                 p = _resolve(v)
                 if sk not in ("search_inside", "pdf_read", "picture_text", "file_hashes") and protected(p):
                     return Decision("destructive", refuse=f"{p} is a protected location; I don't write there.")
-                if sk == "shortcut" and p is not None and "start menu\\programs\\startup" in str(p).lower():
-                    return Decision("destructive", ask=f"Add a Windows Startup shortcut in {p}? Programs there run automatically every time you sign in.")
+                if sk not in ("search_inside", "pdf_read", "picture_text", "file_hashes") and starts_by_itself(p):
+                    return Decision("destructive", ask=f"Put something in {p}? What is there runs automatically, for example every time you sign in.")
         return Decision("change")
     if name in ("run_powershell", "code_run"):
         cmd = str(a.get("command", ""))
@@ -436,12 +526,7 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         lost = _loses_work(cmd, said)
         if lost:
             return Decision("destructive", ask=f"Force {lost} to close? Anything unsaved in it is lost.\n  {cmd[:200]}")
-        tier = _shell_tier(cmd)
-        if tier == "destructive" and name == "run_powershell":
-            tier = _shell_tier(_asked_in_words(cmd, said))
-            tier = "change" if tier == "read" else tier
-        where = f" in {a.get('project')}" if a.get("project") else ""
-        return Decision(tier, ask=f"Run this command{where}?\n  {cmd[:300]}" if tier in ("destructive", "external") else None)
+        return _command(name, a, cmd, said, tainted)
     if name == "blender" and a.get("script"):        # ordinary Python with the whole laptop in reach: the same rules as a command
         code = re.sub(r"\bbpy\.[\w.]*(delete|remove|unlink)\(", "bpy(", str(a["script"]))
         if _reaches_inside(code):
@@ -451,7 +536,7 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         if _bypasses_trading_lock(code, cfg):
             return Decision("financial", refuse="trading execution is off in config.yaml.")
         if (SHELL_DESTRUCTIVE.search(code) or _sends(code)
-                or re.search(r"\b(urllib|http\.client|socket|subprocess|os\.system|os\.popen|shutil|ctypes|winreg|MetaTrader5)\b", code)):
+                or re.search(r"\b(urllib|http\.client|socket|subprocess|os\.system|os\.popen|shutil|ctypes|winreg|MetaTrader5|importlib|__import__|pathlib)\b|(?<![\w.])(open|exec|eval|getattr)\(", code)):
             return Decision("destructive", ask="This Blender script accesses OS, filesystem or network features outside Blender. Run it?")
         return Decision("change")
     if name == "install":
@@ -511,6 +596,12 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
         return Decision("read" if act in ("list", "status") else "change")
     if name == "create_skill":        # persistent Python code in skills/: ALWAYS ask the user explicitly
         return Decision("destructive", ask=f"Give myself a new skill, '{a.get('name')}'? {str(a.get('description') or '')[:200]}")
+    if name == "mcp":                # its tool builds the question for `call`; a new connection always asks
+        if act == "connect":
+            what = str(a.get("command") or a.get("url") or a.get("server") or "a server")
+            return Decision("external", ask=f"Connect me to {what[:200]}? " + ("That program would run on this laptop." if a.get("command") else
+                            "It can then answer in my jobs, and what I send it leaves this laptop."))
+        return Decision("read" if act in ("list", "tools") else "change")
     if name in ("github_skills", "use_skill"):     # installing and updating always ask: the tool itself builds the full question
         return Decision("read" if act in ("find", "check", "list", "open", "read", "") else "change")
     if name == "browser":
@@ -546,12 +637,14 @@ def classify(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
     return Decision("change")
 
 
-def decide(name: str, args: dict, cfg: dict, request: str = "") -> Decision:
+def decide(name: str, args: dict, cfg: dict, request: str = "", tainted: bool = False) -> Decision:
     """classify() plus the user's settings: whether this tier asks."""
-    d = classify(name, args, cfg, request)
+    d = classify(name, args, cfg, request, tainted)
     ask_for = set((cfg.get("policy") or {}).get("ask_for", DEFAULT_ASK))
     if d.tier == "financial":
         ask_for.add("financial")   # money always asks
+    if ask_for & {"destructive", "external"}:
+        ask_for.add("unclear")     # whoever wants to be asked before a delete wants to be asked about what could be one
     if d.tier not in ask_for:
         d.ask = None
     elif d.ask is None and d.tier != "financial":

@@ -4,6 +4,7 @@ Not your own browser: a dedicated window titled "Junior's Browser" with back / f
 reload / address bar, its own sign-ins and cookies (data/junior_browser), and downloads saved to
 Downloads\\Junior. Junior controls it through the Chrome DevTools Protocol built into WebView2, so its clicks
 and typing are real mouse and keyboard events inside the page - the same way the big AI browsers work.
+Those calls stay inside this program: no debugging port is opened, so no other program can steer it through one.
 
 The window runs on its own UI thread; every call from Junior is marshalled onto that thread.
 """
@@ -23,14 +24,12 @@ from .config import DATA
 
 log = logging.getLogger("junior.browser")
 PROFILE = DATA / "junior_browser"
-PORT_FILE = PROFILE / "EBWebView" / "DevToolsActivePort"
 DOWNLOADS = Path(os.path.expanduser("~")) / "Downloads" / "Junior"
 HOME = "https://www.google.com/"
 # a page behind another window normally stops painting; Junior must be able to work there while you use something else
 AWAKE = ("--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows "
          "--disable-renderer-backgrounding --disable-background-timer-throttling")
 PLAYER = DATA / "song_player"        # the profile of the hidden one that plays his songs (signed in nowhere)
-_OPEN: set[int] = set()              # the windows that share Junior's own profile
 SLEEP_AFTER = 180                    # seconds hidden and unused before the browser's page sleeps
 
 
@@ -57,6 +56,10 @@ MARK_JS = r"""
     let label = (el.getAttribute('aria-label') || el.innerText || el.value || el.getAttribute('placeholder') ||
                  el.getAttribute('title') || el.getAttribute('alt') || el.getAttribute('name') || '')
                  .trim().replace(/\s+/g, ' ').slice(0, 70);
+    if (el.tagName === 'SELECT') {
+      const o = el.selectedOptions && el.selectedOptions[0], named = el.getAttribute('aria-label') || (el.labels && el.labels[0] && el.labels[0].innerText) || el.name || '';
+      label = (named.trim().replace(/\s+/g, ' ').slice(0, 50) + ' = ' + (o ? o.text.trim().slice(0, 50) : '(nothing chosen)')).trim();
+    }
     if (!label && el.tagName === 'A') label = (el.getAttribute('href') || '').slice(0, 70);
     const type = el.getAttribute('type');
     const where = r.top > innerHeight ? ' (below)' : r.bottom < 0 ? ' (above)' : '';
@@ -183,6 +186,34 @@ FRAME_JS = r"""
 # frames that only hold adverts, trackers or invisible helpers: nothing in them is ever read, numbered or pressed
 AD_FRAME = re.compile(r"doubleclick|googlesyndication|adservice|googleads|imasdk|amazon-adsystem|adnxs|criteo|taboola|outbrain|pubmatic|rubiconproject|"
                       r"/ads?[/?.]|safeframe|recaptcha/api2/aframe|google\.com/pagead|cookie-?sync|user-?sync", re.I)
+
+# A board whose squares are only painted and whose pieces are elements lying on it (chess.com, lichess): the pieces give the exact grid away
+PIECES_JS = r"""((n) => {
+  let best = null;
+  for (const e of [...document.querySelectorAll('*')].slice(0, 9000)) {
+    if (e.children.length < 6 && !(e.shadowRoot && e.shadowRoot.children.length > 5)) continue;
+    const r = e.getBoundingClientRect(); if (r.width < 140 || Math.abs(r.width - r.height) > r.width * 0.03) continue;
+    const s = r.width / n, spots = new Set(); let off = 0;
+    for (const p of [...e.children, ...(e.shadowRoot ? e.shadowRoot.children : [])]) {
+      const q = p.getBoundingClientRect(); if (Math.abs(q.width - s) > s * 0.08 || Math.abs(q.height - s) > s * 0.08) continue;
+      const c = (q.left + q.width / 2 - r.left) / s - 0.5, d = (q.top + q.height / 2 - r.top) / s - 0.5;
+      if (Math.abs(c - Math.round(c)) < 0.1 && Math.abs(d - Math.round(d)) < 0.1 && c > -0.5 && d > -0.5 && c < n - 0.5 && d < n - 0.5) spots.add(Math.round(d) * n + Math.round(c)); else off++;
+    }
+    if (spots.size >= 4 && off < 3 && (!best || spots.size > best.n)) best = {n: spots.size, e};
+  }
+  if (!best) return null;
+  let r = best.e.getBoundingClientRect();
+  if (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) { best.e.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'}); r = best.e.getBoundingClientRect(); }
+  const bar = y => { let e = document.elementFromPoint(r.left + r.width / 2, y); if (!e || best.e.contains(e) || e.contains(best.e)) return null;       // a bar of the page over the first or last row
+    for (; e && e !== document.body; e = e.parentElement) if (/fixed|sticky/.test(getComputedStyle(e).position)) { const q = e.getBoundingClientRect(); return q.height < innerHeight * 0.45 ? q : null; } return null; };
+  const low = bar(r.bottom - r.height / n / 2), high = bar(r.top + r.height / n / 2);
+  if (low && !high) scrollBy({top: Math.min(r.top - 2, r.bottom - low.top + 4), behavior: 'instant'}); else if (high && !low) scrollBy({top: r.top - high.bottom - 4, behavior: 'instant'});
+  if (low || high) r = best.e.getBoundingClientRect();
+  window.__juniorCell = best.e;
+  const w = r.width / n, h = r.height / n, cells = [];
+  for (let i = 0; i < n * n; i++) cells.push({x: r.left + (i % n + 0.5) * w, y: r.top + (Math.floor(i / n) + 0.5) * h, text: '', names: [], raw: ''});
+  return {rows: n, cols: n, w, h, cells, vw: innerWidth, vh: innerHeight};
+})"""
 
 # Boards: elements of one size lying in rows and columns, whatever they are made of (buttons, divs, table cells, SVG squares,
 # shadow roots), and what lies in each cell. A board drawn as one picture is found by `_board_in_picture` instead.
@@ -528,8 +559,9 @@ class JuniorBrowser:
             bcfg = {}
         self.cookie_choice = str(bcfg.get("cookies", "reject")).lower()
         self.keystroke_limit = int(bcfg.get("type_keys_up_to", 400))  # longer text is pasted (faster)
-        self._playwright = bool(bcfg.get("playwright", True))
-        self.automation = self._playwright and not player
+        self._acted = 0.0                 # when Junior last did something to the page himself
+        self._dialogs: list[str] = []     # pop-up questions of pages that were answered for him, until he is told
+        self._dialog_open = False
         host = HOST if HOST is not None and getattr(HOST, "ui_invoke", None) else None
         if host is not None:
             # Inside Junior: the browser shares the chat panel's UI thread. Two windows glued together must
@@ -664,14 +696,8 @@ class JuniorBrowser:
             props.UserDataFolder = str(profile)
             if not shares:
                 props.AdditionalBrowserArguments = "--autoplay-policy=no-user-gesture-required " + AWAKE
-            if shares and bool(self._playwright):
-                # Playwright attaches through this (jarvis/env/web.py). Port 0 = a free port chosen by the
-                # browser, listening on this laptop only; the number is written to DevToolsActivePort.
-                if not _OPEN:                           # check BEFORE adding self so stale DevToolsActivePort is cleaned!
-                    PORT_FILE.unlink(missing_ok=True)
-                props.AdditionalBrowserArguments = "--remote-debugging-port=0 --remote-debugging-address=127.0.0.1 " + AWAKE
-            if shares:
-                _OPEN.add(id(self))
+            else:                         # (the same for every window of this profile, or the second one can't start)
+                props.AdditionalBrowserArguments = AWAKE
             view.CreationProperties = props
             view.DefaultBackgroundColor = Color.FromArgb(10, 14, 28)
 
@@ -788,6 +814,13 @@ class JuniorBrowser:
                         item["path"] = str(op.ResultFilePath)
                     op.StateChanged += changed
                 core.DownloadStarting += download
+                try:  # alert / confirm / "leave this page?" boxes stop the whole page until they are answered
+                    self._dialog_events = [core.GetDevToolsProtocolEventReceiver(f"Page.javascriptDialog{x}") for x in ("Opening", "Closed")]
+                    self._dialog_events[0].DevToolsProtocolEventReceived += lambda s2, e2: self._dialog(json.loads(str(e2.ParameterObjectAsJson)))
+                    self._dialog_events[1].DevToolsProtocolEventReceived += lambda s2, e2: setattr(self, "_dialog_open", False)
+                    core.CallDevToolsProtocolMethodAsync("Page.enable", "{}")
+                except Exception:
+                    log.exception("pop-up questions of pages can't be answered")
                 self._ready.set()
 
             view.CoreWebView2InitializationCompleted += on_init
@@ -826,8 +859,6 @@ class JuniorBrowser:
         """The hidden player goes away, with its memory. (Junior's own browser only hides.)"""
         if not self.player:
             return
-
-        _OPEN.discard(id(self))
 
         def go():
             self.view.Dispose()
@@ -879,27 +910,42 @@ class JuniorBrowser:
         raw = self._wait(task, timeout)
         return json.loads(str(raw)) if raw is not None else None
 
-    def debug_endpoint(self, timeout: float = 10.0) -> str | None:
-        """http://127.0.0.1:<port> for Playwright, or None when automation is off."""
-        if not self.automation:
-            return None
-        end = time.time() + timeout
-        while time.time() < end:
-            try:
-                port = PORT_FILE.read_text(encoding="utf-8").split()[0]
-                if port.isdigit():
-                    return f"http://127.0.0.1:{port}"
-            except (OSError, IndexError):
-                pass
-            _rt_sleep(0.2)
-        return None
-
-    def cdp(self, method: str, params: dict | None = None, timeout: float = 30.0):
+    def cdp(self, method: str, params: dict | None = None, timeout: float = 30.0, session: str = ""):
+        """A DevTools call, made inside this program. session: a frame that lives in a process of its own (env/web_refs.py)."""
         self.used = time.time()
+        if method.startswith("Input."):
+            self._acted = self.used
         self._wake()
-        task = self._ui(lambda: self.core.CallDevToolsProtocolMethodAsync(method, json.dumps(params or {})))
+        asked = json.dumps(params or {})
+        task = self._ui(lambda: self.core.CallDevToolsProtocolMethodForSessionAsync(session, method, asked) if session else
+                        self.core.CallDevToolsProtocolMethodAsync(method, asked))
         raw = self._wait(task, timeout)
         return json.loads(str(raw)) if raw else {}
+
+    def _dialog(self, d: dict):
+        """A page put up an alert / confirm / prompt box (on the UI thread). What Junior's own click or visit brought up is answered at
+        once: OK to an alert and to leaving the page, Cancel to every question. Yours, when you use the browser by hand, stay for you."""
+        self._dialog_open = True
+        if time.time() - self._acted < 15:
+            self._answer_dialog(d)
+        else:
+            self._dialog_waits = d
+
+    def _answer_dialog(self, d: dict):
+        yes = d.get("type") in ("alert", "beforeunload")
+        self._dialog_open = False
+        self._dialogs.append(f"[The page put up a box ({d.get('type')}): \"{str(d.get('message'))[:300]}\". I answered {'OK' if yes else 'Cancel'}.]")
+        self.core.CallDevToolsProtocolMethodAsync("Page.handleJavaScriptDialog", json.dumps({"accept": yes}))
+
+    def close_dialog(self):
+        """A box that is still open from before would hold up everything Junior is about to do."""
+        if self._dialog_open:
+            self._ui(lambda: self._dialog_open and self._answer_dialog(self._dialog_waits))
+
+    def dialogs(self) -> str:
+        """What pages asked in boxes since the last time, and what was answered ("" = nothing)."""
+        said, self._dialogs = self._dialogs, []
+        return "".join(x + "\n" for x in said[-5:])
 
     # ── window ──
     @property
@@ -1034,7 +1080,7 @@ class JuniorBrowser:
         _rt_sleep(0.6)  # let scripts draw the page
 
     def open(self, text: str):
-        self.used = time.time()
+        self.used = self._acted = time.time()
         self._wake()
         if not self.player:
             self.show()
@@ -1042,14 +1088,17 @@ class JuniorBrowser:
         self.wait_loaded()
 
     def back(self):
+        self._acted = time.time()
         self._ui(lambda: self.core.CanGoBack and self.core.GoBack())
         self.wait_loaded()
 
     def forward(self):
+        self._acted = time.time()
         self._ui(lambda: self.core.CanGoForward and self.core.GoForward())
         self.wait_loaded()
 
     def reload(self):
+        self._acted = time.time()
         self._ui(lambda: self.core.Reload())
         self.wait_loaded()
 
@@ -1283,7 +1332,11 @@ class JuniorBrowser:
         page pixels; None if there is none. rows / cols: only a board of that size. on_lines: stones stand where the lines cross."""
         want = json.dumps({"rows": rows, "cols": cols})
         top = self.js(f"({BOARD_JS})({want})", 10) or {}
-        got = top if top.get("cells") else None
+        got, how = top if top.get("cells") else None, "page"
+        if got is None and rows == cols and rows >= 6:
+            got = self.js(f"({PIECES_JS})({rows})", 10) or None
+            if got:
+                how, top = "picture", {**top, "vw": got["vw"], "vh": got["vh"]}
         if got is None and frames:
             for fr in self._live_frames()[:8]:
                 try:
@@ -1296,7 +1349,6 @@ class JuniorBrowser:
                         break
                 except Exception as e:
                     log.debug("no board in a frame: %s", e)
-        how = "page"
         if got is None and picture and rows and cols:
             got, how = self._board_in_picture(rows, cols, on_lines, top.get("drawn") or []), "picture"
         if got is None:
@@ -1685,13 +1737,15 @@ class JuniorBrowser:
                 ok = self._ctx_js(fr, f"""(() => {{ const want = {json.dumps(text.lower())};
                     const el = window.__juniorLast; if (!el || el.tagName !== 'SELECT') return false;
                     const o = [...el.options].find(o => o.text.toLowerCase().includes(want) || o.value.toLowerCase() === want);
-                    if (!o) return false; el.value = o.value;
+                    if (!o) return false;
+                    if (o.selected) return 'was:' + o.text.trim().slice(0, 60);
+                    el.value = o.value;
                     el.dispatchEvent(new Event('input', {{bubbles: true}}));
                     el.dispatchEvent(new Event('change', {{bubbles: true}}));
-                    return true; }})()""")
+                    return 'now:' + el.selectedOptions[0].text.trim().slice(0, 60); }})()""")
                 if not ok:
                     raise BrowserError(f"that drop-down has no option like {text!r}")
-                return
+                return (f"{str(ok)[4:]!r} was chosen already: nothing to do here, go on." if str(ok).startswith("was:") else f"Chosen now: {str(ok)[4:]!r}.")
             self._mouse(*self._settle(hit))
             _rt_sleep(0.15)
         focused = f"({SECRET_JS})(document.activeElement || window.__juniorLast)"

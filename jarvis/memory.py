@@ -2,7 +2,8 @@
 
 It all lies in data/memory.vault, compressed and encrypted (memory_vault.py says how); only Junior, under this Windows
 account, can read it. Here is what he does with it: search it by words and by dates, pick up lasting facts from what you
-say (no AI needed), and really forget what you want forgotten.
+say (no AI needed), and really forget what you want forgotten. The search knows forms of a word, everyday words for the same thing
+("nuts" finds "groundnuts") and small spelling mistakes; it doesn't understand meaning.
 
   python -m jarvis.memory backup <file>     a copy that opens on any computer with a passphrase you choose
   python -m jarvis.memory restore <file>    bring it back (close Junior first)
@@ -42,6 +43,7 @@ class Memory:
         self.problem = self.vault.problem          # something the owner should know about ("" = all is well)
         self.on_learn = None                       # called with the texts of facts just picked up
         self._chunks: list[tuple] = []
+        self._vocab: dict[int, tuple[int, frozenset]] = {}
         self._version = -1
         self._search_lock = threading.Lock()
         self._stems: dict[str, frozenset] = {}
@@ -93,6 +95,7 @@ class Memory:
             if got:
                 return got                         # (nothing in those days: "Tuesday" may just be a word in it)
         words = _words(query)
+        words += [w for w in _words(_plainer(query)) if w not in words][:2]
         v = self.vault
         v.wait()
         with self._search_lock:
@@ -100,46 +103,36 @@ class Memory:
             lo, hi = since or 0, until or 1 << 62
             if not words:
                 return [m for m in msgs if lo <= m[1] < hi and m[0] not in skip][-k:] if since or until else []
-            hits: dict[int, dict[int, int]] = {}
+            hits: dict[int, dict[str, float]] = {}
             for w in words:
-                stem, met = _stem(w), 0
-                head = stem[:-1] if stem[-1] in "iy" and len(stem) > 3 else stem
-                fits: dict[str, bool] = {}         # every form of the word is judged once
-                for base, low, starts in reversed(chunks):
-                    if met > COMMON:               # a word that is everywhere says little: its newest places are enough
-                        break
-                    if msgs[base + len(starts) - 1][1] < lo or msgs[base][1] >= hi:
-                        continue
-                    end = 0
-                    while (pos := low.find(head, end)) >= 0:       # (str.find is ten times quicker here than a regex)
-                        end = WORD.match(low, pos).end()
-                        form = low[pos:end]
-                        ok = fits.get(form)
-                        if ok is None:
-                            ok = fits[form] = _stem(form) == stem
-                        if ok and (pos == 0 or not low[pos - 1].isalnum()):
-                            n = base + bisect_right(starts, pos) - 1
-                            if (one := hits.get(n)) is None:
-                                if not lo <= msgs[n][1] < hi:
-                                    continue
-                                one = hits[n] = {}
-                            met += 1
-                            one[w] = one.get(w, 0) + 1
-        if not hits:
+                for n, c in _places(_stem(w), msgs, chunks, lo, hi).items():
+                    hits.setdefault(n, {})[w] = c
+            other: dict[int, dict[str, float]] = {}
+            if max(map(len, hits.values()), default=0) < len(words):       # nothing has all the words themselves: other words for the same thing count too, but less
+                has = [self._stems_in(base, low) for base, low, _ in chunks]
+                for w in words:
+                    for stem, near in _akin(_stem(w)).items():
+                        for n in _places(stem, msgs, [c for c, there in zip(chunks, has) if stem in there], lo, hi):
+                            if w not in hits.get(n, ()) and other.setdefault(n, {}).get(w, 0) < near:
+                                other[n][w] = near
+                for n in [n for n, near in other.items() if n not in hits and (sum(near.values()) < 0.6 or sum(near.values()) < 0.3 * len(words))]:
+                    del other[n]                   # too thin to be about the same thing
+        if not hits and not other:
             return []
-        seen_in = Counter(w for one in hits.values() for w in one)
+        seen_in = Counter(w for found in (hits, other) for one in found.values() for w in one)
         now, asked = time.time() * 1000, query.lower()
         mine = bool(re.search(r"\b(?:i|we) (?:said|say|told|tell|asked|ask|want)|\b(?:did|have) (?:i|we)\b", asked))
         yours = bool(re.search(r"\b(?:did|have) you\b|\byou (?:said|told|say)\b", asked))
         phrase, scored = " ".join(words), []
         rare = {w: 2.2 * math.log(1 + len(msgs) / n) for w, n in seen_in.items()}
-        for n, one in hits.items():
+        for n in hits.keys() | other.keys():
+            one, near = hits.get(n, {}), other.get(n, {})
             i, ms, role, text = msgs[n]
             if i in skip:
                 continue
             long = 0.48 + 0.0024 * min(len(text), 4000)
-            s = sum([rare[w] * c / (c + long) for w, c in one.items()])
-            s *= (0.4 + 0.6 * len(one) / len(words)) * (1 + 0.35 * math.exp(-max(0, now - ms) / 86400_000 / 30))
+            s = sum([rare[w] * c / (c + long) for w, c in one.items()]) + sum([rare[w] * c * 0.6 / (1 + long) for w, c in near.items()])
+            s *= (0.4 + 0.6 * (len(one) + sum(near.values())) / len(words)) * (1 + 0.35 * math.exp(-max(0, now - ms) / 86400_000 / 30))
             s *= 1.3 if (role == "user" and mine) or (role == "assistant" and yours) else 1
             if len(words) > 1 and phrase in text.lower():
                 s *= 1.4
@@ -154,13 +147,21 @@ class Memory:
                     break
         return out
 
+    def _stems_in(self, base: int, low: str) -> frozenset:
+        """The words of one long piece, each once: most of the other words for a thing are nowhere in it, so it needn't be looked through for them."""
+        size, stems = self._vocab.get(base, (0, frozenset()))
+        if size != len(low):
+            stems = frozenset(map(_stem, set(re.findall(r"[^\W_]+", low))))
+            self._vocab[base] = len(low), stems
+        return stems
+
     def _index(self):
         """All messages in small letters, in long pieces: looking through 10,000 of them takes a few ms, so no other index is needed."""
         v = self.vault
         with v.lock:
             msgs, version = v.msgs[:], v.version
         if version != self._version:
-            self._chunks, self._version = [], version
+            self._chunks, self._vocab, self._version = [], {}, version
         if self._chunks and len(self._chunks[-1][2]) < CHUNK:
             self._chunks.pop()                     # the last piece was still growing
         for base in range(len(self._chunks) * CHUNK, len(msgs), CHUNK):
@@ -218,13 +219,17 @@ class Memory:
     # ── facts ──
     def remember(self, text: str, category: str = "other", key: str = "", ms: int | None = None) -> int:
         """Keep a fact; its number. One that says the same is kept once, one about the same thing is replaced. 0 = not kept (a secret)."""
+        return self.save_fact(text, category, key, ms)[0]
+
+    def save_fact(self, text: str, category: str = "other", key: str = "", ms: int | None = None) -> tuple[int, str, list[tuple[int, str]]]:
+        """(its number, the words it replaces or "", other facts that look like it: (number, words))."""
         text = re.sub(r"\s+", " ", _clean(text)).strip()
         category = category if category in CATEGORIES else "other"
         if not text or SECRET.search(text):
-            return 0
+            return 0, "", []
         same = []
         if not key:                                # "The user's sister's name is Ada", written by a model, is the same fact
-            same = catch(re.sub(r"(?i)^(?:the )?user(?:'s|s')?\b|^(?:his|her|their)\b", "my", text))
+            same = catch(_as_said(text))
             key = same[0].key if len(same) == 1 else ""
         v = self.vault
         with v.lock:
@@ -233,32 +238,90 @@ class Memory:
                 old = next((f for f in facts if f[4] == key), None)
                 if old:
                     if old[3].lower() in (text.lower(), same[0].text.lower() if same else ""):
-                        return old[0]
-                    return v.put_fact(category, text, key, ms, old[0])
+                        return old[0], "", []
+                    return self._replace(old, category, text, key, ms), old[3], []
+            said = claim(text)                     # "test colour is maroon" after "test colour is turquoise"
+            for f in sorted(facts, key=lambda f: -f[1]) if said else ():
+                if key and f[4] and f[4].replace("color", "colour") != key:
+                    continue                       # known to be two different things
+                if (was := claim(f[3])) and was[:2] == said[:2] and f[3].lower() != text.lower():
+                    if was[2] == said[2]:
+                        return f[0], "", []
+                    return self._replace(f, category if category != "other" else f[2], text, key or f[4], ms), f[3], []
             mine, no = self._stemmed(text), bool(NOT.search(text))
             for f in facts:
                 theirs = self._stemmed(f[3])
                 if f[3].lower() == text.lower():
-                    return f[0]
+                    return f[0], "", []
                 if bool(NOT.search(f[3])) != no or min(len(mine), len(theirs)) < 2:
                     continue
                 if mine <= theirs:
-                    return f[0]                    # nothing new in it
+                    return f[0], "", []            # nothing new in it
                 if theirs < mine and (not f[4] or not key):
-                    return v.put_fact(category if category != "other" else f[2], text, key or f[4], ms, f[0])
-            return v.put_fact(category, text, key, ms)
+                    return v.put_fact(category if category != "other" else f[2], text, key or f[4], ms, f[0]), "", []
+            like = [(len(mine & t) / len(mine | t), f) for f in facts if (t := self._stemmed(f[3]) if mine else None)]
+            like = [(f[0], f[3]) for near, f in sorted(like, key=lambda x: -x[0]) if near >= 0.5][:3]
+            return v.put_fact(category, text, key, ms), "", like
+
+    def _replace(self, old: tuple, category: str, text: str, key: str, ms: int | None) -> int:
+        """The new words in the old one's place. What it said before stays in its history (vault.meta "was"), the last five."""
+        v = self.vault
+        with v.lock:
+            if old[3].lower() != text.lower():
+                was = {i: x for i, x in (v.meta.get("was") or {}).items() if int(i) in v.facts}
+                was[str(old[0])] = [*was.get(str(old[0]), []), [old[1], old[3]]][-5:]
+                v.set_meta(was=was)
+            return v.put_fact(category, text, key, ms, old[0])
+
+    def before(self, fact_id: int) -> list[tuple[int, str]]:
+        """What a fact said earlier: (since when, words), the newest last."""
+        with self.vault.lock:
+            return [tuple(x) for x in (self.vault.meta.get("was") or {}).get(str(fact_id), [])]
+
+    def forget_history(self, words: str = "", fact_ids=()) -> int:
+        """Earlier words of facts go too: those with all these words in them, and everything of these facts. How many went."""
+        rx, v, n, left = [_whole(w) for w in _words(words)], self.vault, 0, {}
+        with v.lock:
+            was = v.meta.get("was") or {}
+            for i, olds in was.items():
+                stay = [] if int(i) in fact_ids else [x for x in olds if not (rx and all(r.search(x[1]) for r in rx))]
+                n += len(olds) - len(stay)
+                if stay:
+                    left[i] = stay
+            if n:
+                v.set_meta(was=left)
+        return n
 
     def forget(self, fact_id: int) -> bool:
+        self.forget_history(fact_ids=(fact_id,))   # (before the drop: that writes the file anew)
         return self.vault.drop((), (fact_id,))[1] > 0
 
     def recall(self, query: str, k: int = 8) -> list[tuple[int, str, str]]:
-        want = {_same(_stem(w)) for w in _words(query)}
-        if not want:
+        """The facts that fit, best first. A word itself counts most, another word for the same thing less, one of the same field little;
+        without any of the words themselves a fact needs enough of the others, so a question about something else finds nothing."""
+        want = {_same(_stem(w)) for w in _words(query) + _words(_plainer(query))}
+        hints = [fits for asks, fits in _hints() if asks.search(query or "")]
+        if not want and not hints:
             return []
         with self.vault.lock:
             facts = [(f, self._stemmed(f[3])) for f in self.vault.facts.values()]
         common = Counter(w for _, s in facts for w in s & want)
-        scored = [(sum(math.log(1.5 + len(facts) / common[w]) for w in s & want), f[1], f) for f, s in facts if s & want]
+        akin = {w: {_same(x): near for x, near in _akin(w, True).items()} for w in want}
+        known = frozenset().union(*(s for _, s in facts)) if facts else frozenset()
+        typo = {w: {x: 0.8 * near for x in known if len(x) > 3 and x[0] == w[0] and (near := _alike(w, x)) >= 0.66} for w in want if len(w) > 4 and w not in common}
+        found = []
+        for f, s in facts:
+            near = {}
+            for w in want - s:
+                n = max([akin[w].get(x, 0) for x in s] + [typo.get(w, {}).get(x, 0) for x in s], default=0)
+                if n:
+                    near[w] = n
+            hinted = any(h.search(f"{f[4]} | {f[3]}") for h in hints)
+            if s & want or hinted or sum(near.values()) >= (0.5 if len(want) <= 5 else 0.9):
+                found.append((f, s & want, near, hinted))
+        soft = Counter(w for _, _, near, _ in found for w in near)
+        scored = [(sum(math.log(1.5 + len(facts) / common[w]) for w in own) + sum(n * math.log(1.5 + len(facts) / soft[w]) for w, n in near.items())
+                   + (1.2 if hinted else 0), f[1], f) for f, own, near, hinted in found]
         return [(f[0], f[2], f[3]) for _, _, f in sorted(scored, reverse=True)[:k]]
 
     def profile_facts(self, limit: int = 40) -> list[tuple[int, str, str]]:
@@ -321,10 +384,31 @@ class Memory:
             if i and (i >= n or was_text.get(i) != f.text and v.facts[i][3] == f.text):
                 out.append(i)
                 told.append(f.text)
+        for i, words in self._news(text, ms) if not told else ():
+            out.append(i)
+            told.append(words)
         if told:
             log.info("memory: picked up %d fact(s)", len(told))
             if self.on_learn:
                 self.on_learn(told)
+        return out
+
+    def _news(self, text: str, ms: int | None = None) -> list[tuple[int, str]]:
+        """"My test colour is maroon now", where the test colour was already known: the fact is brought up to date, without being asked to remember."""
+        if len(text) > 700 or text.startswith("[") or _MADE_UP.search(text) or _WRITES.match(_FILL.sub("", text, 1)):
+            return []
+        out = []
+        for s in re.findall(r"[^.!?;\n]+(?:[.](?=\S)[^.!?;\n]*)*[.!?;]*", text.replace("’", "'")):
+            s = _FILL.sub("", s.strip(), 1)
+            said = None if s.endswith("?") or _ASKS.match(s) or SECRET.search(s) or not re.match(r"my\b", s, re.I) else claim(s)
+            if said is None:
+                continue
+            with self.vault.lock:
+                facts = sorted(self.vault.facts.values(), key=lambda f: -f[1])
+            old = next((f for f in facts if (was := claim(f[3])) and was[:2] == said[:2]), None)
+            if old and claim(old[3])[2] != said[2]:
+                words = f"\"{s.strip(' .!')}\" (told me on {_when(ms):%d %b %Y})"
+                out.append((self._replace(old, old[2], words, old[4], ms), words))
         return out
 
     def _learn_from_the_past(self):
@@ -336,14 +420,20 @@ class Memory:
 
     # ── forgetting ──
     def about(self, words: str) -> tuple[list[int], list[int]]:
-        """The numbers of the messages and facts in which all these words stand."""
+        """The numbers of the messages and facts in which all these words stand, with the answers to those questions: "Maroon, boss." names nothing by itself."""
         rx = [_whole(w) for w in _words(words)]
         if not rx:
             return [], []
         self.vault.wait()
         with self.vault.lock:
             msgs, facts = self.vault.msgs[:], list(self.vault.facts.values())
-        return [m[0] for m in msgs if all(r.search(m[3]) for r in rx)], [f[0] for f in facts if all(r.search(f[3]) for r in rx)]
+        got, answers = [], False
+        for m in msgs:
+            fits = all(r.search(m[3]) for r in rx)
+            answers = fits if m[2] == "user" else answers
+            if fits or answers:
+                got.append(m[0])
+        return got, [f[0] for f in facts if all(r.search(f[3]) for r in rx)]
 
     def last_exchange(self) -> tuple[list[int], list[int]]:
         """What was said just before the present request ("forget that"), with that request, and the facts taken from it."""
@@ -357,10 +447,22 @@ class Memory:
     def forget_these(self, msg_ids: list[int], fact_ids: list[int], words: str = "") -> tuple[int, int]:
         """Out of the file, not only out of sight."""
         self._masked = (time.time() + 180, _words(words))
+        history = self.forget_history(words, set(fact_ids))
         got = self.vault.drop(msg_ids, fact_ids)
+        if history and got == (0, 0):
+            self.vault.renew()
         self._stems.clear()
         with self._search_lock:
-            self._chunks = []
+            self._chunks, self._vocab = [], {}
+        return got
+
+    def wipe(self) -> tuple[int, int, list[str]]:
+        """Everything he ever remembered: (messages, facts, files that couldn't be deleted)."""
+        got = self.vault.wipe()
+        self.sweep, self._masked = None, (0.0, [])
+        self._stems.clear()
+        with self._search_lock:
+            self._chunks, self._vocab = [], {}
         return got
 
     def stats(self) -> dict:
@@ -417,8 +519,271 @@ def _same(stem: str) -> str:
     return SAME.get(stem, stem)
 
 
+# Other words for the same thing, as people here say them (British, American, Nigerian). A line is one thing; "a: b c" means that b and c are
+# kinds of a: asked for one, the other is found, but a question about cashews doesn't find groundnuts.
+AKIN = """groundnut peanut
+nut: groundnut peanut cashew almond walnut hazelnut tigernut
+food: rice jollof bean yam eba garri amala fufu semo bread meat chicken fish beef egg spaghetti noodle indomie suya plantain dodo akara moimoi soup stew egusi ogbono okro efo pizza shawarma burger salad vegetarian vegan
+food meal dish cuisine eat
+eat chop
+swallow: eba amala fufu semo
+drink: tea coffee juice beer wine malt zobo coke fanta milk alcohol soda
+fruit: mango orange banana apple pineapple pawpaw watermelon guava
+meat: beef chicken goat pork turkey suya
+seafood: fish shrimp prawn crab crayfish
+allergic allergy react reaction intolerant
+sick ill unwell
+medicine drug medication tablet pill prescription
+illness condition: asthma diabetes malaria ulcer hypertension migraine epilepsy sickle
+doctor physician hospital clinic
+dentist tooth teeth
+glasses spectacle eyesight lens
+gym exercise workout fitness
+pet animal: dog cat parrot rabbit puppy kitten goat fish
+dog puppy
+cat kitten
+family relative: mother father sister brother wife husband son daughter uncle aunt cousin nephew niece grandmother grandfather
+sibling: brother sister twin
+parent: mother father
+child: son daughter baby
+child kid pikin
+grandmother grandma granny
+grandfather grandpa
+wife husband spouse partner marry marriage wedding
+girlfriend boyfriend babe
+friend buddy pal paddy padi
+job work occupation profession career employ employer office company
+boss oga manager supervisor
+colleague coworker teammate
+salary wage income earn stipend pay
+money cash naira fund
+bank account
+owe debt loan borrow
+buy purchase
+rent landlord landlady tenant
+home house apartment flat accommodation hostel address reside live
+town city hometown village
+car vehicle automobile
+car: toyota honda camry corolla mercedes benz lexus kia hyundai nissan
+bike motorcycle motorbike okada
+bus danfo brt
+tricycle keke
+traffic holdup gridlock
+petrol fuel diesel
+electricity nepa phcn disco power light
+generator gen inverter
+phone handset mobile smartphone cellphone
+phone: iphone samsung tecno infinix itel redmi xiaomi nokia
+laptop computer pc
+laptop: hp dell lenovo macbook thinkpad asus acer
+airtime recharge
+school university college campus polytechnic study course degree
+course: mathematics physics chemistry biology engineering law economics accounting history
+lecturer teacher professor tutor
+exam test jamb waec neco
+graduate graduation convocation
+language: yoruba igbo hausa english french pidgin spanish arabic german
+language speak
+religion: christian christianity muslim islam church mosque
+church parish worship
+trip travel journey vacation holiday visit
+flight plane airport fly
+film movie cinema
+music song
+music: afrobeat gospel highlife amapiano rap hiphop jazz reggae fuji
+instrument: guitar piano drum violin saxophone keyboard trumpet
+sport: football basketball tennis swimming volleyball athletics boxing
+football soccer
+team club
+team club football: arsenal chelsea barcelona liverpool manchester madrid eagles
+support follow fan
+colour: red blue green yellow purple pink black white brown grey maroon turquoise teal
+hobby pastime
+trouser pant jean
+shoe sneaker footwear trainer
+clothes outfit wear cloth
+fridge refrigerator
+television tv
+shop store
+gift present
+problem issue wahala trouble
+angry vex annoy
+scare afraid fear phobia
+dislike hate
+favourite like
+begin start resume
+finish end
+appointment meeting meet
+birthday born birth
+wake rise alarm
+sleep bed bedtime
+deadline due submit submission
+weight heavy weigh
+book novel
+read study
+beverage drink
+breakfast morning
+lunch afternoon
+dinner supper
+shoe foot
+size big
+owner own landlord
+hair barber salon
+name surname nickname
+country nationality
+nigeria: lagos abuja ibadan kano enugu jos benin owerri ilorin abeokuta kaduna calabar uyo warri akure
+ghana: accra kumasi
+england britain uk: london manchester birmingham
+america usa: york texas california houston atlanta chicago
+insect: spider mosquito cockroach ant bee"""
+# Words of one field: two of them together say as much as one good one.
+FIELDS = """eat food diet avoid allergic cook taste hungry ingredient
+health sick doctor hospital medicine allergic asthma pain blood genotype
+home live address street estate area neighbourhood rent
+work job office boss salary client staff business colleague
+money salary bank save budget debt spend price cost
+school exam lecturer course level semester student
+travel flight visa passport airport trip abroad country
+family wife husband child parent sibling
+church pastor pray service sunday
+electricity power light nepa generator inverter
+tall height metre
+morning wake alarm early
+night sleep late bed
+car drive petrol mechanic driver"""
+IRREGULAR = {a: b for b, all_ in {"buy": "bought", "eat": "ate eaten", "drive": "drove driven drives", "teach": "taught", "child": "children", "wife": "wives", "tooth": "teeth", "pay": "paid", "spend": "spent",
+             "fly": "flew flown flies", "sleep": "slept asleep", "wake": "woke woken", "wear": "wore worn", "sell": "sold", "sing": "sang sung", "run": "ran", "write": "wrote written", "drink": "drank drunk",
+             "swim": "swam", "speak": "spoke spoken", "meet": "met", "owe": "owing", "feel": "felt", "break": "broke broken", "colour": "color colors", "favourite": "favorite",
+             "marry": "married marries", "neighbour": "neighbor", "sick": "sickness", "foot": "feet", "allergic": "allergies allergy"}.items() for a in all_.split()}
+
+
+# Two words that are one thing, before the question is taken apart
+PHRASES = ((r"\bwork(?:ing|s)? out\b", "workout"), (r"\b(?:get|got|gets|getting) paid\b", "salary"), (r"\b(?:get|got|gets|getting) up\b", "wake"), (r"\b(?:go|goes|going|went) to bed\b", "sleep"),
+           (r"\bgo[- ]slow\b", "traffic"), (r"\bmobile number\b", "phone number"), (r"\bhold[- ]?up\b", "traffic"), (r"\bwell known as\b", "called"))
+
+
+def _plainer(query: str) -> str:
+    for rx, word in PHRASES:
+        query = re.sub(rx, word, query or "", flags=re.I)
+    return query
+
+
+@functools.lru_cache(1)
+def _table() -> tuple[dict, dict, dict]:
+    """(stem: {stem of another word for it: how near}, the same for fields, odd form: its stem)."""
+    near: dict[str, dict[str, float]] = {}
+    fields: dict[str, dict[str, float]] = {}
+    odd = {_stem(a): _stem(b) for a, b in IRREGULAR.items()}
+
+    def put(table, a, b, how):
+        for x, y in ((a, b), (b, a)):
+            if x != y:
+                table.setdefault(x, {})[y] = max(how, table.get(x, {}).get(y, 0))
+    for line in AKIN.splitlines():
+        heads, _, kinds = line.rpartition(":")
+        heads, kinds = [_stem(w) for w in heads.split()], [_stem(w) for w in kinds.split()]
+        for i, a in enumerate(heads or kinds):
+            for b in kinds if heads else kinds[i + 1:]:
+                put(near, a, b, 0.7)
+    for a, b in odd.items():
+        put(near, a, b, 0.95)
+        for x, how in list(near.get(b, {}).items()):
+            if odd.get(x) != b:
+                put(near, a, x, how)
+    for a, b in SAME.items():                      # (what counts as one word among the facts is that in the messages too)
+        put(near, a, b, 0.8)
+    for line in FIELDS.splitlines():
+        words = [_stem(w) for w in line.split()]
+        for i, a in enumerate(words):
+            for b in words[i + 1:]:
+                put(fields, a, b, 0.3)
+    return near, fields, odd
+
+
+@functools.lru_cache(512)
+def _akin(stem: str, field: bool = False) -> dict[str, float]:
+    """The stems that mean (nearly) the same as this one, the nearest first; with field=True also those that only belong to the same field."""
+    near, fields, _ = _table()
+    alike = {stem} | ({a for a, b in SAME.items() if b == stem} if field else set())       # (a fact's words come as the first of their line in SAME)
+    out: dict[str, float] = {}
+    for a in alike:
+        for table in (near, fields) if field else (near,):
+            for b, how in table.get(a, {}).items():
+                out[b] = max(how, out.get(b, 0))
+    out.pop(stem, None)
+    return dict(sorted(out.items(), key=lambda x: -x[1]))
+
+
+def _alike(a: str, b: str) -> float:
+    """How much two words look alike, by their groups of three letters: a name spelled a little differently is about 0.7-0.9."""
+    if abs(len(a) - len(b)) > 3:
+        return 0.0
+    x, y = ({w[i:i + 3] for i in range(len(w) - 2)} for w in (f"^{a}$", f"^{b}$"))
+    return 2 * len(x & y) / (len(x) + len(y))
+
+
+# What a question is after, when its words don't stand in the fact: (the question, what the fact's key and words look like)
+HINTS = (
+    (r"\bwho am i\b|\bmy (?:full |first )?name\b", r"^(?:name:me|callme)\b"),
+    (r"\bhow old am i\b|\bmy age\b", r"^(?:age|birthday:me)\b"),
+    (r"\bwhere (?:do|am) i (?:\w+ )?(?:live|living|stay|staying|based|from)\b|\bmy (?:address|city|town|hometown)\b", r"^(?:home|from)\b"),
+    (r"\b(?:do i do|i do) (?:for (?:a )?(?:living|work|money)|to earn)\b|\bmy (?:job|profession|career|occupation)\b|\bwhere do i work\b", r"^(?:job:|job |work |my:(?:job|occupation|profession|company|business))"),
+    (r"\b(?:can'?t|cannot|shouldn'?t|should|must|can) i (?:not |never )?(?:eat|avoid|drink)\b|\bi (?:can'?t|cannot|shouldn'?t|mustn'?t|should avoid) (?:eat|drink|eating)\b|\bsafe for me to eat\b|\bbad for me\b",
+     r"^(?:allergy|noeat|nodrink)|\ballerg|\bintoleran"),
+    (r"\bmy (?:hobb(?:y|ies)|interests)\b|\bi (?:do|like) for fun\b|\bmy (?:free|spare) time\b", r"^(?:like:|fav:|fan:)"),
+    (r"\bmy (?:family|relatives|people)\b", r"^name:(?!me\b)"),
+    (r"\bmy (?:daily )?(?:routine|habits?)\b|\bmy (?:usual|normal) day\b", r"^habit:"),
+    (r"\b(?:am i|i am|i'm) (?:studying|reading in school)\b|\bdo i (?:study|school)\b", r"^(?:study|school|my:(?:course|department|faculty|school|university|major|level))\b"),
+)
+
+
+@functools.lru_cache(1)
+def _hints() -> list:
+    return [(re.compile(a, re.I), re.compile(b, re.I)) for a, b in HINTS]
+
+
+def _places(stem: str, msgs: list, chunks: list, lo: int, hi: int) -> dict[int, int]:
+    """Which messages have this word in any form, and how often."""
+    met, out = 0, {}
+    head = stem[:-1] if stem[-1] in "iy" and len(stem) > 3 else stem
+    fits: dict[str, bool] = {}                     # every form of the word is judged once
+    for base, low, starts in reversed(chunks):
+        if met > COMMON:                           # a word that is everywhere says little: its newest places are enough
+            break
+        if msgs[base + len(starts) - 1][1] < lo or msgs[base][1] >= hi:
+            continue
+        end = 0
+        while (pos := low.find(head, end)) >= 0:   # (str.find is ten times quicker here than a regex)
+            end = WORD.match(low, pos).end()
+            form = low[pos:end]
+            ok = fits.get(form)
+            if ok is None:
+                ok = fits[form] = _stem(form) == stem
+            if ok and (pos == 0 or not low[pos - 1].isalnum()):
+                n = base + bisect_right(starts, pos) - 1
+                if lo <= msgs[n][1] < hi:
+                    met += 1
+                    out[n] = out.get(n, 0) + 1
+    return out
+
+
+_OUR = re.compile(r"^((?:dis|un|mis|re|multi)?(?:colo|favo|neighbo|behavio|flavo|hono|labo|humo|harbo|rumo|vapo|armo|odo|parlo|endeavo|savio))u?r", re.I)
+
+
+def _spelt(word: str) -> str:
+    """The word in British and American spelling: he writes "color" about your "colour", and forgetting means both."""
+    w = re.escape(word)
+    if _OUR.match(word):
+        return _OUR.sub(r"\1u?r", w)
+    if re.fullmatch(r"gr[ae]y\w*", word, re.I):
+        return "gr[ae]y" + w[4:]
+    if re.fullmatch(r"(?:kilo|centi|milli)?(?:cent|theat|met|lit|fib)(?:re|er)", word, re.I):
+        return w[:-2] + "(?:re|er)"
+    return re.sub(r"i[sz](?=(?:e[drs]?|ing|ations?|ers?)$)", "i[sz]", w, flags=re.I) if len(word) > 6 else w
+
+
 def _whole(word: str) -> re.Pattern:
-    return re.compile(rf"(?<!\w){re.escape(word)}(?=(?:['’]?s)?(?!\w))", re.I)
+    return re.compile(rf"(?<!\w){_spelt(word)}(?=(?:['’]?s)?(?!\w))", re.I)
 
 
 def _clean(text) -> str:
@@ -628,6 +993,55 @@ def _place(s: str) -> str:
     return s[:1].upper() + s[1:]
 
 
+_THEIRS = re.compile(r"^(?:(?:the )?user|he|she|they) (is|are|has|have|doesn't|does not|don't|(?:really |also |now |currently )?(?:like|love|hate|enjoy|prefer|dislike|live|work|study|studie|speak|support|come|stay|own)s?)\b", re.I)
+
+
+def _as_said(text: str) -> str:
+    """A fact in a model's words ("The user's favorite color is now teal", "User lives in Jos") the way its owner would say it."""
+    t = text.replace("’", "'").strip()
+    if m := re.match(r"^\"(.+)\" \(told me on [^)]*\)$", t, re.S):
+        t = m[1]
+    if m := re.match(r"^(?!https?\b)([A-Za-z][\w' -]{1,40}): (\S.*)$", t):
+        t = f"my {m[1]} is {m[2]}"
+    t = re.sub(r"^(?:(?:the )?user(?:'s|s'|(?= name is))|his|her|their)\b", "my", t, flags=re.I)
+    if m := _THEIRS.match(t):
+        verb = m[1].lower()
+        verb = {"is": "am", "are": "am", "has": "have", "doesn't": "don't", "does not": "don't"}.get(verb) or re.sub(r"studies$", "study", verb).removesuffix("s")
+        t = f"i {verb}{t[m.end():]}"
+    t = re.sub(r"\bfavorite\b", "favourite", re.sub(r"\bcolor\b", "colour", t, flags=re.I), flags=re.I)
+    t = re.sub(r"^my (.{2,50}?) (?:has |have )?(?:now )?(?:been )?changed (?:from .{1,40}? )?to\b", r"my \1 is", t, flags=re.I)
+    return re.sub(r"^(my .{2,50}?) (?:now (is|are)|(is|are) (?:now|currently|actually))\b", lambda m: f"{m[1]} {m[2] or m[3]}", t, flags=re.I)
+
+
+# things one has one of: a new value takes the place of the old one
+_ONE = re.compile(r"\b(?:colour|name|nickname|number|address|size|username|handle|e-?mail|model|brand|goal|team|bank|network|course|level|title|budget|price|salary|height|weight|age|deadline|date|time|birthday|"
+                  r"job|school|church|hometown|time ?zone|genotype|type|group|theme|target|version|status|language|car|phone|laptop|computer|tv|bike|city|country|department|employer|company|hostel|room|gym)$|"
+                  r"\bfavourite\b", re.I)
+
+
+def claim(text: str) -> tuple[frozenset, str, str] | None:
+    """(what it is about, which side of it, the value) of "my X is Y" when there can be one Y at a time; None = not such a statement."""
+    m = re.match(r"^(my |the )?(.{2,50}?) (?:is|are) (.+)$", _as_said(text).strip(" .!"), re.I | re.S)
+    if not m:
+        return None
+    own, m = (m[1] or "").lower() == "my ", {1: m[2], 2: m[3]}
+    if NOT.search(m[2]) or len(m[1].split()) > 6 or re.search(r"\b(?:who|that|which|and|is|when|if)\b", m[1], re.I):
+        return None
+    what, value = m[1].strip().lower(), re.sub(r"^(?:now|currently|actually)\s+|\s+(?:now|these days|at the moment)$", "", _value(m[2], 10), flags=re.I).lower()
+    about = frozenset(_stem(w) for w in re.findall(r"[^\W_]+", re.sub(r"'s\b", "", what)))
+    if not value or not about or _NOTHING.match(value) or any(_RELS.get(w) for w in re.findall(r"[a-z]+", re.sub(r"'s\b", "", what))):      # (one can have two sisters)
+        return None
+    where = re.match(r"(on|at|in|by)\b", value)
+    if re.fullmatch(r"boss|manager|supervisor|landlord|landlady|pastor|roommate", what) and re.match(r"(?:Mr|Mrs|Ms|Miss|Dr|Prof|Pastor)\b|[A-Z][a-z]+(?: [A-Z][a-z]+)*$", m[2]):
+        return about, "who", value
+    if where and not own:                          # ("Chike is in Lagos", "Chike is in the kitchen")
+        return None
+    if where:                                      # "my exam is on Monday" and "... is in the big hall" don't contradict each other
+        when = re.search(r"\d|(?:mon|tues|wednes|thurs|fri|satur|sun)day|to(?:day|morrow|night)|week|month|january|february|march|april|\bmay\b|june|july|august|september|october|november|december|noon|morning|evening", value)
+        return (about, "when" if when else "where", value) if what.split()[-1] not in _RELS else None
+    return (about, "what", value) if _ONE.search(what) else None
+
+
 def _likes(m, _) -> list:
     how, verb, what = (m[1] or "").lower().strip(), m[2].lower(), _value(m[3], 14)
     if not what or _NOTHING.match(what) or len(what) < 3:
@@ -706,12 +1120,13 @@ def _project(m, _):
 
 
 def _mine(m, _):
-    what, v = m[1].lower(), _value(m[2], 7)
+    what, v = m[1].lower(), re.sub(r"^(?:now|currently|actually)\s+", "", _value(m[2], 7), flags=re.I)
     return [Found("my:" + what, "profile", f"{what[:1].upper()}{what[1:]}: {v}")] if v and not re.match(r"(?:not|very|too|so|slow|bad|good|the|on|at|in|over|closed|boring|hard|far|that|it|to)\b", v, re.I) else []
 
 
 def _favourite(m, _):
-    what, v = _value(m[1], 5).lower(), _value(m[2], 10)
+    what = re.sub(r"\s+(?:now|currently|these days)$", "", _value(m[1], 5).lower()).replace("color", "colour")
+    v = re.sub(r"^(?:now|currently|actually)\s+", "", _value(m[2], 10), flags=re.I)
     return [Found("fav:" + what, "preference", f"Favourite {what}: {v}")] if what and v and not _NOTHING.match(v) else []
 
 
@@ -744,7 +1159,7 @@ RULES = (
     (r"i work (?:at|for|with|in) (.+)", _at("work", "profile", "Works at {}", _place)),
     (r"i work as (?:a |an )?(.+)", _at("job", "profile", "Works as {}", _upto(6))),
     (rf"{_I} (\d{{1,2}})(?: years? old|yrs? old)\b", lambda m, ms: [Found("age", "profile", f"Was {m[1]} years old in {_when(ms):%B %Y}")]),
-    (r"my favou?rite (.{2,40}?) (?:is|are|was|has always been) (.+)", _favourite),
+    (r"my favou?rite (.{2,40}?) (?:is|are|has always been|(?:has |have )?(?:now )?changed to) (.+)", _favourite),
     (rf"(?:{_I}) allergic to (.+)", _at("allergy:{}", "profile", "Allergic to {}", _upto(8))),
     (r"i (?:don'?t|do not|never|can'?t) (eat|drink|smoke)(?: (.+))?$", _abstains),
     (rf"i (?:can )?speak ((?:{_TONGUES})\b.*)", _at("speaks", "profile", "Speaks {}", _upto(8))),

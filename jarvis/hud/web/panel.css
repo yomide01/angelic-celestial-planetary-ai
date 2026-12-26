@@ -119,6 +119,7 @@ body.coding #codebtn, body.coding #maxbtn { display: none; }
 .msg.junior .body { overflow-wrap: anywhere; position: relative; padding-left: 17px; }
 .msg.junior .body::before { content: ""; position: absolute; left: 0; top: 7px; bottom: 2px; width: 1px; background: linear-gradient(var(--accent), transparent); } .msg.junior .body::after { content: ""; position: absolute; left: -2px; top: 7px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .msg.junior .foot { padding-left: 14px; }
+.msg.draft .body { color: var(--muted); } .msg.draft .body::before { background: repeating-linear-gradient(var(--accent) 0 3px, transparent 3px 7px); } .msg.junior.draft .foot { padding-left: 22px; opacity: 1; }
 .kind { display: flex; align-items: center; gap: 5px; color: var(--accent); font: 400 13px/1.4 var(--display); margin-bottom: 2px; }
 .foot { display: flex; align-items: center; gap: 2px; height: 26px; color: var(--faint); font-size: 12px; opacity: 0; user-select: none; }
 .foot .ib { width: 24px; height: 24px; color: var(--faint); } .foot .ib:hover { color: var(--text); }

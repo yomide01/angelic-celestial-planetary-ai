@@ -285,7 +285,8 @@ def google(ctx, action: str, query: str = "", id: str = "", to: str = "", cc: st
             if not p.is_file():
                 return f"Error: there is no file at {p}."
             low = str(p).lower()
-            if secret_file(p) or protected(p) or any(s in low for s in ("\\.ssh\\", "\\.aws\\", "\\.gnupg\\", "\\login data", "\\cookies")):
+            from ..core.redact import key_file
+            if secret_file(p) or key_file(p) or protected(p) or any(s in low for s in ("\\.ssh\\", "\\.aws\\", "\\.gnupg\\", "\\login data", "\\cookies")):
                 return "Not run: that is a private/protected system or credential file; it stays on this laptop."
             f = d.files().create(body={"name": p.name}, media_body=MediaFileUpload(str(p), resumable=True),
                                  fields="id,webViewLink").execute()

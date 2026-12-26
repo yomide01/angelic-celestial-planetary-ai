@@ -80,10 +80,10 @@ def main():
         if text is not None:
             cv.itemconfigure(live, text=text)
         st = "normal" if cv.itemcget(live, "text") and not shown[0] else "hidden"      # (the banner has its place while he works)
-        x0, _, x1, _ = cv.bbox(live) or (W / 2, 0, W / 2, 0)
-        cv.coords(live_bg, x0 - 12, 2, x1 + 12, 24)
         for item in (live_bg, live):
             cv.itemconfigure(item, state=st)
+        x0, _, x1, _ = cv.bbox(live) or (W / 2, 0, W / 2, 0)      # (words that are hidden have no width)
+        cv.coords(live_bg, x0 - 12, 2, x1 + 12, 24)
         if st == "normal":
             root.attributes("-topmost", True)
 

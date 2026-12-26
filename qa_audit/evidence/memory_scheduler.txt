@@ -1,0 +1,27 @@
+﻿## mem1
+PASS duplicate kept once ["The user's favourite colour is turquoise", "The user's sister is called Bisi"]
+PASS contradiction replaced ["The user's favourite colour is maroon", "The user's sister is called Bisi"]
+PASS recall 'what colour do I like' ["The user's favourite colour is maroon"]
+FAIL recall 'what's my sibling's name' []
+FAIL recall 'which foods must I avoid' []
+FAIL recall 'where did I leave my vehicle' []
+FAIL recall 'peanut problem' []
+PASS search in 1500 messages 8 hits in 15 ms
+## mem2
+PASS facts survive restart ["The user's favourite colour is maroon", "The user's sister is called Bisi", 'The user is allergic to groundnuts', 'The user parks the car behind the church']
+PASS messages survive restart 
+PASS forgotten 
+files: [('memory.key', 305), ('memory.tail-3', 0), ('memory.vault', 2927)]
+PASS no plain text on disk 
+## mem3
+PASS still forgotten after restart ["The user's favourite colour is maroon", 'The user is allergic to groundnuts', 'The user parks the car behind the church']
+after flipping one byte: problem = My memory file was damaged or changed from outside; I couldn't read 1500 messages. The damaged file is kept as memory.damaged-20261226-052627.vault. | facts left: ["The user's favourite colour is maroon", 'The user is allergic to groundnuts', 'The user parks the car behind the church'] | messages left: 0
+files: ['memory.damaged-20261226-052627.key', 'memory.damaged-20261226-052627.tail-3', 'memory.damaged-20261226-052627.vault', 'memory.key', 'memory.tail-4', 'memory.vault']
+## sched1
+PASS due reminder fires once [('two days late', True), ('soon', False)]
+PASS no duplicate 
+## sched2 (restart)
+PASS missed alarm delivered at next start, marked missed [('while closed', True), ('daily', True)]
+PASS deleted stays deleted 
+PASS very late one isn't announced [{'text': 'soon', 'status': 'fired'}, {'text': 'while closed', 'status': 'fired'}, {'text': 'daily', 'status': 'pending'}, {'text': 'two days late', 'status': 'fired'}, {'text': 'deleted one', 'status': 'cancelled'}]
+PASS daily moved to tomorrow 

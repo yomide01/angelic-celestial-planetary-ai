@@ -24,6 +24,9 @@
 .nm { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .row .nm { flex: 1; } .row b, .chg b { font-weight: 600; font-size: 11px; }
 .row .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none; }
 .mM, .dir.hot { color: var(--warn); } .mA, .mU { color: var(--accent); } .mD { color: var(--bad); } .mD .nm { text-decoration: line-through; }
+.wb-menu { position: absolute; z-index: 30; min-width: 170px; padding: 4px; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / .3); }
+.wb-menu button { display: flex; width: 100%; justify-content: space-between; gap: 16px; padding: 5px 8px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; text-align: left; } .wb-menu button:hover, .wb-menu button:focus-visible { background: var(--hover); outline: 0; } .wb-menu kbd { color: var(--faint); font-size: 11px; }
+select.st { background: none; border: 0; color: inherit; font: inherit; } select.st option { background: var(--raised); color: var(--text); } .tight select.st { display: none; }
 .row.new { padding-left: 10px; } .row.new input { flex: 1; min-width: 0; background: var(--raised); border: 1px solid var(--accent); border-radius: 4px; padding: 0 5px; }
 .fi { flex: none; width: 18px; text-align: center; font: 700 9.5px/16px var(--ui); letter-spacing: -.02em; color: var(--faint); } .fi1 { color: var(--hk); } .fi2 { color: var(--ha); } .fi3 { color: var(--hs); } .fi4 { color: var(--hy); }
 .results { flex: 1; overflow: auto; padding-bottom: 20px; } .results summary { display: flex; align-items: center; gap: 5px; height: 23px; padding: 0 10px 0 6px; cursor: pointer; list-style: none; } .results summary:hover { background: var(--hover); } details[open] > summary > .i { transform: rotate(90deg); }

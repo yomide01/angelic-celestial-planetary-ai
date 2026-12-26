@@ -4,10 +4,14 @@ data/memory.vault  =  header | facts and list of blocks | block | block | ...
 data/memory.tail-N =  the newest records, one by one
   header   how the key is locked: 1 = by Windows for this user (DPAPI), 2 = by a passphrase (a backup). The key itself is
            256 random bits and is never written down open. data/memory.key is a second copy of this header, for a damaged one.
-  block    about 256 KB of messages squeezed together (LZMA), which is what makes it small.
+  block    about 64 KB of messages squeezed together (LZMA), which is what makes it small. A damaged byte costs the block it is in, so
+           blocks are kept small (those written before 27 Dec 2026 hold 256 KB and stay readable as they are).
   tail     what is said is appended there at that moment (0.05 ms), and folded into the last block now and then: a new tail is
            begun first, then a whole new vault is written beside the old one and takes its place in one step, then the old
            tail goes. So at every moment, whatever is switched off, the files together hold everything, once.
+data/memory.vault-copies/  one whole copy a day, the newest five, locked with the same key. What damage takes out of the vault comes
+           back from there by itself. What is forgotten goes out of the copies too: they are made anew right after. (They are on the
+           same disk and open only under this Windows account: `python -m jarvis.memory backup` is for a lost laptop.)
 Everything after the header is AES-256-GCM (Windows' own CNG) with a fresh nonce; each part is tied to these files and to its
 place in them, so a changed, swapped or missing part is noticed. Only in Junior's own memory is anything ever readable.
 """
@@ -34,7 +38,8 @@ MAGIC = b"JUNIORV1"
 WINDOWS, PASSPHRASE = 1, 2
 HEAD = struct.Struct("<8sB16s16sH")         # magic, how the key is locked, this file's id, salt, length of the locked key
 FRAME = struct.Struct("<cII")               # kind, place in the file, length; then nonce, text, tag
-BLOCK = 256 * 1024                          # a block takes messages until it holds this much text
+BLOCK = 64 * 1024                           # a block takes messages until it holds this much text
+COPIES, COPY_AFTER = 5, 20 * 3600           # so many daily copies are kept; a new one when the newest is older than this (seconds)
 FOLD_AT, FOLD_BYTES = 64, 48 * 1024         # so many new records (or bytes) are folded into the last block
 # (a dictionary as long as a block: the preset's own would take 600 MB of RAM to pack)
 LZ = [{"id": lzma.FILTER_LZMA2, "preset": 9 | lzma.PRESET_EXTREME, "dict_size": 1 << 20, "lc": 4, "lp": 0, "pb": 0}]
@@ -259,21 +264,25 @@ class Vault:
         self.f = self._mutex = self._thread = None
         self.unsaved: list = []              # what a full disk refused; tried again
         self.wake, self.closing = threading.Event(), False
+        self.new = False                     # begun just now, because there was no file
+        self.daily, self._look_at = False, 0.0          # Junior's own memory gets a copy a day; when to look next whether one is due
         self._empty()
         if write:
             self._claim()
         try:
-            if not self.path.exists():
+            only_tails = write and passphrase is None and self.path.with_suffix(".key").exists() and bool(self._tails())       # the big file is gone, the newest records aren't
+            if not self.path.exists() and not only_tails:
                 if not write:
                     raise VaultError(f"there is no memory file at {self.path}")
                 self.head, self.cipher = _new_header(passphrase)
                 self.loaded.set()
                 self._keep_head()
                 self._rewrite(lambda: ([], []))
+                self.new = True
                 return
             for go in range(1 if write else 5):       # (only looking, while Junior is just swapping his files: look again)
                 try:
-                    self._load(self.path.read_bytes(), passphrase, strict)
+                    self._load(self.path.read_bytes() if self.path.exists() else b"", passphrase, strict)
                     if not self.problem:
                         break
                 except KeyLocked:
@@ -291,9 +300,12 @@ class Vault:
                 for p in self.files():
                     p.with_name(stamp + p.name[len(self.path.stem):]).write_bytes(p.read_bytes())
                 self.problem += f" The damaged file is kept as {stamp}{self.path.suffix}."
-                log.error("memory: %s", self.problem)
                 self.wait()
-                self.fold()
+                said = self.refill()
+                self.problem += said
+                log.error("memory: %s", self.problem)
+                if not said:
+                    self.fold()
             elif write:
                 if getattr(self, "_legacy_upgrade", False):
                     self.wait()
@@ -315,6 +327,8 @@ class Vault:
         self.gen = self.tail_n = self.tail_bytes = 0          # which tail is written to, and what is in it
         self.next_msg = self.next_fact = 1
         self._gone: set[int] = set()
+        self._gone_facts: set[int] = set()
+        self._facts_read = False                              # could the saved facts themselves be read?
         self.loaded = threading.Event()
 
     def _tail(self, gen: int) -> Path:
@@ -370,6 +384,16 @@ class Vault:
         aad = (self.head + kind + struct.pack("<I", at)) if legacy else self._about(kind, at, gen)
         return kind, at, self.cipher.decrypt(data[pos + FRAME.size:end], aad), end
 
+    def _next_block(self, data: bytes, pos: int) -> int:
+        """Where the next whole block of messages begins, when the list that says so is lost or a length is wrong."""
+        while (pos := data.find(b"M", pos)) >= 0:
+            if pos + FRAME.size <= len(data):
+                _, at, n = FRAME.unpack_from(data, pos)
+                if 0 < at < 1_000_000 and 28 <= n <= len(data) - pos - FRAME.size and self._part(data, pos)[2] is not None:
+                    return pos
+            pos += 1
+        return len(data)
+
     def _load(self, data: bytes, passphrase: str | None, strict: bool):
         wrong: list[str] = []
         legacy = False
@@ -411,9 +435,10 @@ class Vault:
             raise KeyLocked("wrong passphrase, or the backup is damaged")
         else:
             wrong.append("the saved facts")
-            pos = first[3] if first else len(data)
+            pos = self._next_block(data, len(self.head)) if not legacy else first[3] if first else len(data)
         good: list[tuple[Block, bytes]] = []
         ops = []
+        self._facts_read = known is not None
         if known:
             self.facts = {f[0]: tuple(f) for f in known["facts"]}
             self.meta, (self.next_msg, self.next_fact) = known["meta"], known["next"]
@@ -437,11 +462,15 @@ class Vault:
             while (p := self._part(data, pos, legacy=legacy)) and p[0] == b"M":
                 if p[2] is None:
                     wrong.append("a block of messages")
-                else:
-                    ms = unpack_messages(p[2])
-                    good.append((Block(ms[0][0], ms[-1][0], len(ms), sum(len(m[3]) for m in ms), data[pos:p[3]]), p[2]))
+                    pos = p[3] if legacy else self._next_block(data, pos + 1)      # (its length may be what is wrong)
+                    continue
+                ms = unpack_messages(p[2])
+                good.append((Block(ms[0][0], ms[-1][0], len(ms), sum(len(m[3]) for m in ms), data[pos:p[3]]), p[2]))
                 pos = p[3]
-        if passphrase is not None or legacy:           # a backup or legacy inline file has no .tail-N files
+                if not legacy and pos < len(data) and not self._part(data, pos):
+                    wrong.append("a block of messages")
+                    pos = self._next_block(data, pos)
+        if passphrase is not None or legacy or known and known.get("copy"):           # a backup, a daily copy or a legacy inline file has no .tail-N files
             tails = []
             self.gen = int(known.get("gen", 0)) if known else 0
         else:
@@ -482,6 +511,7 @@ class Vault:
                 self._apply(op)
             if op[0] == "x":
                 self._gone |= set(op[1])
+                self._gone_facts |= set(op[2])
         self.next_msg = max([self.next_msg, *(m[0] + 1 for m in self.msgs[-1:])])
         self.next_fact = max([self.next_fact, *(i + 1 for i in self.facts)])
         if self.write and passphrase is None and not (copy.exists() and copy.read_bytes() == self.head):
@@ -557,7 +587,7 @@ class Vault:
     def _helper(self):
         """Makes sure the disk really has it (20-400 ms here), and folds the newest records into the last block."""
         while not self.closing:
-            self.wake.wait()
+            self.wake.wait(max(1.0, self._look_at - time.time()) if self.daily else None)
             time.sleep(0.15)                 # (several at once go together)
             self.wake.clear()
             if self.closing:
@@ -576,6 +606,10 @@ class Vault:
                 if self.unsaved:
                     time.sleep(1)
                     self.wake.set()
+                if self.daily and time.time() >= self._look_at:
+                    self._look_at = time.time() + 600       # (when it fails: again in ten minutes)
+                    self.care_for_copies()
+                    self._look_at = time.time() + 3600
             except Exception:
                 log.exception("memory: saving in the background failed; trying again at the next message")
 
@@ -583,6 +617,126 @@ class Vault:
         """The newest records go into the last block (or a new one when that is full)."""
         self.wait()
         self._rewrite(functools.partial(self._from, None))
+
+    # ── the daily copies ──
+    def copies(self) -> list[Path]:
+        """The oldest first. The name ends with the moment (ms) it was made."""
+        folder = self.path.with_name(self.path.name + "-copies")
+        return sorted((p for p in folder.glob("*.vault") if p.stem.rsplit("-", 1)[-1].isdigit()), key=self._made)
+
+    @staticmethod
+    def _made(p: Path) -> int:
+        return int(p.stem.rsplit("-", 1)[-1])
+
+    def copy_now(self) -> Path | None:
+        """Everything in one file, written whole, read back from the disk and compared before it counts. None = there is nothing to copy."""
+        self.wait()
+        with self.folding:
+            with self.lock:
+                if self.closing or not self.msgs and not self.facts:
+                    return None
+                keep, new = self._from(None)
+                msgs, facts, meta, nexts = self.msgs[:], [list(f) for f in self.facts.values()], dict(self.meta), [self.next_msg, self.next_fact]
+                made = max(round(time.time() * 1000), int(self.meta.get("forgot") or 0) + 1)
+            first, blocks = self._image(self._seal, self._placed(keep), [(b.first, b.last, b.n, b.size) for b in keep], new, facts, meta, nexts, copy=made)
+            folder = self.path.with_name(self.path.name + "-copies")
+            folder.mkdir(exist_ok=True)
+            to = folder / f"{time.strftime('%Y%m%d-%H%M%S', time.localtime(made / 1000))}-{made}.vault"
+            tmp = to.with_suffix(".tmp")
+            try:
+                with open(tmp, "wb") as f:
+                    f.write(b"".join([self.head, first, *(b.sealed for b in blocks)]))
+                    f.flush()
+                    os.fsync(f.fileno())
+                back = Vault(tmp, write=False, strict=True)
+                same = back.msgs == msgs and [list(x) for x in back.facts.values()] == facts
+                back.close()
+                if not same:
+                    raise VaultError("the daily copy didn't read back the same, so it wasn't kept")
+                os.replace(tmp, to)
+            finally:
+                tmp.unlink(missing_ok=True)
+        log.info("memory: daily copy made (%d messages, %d facts)", len(msgs), len(facts))
+        return to
+
+    def care_for_copies(self):
+        """A new copy when one is due; then the old ones go, and at once those that still hold something the owner had forgotten."""
+        have, forgot, now = self.copies(), int(self.meta.get("forgot") or 0), time.time() * 1000
+        newest = self._made(have[-1]) if have else 0
+        try:
+            if newest <= forgot or not 0 <= now - newest < COPY_AFTER * 1000:
+                self.copy_now()
+        finally:                             # (even when the disk is full: forgotten is forgotten, and the vault itself is whole)
+            have = self.copies()
+            stale = [p for p in have if self._made(p) <= forgot]
+            good = [p for p in have if p not in stale]
+            for p in stale + ([] if self.problem else good[:-COPIES]):       # after damage nothing is thrown away in the same session
+                try:
+                    p.unlink()
+                except OSError as e:
+                    log.warning("memory: couldn't remove an old copy: %s", e)
+
+    def refill(self) -> str:
+        """What damage took, back from the newest copy that can be read (and from older ones where that one is hurt too). Only what is
+        missing is added. In words what came back, "" = nothing."""
+        n_msgs = n_facts = 0
+        day = ""
+        for p in reversed(self.copies()):
+            if self._made(p) <= int(self.meta.get("forgot") or 0):      # it may hold what was forgotten since
+                continue
+            try:
+                old = Vault(p, write=False)
+                old.wait()
+            except (VaultError, OSError) as e:
+                log.warning("memory: the copy %s can't be read: %s", p.name, e)
+                continue
+            with self.lock:
+                mine = {m[0]: m for m in self.msgs}
+                if any(m[0] in mine and mine[m[0]] != m for m in old.msgs):       # numbered differently (something was joined since): by their content
+                    have, extra = Counter(map(message_key, self.msgs)), []
+                    for m in old.msgs:
+                        k = message_key(m)
+                        if have[k] > 0:
+                            have[k] -= 1
+                        else:
+                            extra.append(m)
+                    self.msgs = [(i, *m[1:]) for i, m in enumerate(sorted([*self.msgs, *extra], key=lambda m: m[1]), 1)] if extra else self.msgs
+                else:
+                    extra = [m for m in old.msgs if m[0] not in mine and m[0] not in self._gone]
+                    self.msgs = sorted([*self.msgs, *extra], key=lambda m: m[0])
+                if not self._facts_read:     # (when they could be read, one that is missing was deleted on purpose)
+                    keys = {f[4] for f in self.facts.values() if f[4]}
+                    for i, f in old.facts.items():
+                        if i not in self.facts and i not in self._gone_facts and not (f[4] and f[4] in keys):
+                            self.facts[i] = f
+                            n_facts += 1
+                    self.meta = {**old.meta, **self.meta}
+                n_msgs += len(extra)
+                self.next_msg = max(self.next_msg, old.next_msg, self.msgs[-1][0] + 1 if self.msgs else 1)
+                self.next_fact = max([self.next_fact, old.next_fact, *(i + 1 for i in self.facts)])
+                self.version += 1
+            day = day or time.strftime("%d %b %H:%M", time.localtime(self._made(p) / 1000))
+            whole = not old.problem
+            old.close()
+            if whole:
+                break
+        if not n_msgs and not n_facts:
+            return ""
+        self._rewrite(lambda: ([], list(self.msgs)))
+        return f" I brought back {n_msgs} messages and {n_facts} facts from my automatic copy of {day}."
+
+    def _placed(self, keep: list[Block]) -> list[bytes]:
+        """Blocks as they are, each tied to the place it has in the file."""
+        sealed = []
+        for i, b in enumerate(keep, 1):
+            if FRAME.unpack_from(b.sealed)[1] != i:       # it moved up: tie it to its new place
+                body = self._part(b.sealed, 0)[2]
+                if body is None:
+                    raise VaultError("a block of my memory changed while I was using it")
+                sealed.append(self._seal(b"M", i, body))
+            else:
+                sealed.append(b.sealed)
+        return sealed
 
     def _from(self, changed) -> tuple[list, list]:
         """(blocks that can stay as they are, the messages after them). changed = numbers of messages that went away."""
@@ -608,12 +762,15 @@ class Vault:
         if part:
             yield part, size
 
-    def _image(self, seal, keep: list[bytes], shape: list, new: list[tuple], facts: list, meta: dict, nexts: list, gen: int = 0):
+    def _image(self, seal, keep: list[bytes], shape: list, new: list[tuple], facts: list, meta: dict, nexts: list, gen: int = 0,
+               copy: int = 0):
         """The parts of a file: facts and list of blocks, then the blocks. keep = blocks that are ready."""
         blocks = [Block(*s, sealed) for s, sealed in zip(shape, keep)]
         for part, size in self._blocks_of(new):
             blocks.append(Block(part[0][0], part[-1][0], len(part), size, seal(b"M", len(blocks) + 1, pack_messages(part))))
         first = {"gen": gen, "facts": facts, "meta": meta, "next": nexts, "blocks": [[b.n, b.first, b.last, b.size, len(b.sealed)] for b in blocks]}
+        if copy:
+            first["copy"] = copy             # a file that stands alone, without tails
         return seal(b"F", 0, _pack(_js(first))), blocks
 
     def _rewrite(self, plan):
@@ -639,16 +796,7 @@ class Vault:
                 if old:
                     os.fsync(old.fileno())
                     old.close()
-                sealed = []
-                for i, b in enumerate(keep, 1):
-                    if FRAME.unpack_from(b.sealed)[1] != i:       # it moved up: tie it to its new place
-                        body = self._part(b.sealed, 0)[2]
-                        if body is None:
-                            raise VaultError("a block of my memory changed while I was using it")
-                        sealed.append(self._seal(b"M", i, body))
-                    else:
-                        sealed.append(b.sealed)
-                first, blocks = self._image(self._seal, sealed, [(b.first, b.last, b.n, b.size) for b in keep], new, facts, meta, nexts, gen)
+                first, blocks = self._image(self._seal, self._placed(keep), [(b.first, b.last, b.n, b.size) for b in keep], new, facts, meta, nexts, gen)
                 with open(tmp, "wb") as f:
                     f.write(b"".join([self.head, first, *(b.sealed for b in blocks)]))
                     f.flush()
@@ -703,13 +851,51 @@ class Vault:
                 if not m and not f:
                     return 0, 0
                 self._do(["x", sorted(m), sorted(f)])             # so it holds even if the rewrite below is interrupted
+                self._do(["meta", {"forgot": round(time.time() * 1000)}])       # copies made before this moment no longer count
                 self.version += 1
             self._rewrite(functools.partial(self._from, m))
+            if self.daily:
+                self._look_at = 0.0          # and are replaced now
+                self._nudge()
             return len(m), len(f)
+
+    def wipe(self) -> tuple[int, int, list[str]]:
+        """Everything goes, with the daily copies, the damaged files and those set aside: (messages, facts, files that wouldn't go)."""
+        self.wait()
+        left = []
+        with self.folding:
+            with self.lock:
+                m, f = [x[0] for x in self.msgs], list(self.facts)
+                self._do(["x", m, f])                              # (so it holds even if the rewrite below is interrupted)
+                self._do(["meta", {"was": {}, "forgot": round(time.time() * 1000)}])
+                self.meta = {k: x for k, x in self.meta.items() if k in ("old_db", "forgot")}
+                self.version += 1
+            self._rewrite(lambda: ([], []))
+            mine, stem = set(self.files()), self.path.stem.split(".")[0]
+            folder = self.path.with_name(self.path.name + "-copies")
+            for p in [*(folder.iterdir() if folder.is_dir() else ()), *self.path.parent.glob(f"{stem}.*")]:
+                if p in mine or p.is_dir():
+                    continue
+                try:
+                    p.unlink()
+                except OSError as e:
+                    log.warning("memory: couldn't delete %s: %s", p.name, e)
+                    left.append(p.name)
+        return len(m), len(f), left
+
+    def renew(self):
+        """Something was taken out of `meta` for good: the files, and the daily copies, are written anew without it."""
+        with self.folding:
+            self._do(["meta", {"forgot": round(time.time() * 1000)}])
+            self.fold()
+        if self.daily:
+            self._look_at = 0.0
+            self._nudge()
 
     def merge(self, msgs: list[tuple], facts: list[tuple], meta: dict | None = None) -> tuple[int, int]:
         """Take in the records that aren't here yet (a backup, the old database). Doing it twice changes nothing."""
         self.wait()
+        meta = {k: x for k, x in (meta or {}).items() if k not in ("was", "forgot")}       # (these speak of the other file's own numbers and days)
         with self.folding:
             with self.lock:
                 have = Counter(message_key(m) for m in self.msgs)
@@ -840,6 +1026,13 @@ def open_shared(path: Path) -> Vault:
                 if p.exists():
                     os.replace(p, path.with_name(f"{path.stem}.aside-{stamp}{p.name[len(path.stem):]}"))
             v = Vault(path)
+        if v.path == path and v.new and v.copies():        # there was no file, or none that opens
+            try:
+                back = v.refill()
+                if back:
+                    why = (why or "My memory file was gone.") + back
+            except Exception:
+                log.exception("memory: bringing back the daily copy failed; the copies stay")
         if why:
             v.problem = why
             log.error("memory: %s", why)
@@ -858,6 +1051,8 @@ def open_shared(path: Path) -> Vault:
                     continue
                 except Exception:
                     log.exception("memory: couldn't join %s", p.name)
+            v.daily, v._look_at = True, time.time() + 60       # the copy of the day: not while everything is starting
+            v._nudge()
         _open_here[where] = v
         return v
 

@@ -33,6 +33,87 @@ SECRET_ENV = re.compile(r"KEY|TOKEN|SECRET|PASSWORD|PASS|CREDENTIAL", re.I)
 _own: tuple[float, frozenset] = (-1.0, frozenset())
 
 
+# Files that are there to hold keys and passwords, whoever they belong to
+_KEY_FILE = re.compile(r"^(?:[\w-]*\.env(?:\.[\w.-]+)?|\.envrc|credentials\.\w+|client_secret.*\.json|service[-_]?account.*\.json|[\w-]*secrets?\.(?:json|ya?ml|toml|ini|txt)|"
+                       r".*passwords?[\w ().-]*\.(?:txt|csv|json)|\.npmrc|\.pypirc|[._]netrc|\.git-credentials|\.pgpass|id_(?:rsa|dsa|ecdsa|ed25519)|"
+                       r"[^\\/]+\.(?:pem|ppk|pfx|p12|key|kdbx?|jks|keystore))$", re.I)
+_NO_KEYS_IN_IT = re.compile(r"example|sample|template|\.dist$|^(?:process|meta|import\.meta)\.env|^(?:e|ev|evt|event|item|obj|this|self|props|entry|row|x)\.key$", re.I)
+_LOOKS_ONLY = re.compile(r"^\s*(?:get-content|gc|cat|type|select-string|sls|findstr|test-path|get-item|gi|get-childitem|gci|ls|dir|git\s+(?:check-ignore|status|ls-files))\b[^|;&{}()`<>\n]*$", re.I)
+_PLAIN = re.compile(r"^(?:x+|\*+|\.+|change[_ -]?me|your[_ -].*|<.*>|example|test|none|null|true|false|yes|no|on|off|\d{1,5}|development|production|staging|local|debug|info|warn(?:ing)?|error|"
+                    r"localhost|(?:https?://)?(?:localhost|127\.0\.0\.1)(?::\d+)?(?:/[\w/-]*)?)?$", re.I)
+_GIVEN = re.compile(r"([A-Za-z_][\w.-]*[\"']?[ \t]*[=:][ \t]*)(\S.*)$")
+
+
+def key_file(path) -> bool:
+    """A .env, a private key, a list of passwords...: in any folder, also in the user's own projects."""
+    text = str(path or "").replace("/", "\\").rstrip("\\")
+    name = text.rsplit("\\", 1)[-1]
+    return bool(_KEY_FILE.match(name) and not _NO_KEYS_IN_IT.search(name)) or bool(re.search(r"\\\.aws\\credentials$", text, re.I))
+
+
+def names_key_file(cmd: str) -> bool:
+    """Does a command name such a file?"""
+    return any(key_file(w) for w in re.split(r"[\s'\"|;,()<>{}=]+", cmd or "") if w)
+
+
+def only_shows(cmd: str) -> bool:
+    """It just shows or lists it, so what it prints can be hidden. Anything else (encoding it, copying it, a program that reads it) can't be followed."""
+    return bool(_LOOKS_ONLY.match(cmd or ""))
+
+
+def _value(v: str) -> str:
+    bare = re.sub(r"\s+#.*$", "", v).strip().strip("\"',")
+    return v if _PLAIN.match(bare) else "[hidden]"
+
+
+def hide_given(text: str) -> str:
+    """NAME=value: the name stays, the value goes."""
+    return "\n".join(_GIVEN.sub(lambda m: m.group(1) + _value(m.group(2)), line) for line in text.split("\n"))
+
+
+def hide_values(text: str, name: str = "") -> str:
+    """What is in a file of keys, without the keys: which names are set, never to what."""
+    import json
+    text = re.sub(r"-----BEGIN [^-]+-----[\s\S]*?(?:-----END [^-]+-----|\Z)", "[a private key or certificate: hidden]", text)
+    if name.lower().endswith(".csv"):
+        rows = [r for r in text.splitlines() if r.strip()]
+        return f"{rows[0]}\n[{len(rows) - 1} rows with passwords: hidden]" if rows else ""
+    if text.lstrip()[:1] in "{[":
+        def clean(x):
+            if isinstance(x, dict):
+                return {k: clean(v) for k, v in x.items()}
+            if isinstance(x, list):
+                return [clean(v) for v in x]
+            return x if isinstance(x, bool) or x is None else _value(str(x))
+        try:
+            return json.dumps(clean(json.loads(text)), indent=2, ensure_ascii=False)
+        except ValueError:
+            pass
+    out = []
+    for line in text.split("\n"):
+        s = line.strip()
+        if not s or re.fullmatch(r"\[[^\]]+\]", s) or s.startswith("[a private key"):
+            out.append(line)
+        elif _GIVEN.search(line):
+            out.append(_GIVEN.sub(lambda m: m.group(1) + _value(m.group(2)), line))
+        elif s.startswith(("#", ";", "//")) and " " in s:
+            out.append(line)
+        else:                       # the rest of a value over several lines, or a list without names
+            out.append("[hidden]")
+    return "\n".join(out)
+
+
+def hide_quoted_lines(text: str) -> str:
+    """A search that found something in a file of keys shows its lines: "app\\.env:3: KEY=..."."""
+    if not re.search(r"\.env\b|secret|credential|password|netrc|npmrc|pypirc", text, re.I):
+        return text
+    out = []
+    for line in text.split("\n"):
+        m = re.match(r"\s*[\[(>-]*\s*((?:[A-Za-z]:)?[^:|\n]{1,240}?)(:\d+[: ]|:\s)(.*)$", line)
+        out.append(f"{line[:m.start(3)]}{hide_given(m.group(3))}" if m and key_file(m.group(1).strip()) else line)
+    return "\n".join(out)
+
+
 def _known_secrets() -> dict[str, str]:
     """Read afresh each time: keys are loaded after the first log line, and new ones can be saved while Junior runs."""
     got = {v: k for k in list(os.environ) if SECRET_ENV.search(k) and len(v := os.environ.get(k) or "") >= 8}
@@ -90,6 +171,8 @@ def mask(text: str) -> str:
     for v in own_keys() | _runtime_tokens():
         if v in text:
             text = text.replace(v, "[my own key: hidden]")
+    for rx in SHAPES[:6]:       # keys of the well-known services, wherever they stood (with a figure in them: "sk-loading-spinner" is a style, not a key)
+        text = rx.sub(lambda m: m.group(0).replace(m.group(1), "[key: hidden]") if re.search(r"\d", m.group(1)) else m.group(0), text)
     for rx in SHAPES[6:]:       # ya29.*, JWT, Bearer, PEM private keys
         text = rx.sub(lambda m: m.group(0).replace(m.group(1), "[secret]") if m.re.groups else "[secret]", text)
 
@@ -108,8 +191,8 @@ def project_keys(root) -> dict[str, str]:
     from pathlib import Path
     files = []
     try:
-        for f in [*Path(root).glob(".env*"), *Path(root).glob("*/.env*")][:12]:
-            if f.is_file() and not re.search(r"example|sample|template", f.name, re.I) and f.stat().st_size < 200_000:
+        for f in dict.fromkeys([*Path(root).glob(".env*"), *Path(root).glob("*.env"), *Path(root).glob("*/.env*")][:16]):
+            if f.is_file() and key_file(f) and f.stat().st_size < 200_000:
                 files.append((str(f), f.stat().st_mtime_ns))
     except OSError:
         return {}
@@ -122,6 +205,8 @@ def project_keys(root) -> dict[str, str]:
         try:
             for k, v in dotenv_values(f, interpolate=False).items():
                 if v and SECRET_ENV.search(k) and not NO_REAL_KEY.match(v):
+                    got[v] = k
+                elif v and re.fullmatch(r"[\w+/=.\-]{20,}", v) and re.search(r"\d", v) and re.search(r"[A-Za-z]", v):      # no telling name, but it looks like one
                     got[v] = k
                 elif v and (m := re.search(r"://[^/\s:@]*:([^@\s]{4,})@", v)):      # a database address with its password in it
                     got[m.group(1)] = k

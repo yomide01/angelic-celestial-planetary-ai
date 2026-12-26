@@ -5,6 +5,9 @@ Four ways to notice somebody, because one is not enough (a face can't be seen in
   - something big moving right in front of it (a first time: a loud spoken warning; still there: the siren),
   - the keyboard, touchpad or mouse being touched,
   - the charger being pulled out.
+A quiet guard (the user wants no noise) notices the same things, but makes no sound and shows nothing: it takes a picture with the time each
+time and tells its owner when they are back.
+
 Where the owner's own face is in view, nothing rings. The siren is made here and played at full volume; the words come in between.
 """
 from __future__ import annotations
@@ -136,14 +139,68 @@ def siren() -> str:
     return str(SIREN)
 
 
-def remember(until: float | None):
+def pictures() -> list:
+    """The pictures taken on guard, oldest first."""
+    return sorted((DATA / "captures" / "guard").glob("*.jpg"))
+
+
+def _take(jpg, img) -> str:
+    """Keep this moment: with its time in the name, and as the latest one."""
+    folder = DATA / "captures" / "guard"
+    folder.mkdir(parents=True, exist_ok=True)
+    data, p = jpg(img, 88), folder / f"{datetime.datetime.now():%Y-%m-%d %H.%M.%S}.jpg"
+    p.write_bytes(data)
+    (DATA / "captures" / "guard_latest.jpg").write_bytes(data)
+    return p.name
+
+
+def _tell_owner(ctx, hud, came: list[str], shots: int) -> None:
+    """The quiet guard's report, once its owner is back."""
+    many = len(came) > 6
+    text = (f"Welcome back. While you were away I noticed something {len(came)} time{'s' * (len(came) != 1)}: {'; '.join(came[:6])}{'; and more' if many else ''}. "
+            + (f"I took {shots} picture{'s' * (shots != 1)}, without a sound. Say \"show me the guard picture\" to see the last one. " if shots else "My camera saw nothing, so there is no picture. ")
+            + "I'm still on guard; say \"stop guarding\" to end it.")
+    log.info("guard: reported to the owner")
+    ctx.memory.add_message("assistant", text)
+    if hud is not None:
+        hud.emit(type="reply", text=text)
+        hud._announce(text.replace(" (", ", ").replace(")", ""))
+
+
+def quiet_before() -> bool | None:
+    """Was the guard from before a restart a quiet one?"""
+    try:
+        return json.loads(STATE.read_text(encoding="utf-8")).get("quiet")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def remember(until: float | None, quiet: bool | None = None):
     try:
         if until is None:
             STATE.unlink(missing_ok=True)
         else:
-            STATE.write_text(json.dumps({"until": until}), encoding="utf-8")
+            STATE.write_text(json.dumps({"until": until, "quiet": quiet}), encoding="utf-8")
     except OSError:
         log.info("couldn't keep the guard's end time")
+
+
+def carry_on() -> None:
+    """I am about to restart by myself (my display broke down): the new me goes straight back on guard, without a question."""
+    secs = left()
+    if secs:
+        try:
+            STATE.write_text(json.dumps({"until": time.time() + secs, "quiet": quiet_before(), "by_myself": time.time()}), encoding="utf-8")
+        except OSError:
+            log.info("couldn't leave a note for the new me")
+
+
+def restarted_by_myself() -> bool:
+    """Was it me who restarted, a moment ago? After anything else (closed, a crash, the laptop off) the camera waits for the user's yes."""
+    try:
+        return 0 <= time.time() - float(json.loads(STATE.read_text(encoding="utf-8"))["by_myself"]) < 180
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def left() -> float:
@@ -154,8 +211,9 @@ def left() -> float:
         return 0.0
 
 
-def stand(ctx, hud, live, seconds: float, stop: threading.Event, someone_else, jpg, loudly, settle: bool = True) -> list[str]:
-    """The guard itself, until `stop` or the time is up. Returns when and why he rang."""
+def stand(ctx, hud, live, seconds: float, stop: threading.Event, someone_else, jpg, loudly, settle: bool = True, hushed=lambda: False) -> list[str]:
+    """The guard itself, until `stop` or the time is up. Returns when and why he rang (or, on a quiet guard, what he noticed).
+    hushed: asked each time, so "no noise" said in the middle of the night counts at once."""
     import ctypes
 
     import psutil
@@ -165,13 +223,25 @@ def stand(ctx, hud, live, seconds: float, stop: threading.Event, someone_else, j
     signs, end, came = Signs(time.time()), time.time() + seconds, []
     if not settle:
         signs.quiet_until = time.time() + 3
-    remember(end)
+    told = shots = 0                                               # quiet: how much of it the owner has heard, and the pictures since
+    alone, back, spoke = time.time(), 0, getattr(hud, "owner_spoke", 0) if hud is not None else 0
+    remember(end, hushed())
     try:
         while not stop.wait(0.5) and time.time() < end:
             awake(0x80000001)                                      # the laptop stays awake as long as this thread guards
             now = time.time()
             fresh = live.running and live.history and now - live.history[-1][0] < 3
             faces = live.faces if fresh else []
+            quiet = hushed()
+            if len(came) > told:                                   # the owner is back when I see their face for a while, or hear their voice
+                here = any(d["name"] == "owner" for d in faces)
+                back = back + 1 if here else 0
+                heard = getattr(hud, "owner_spoke", 0) if hud is not None else 0
+                if quiet and (back >= 8 and now - alone > 60 or heard > spoke):
+                    _tell_owner(ctx, hud, came[told:], shots)
+                    told, shots, back = len(came), 0, 0
+                    signs.quiet_until = now + 60
+                spoke = max(spoke, heard)
             battery = psutil.sensors_battery()
             working = hud is not None and hud.busy                 # my own clicks are nobody's touch
             what, why = signs.look(now, stranger=bool(faces) and someone_else(faces), owner=any(d["name"] == "owner" for d in faces),
@@ -180,7 +250,16 @@ def stand(ctx, hud, live, seconds: float, stop: threading.Event, someone_else, j
             if not what:
                 continue
             at = f"{datetime.datetime.now():%H:%M}"
-            log.info("guard: %s (%s)", what, why)
+            log.info("guard: %s%s (%s)", what, ", quietly" if quiet else "", why)
+            if quiet:
+                if fresh and shots < 60:
+                    _take(jpg, live.latest)
+                    shots += 1
+                came.append(f"{at} ({why})")
+                ctx.memory.add_message("assistant", f"[guard] Noticed quietly at {at}: {why}.")
+                alone = signs.warned = now
+                signs.quiet_until = now + (6 if len(came) < 20 else 60)
+                continue
             if what == "warn":
                 if hud is not None:
                     loudly(lambda: hud.speaker.say("I can see you. Please step away from this laptop, or I will sound the alarm."))
@@ -188,15 +267,14 @@ def stand(ctx, hud, live, seconds: float, stop: threading.Event, someone_else, j
                 continue
             came.append(f"{at} ({why})")
             if fresh:
-                (DATA / "captures").mkdir(parents=True, exist_ok=True)
-                (DATA / "captures" / "guard_latest.jpg").write_bytes(jpg(live.latest, 88))
+                _take(jpg, live.latest)
             ctx.memory.add_message("assistant", f"[guard] The alarm rang at {at}: {why}.")
             if hud is not None:
                 hud.emit(type="reply", text=f"I rang the alarm at {at}: {why}." + (" I kept one picture on this laptop (data/captures/guard_latest.jpg)." if fresh else ""))
                 loudly(lambda: hud._ring(f"Step away from this laptop! Wake up, wake up! It's {at}, and {why}.", sound=siren(), seconds=90, first=6.0))
             yours = hud is not None and time.time() - getattr(hud, "owner_spoke", 0) < 100
             signs.quiet_until = time.time() + (120 if yours else 12)        # then he is on guard again: silencing it is not the end
-            signs.warned = time.time()
+            signs.warned, told = time.time(), len(came)
     finally:
         awake(0x80000000)
     remember(None)

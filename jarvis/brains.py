@@ -23,10 +23,11 @@ import logging
 
 import openai
 from openai import OpenAI
+from openai.types.chat import ChatCompletion
 
 from .config import DATA
 from .net import net
-from .util import fmt_seconds
+from .util import est_tokens, fmt_seconds
 
 log = logging.getLogger("junior.brains")
 _POOL = cf.ThreadPoolExecutor(max_workers=16, thread_name_prefix="brain")
@@ -79,6 +80,7 @@ class Brain:
     timed_at: float = 0.0     # when that was last seen (services recover: an old "slow" is forgotten)
     local: bool = False      # the offline brain on this laptop (local_brain.py): short prompt, few tools
     limits: dict = field(default_factory=dict)  # the provider's published limits (config): rpm, rpd, tpm, tpd
+    streams: int = 2         # answers piece by piece: 2 = and counts the tokens at the end, 1 = without the count, 0 = it can't
 
     @property
     def label(self) -> str:
@@ -428,6 +430,11 @@ def _error_text(exc: Exception) -> str:
     body = getattr(exc, "body", None)
     if body:
         parts.append(str(body))
+    elif getattr(exc, "response", None) is not None:            # httpx's errors keep what the service said in the answer
+        try:
+            parts.append(exc.response.text[:900])
+        except Exception:
+            pass
     return " ".join(parts)
 
 
@@ -486,6 +493,8 @@ def classify(exc: Exception) -> tuple[str, float, str]:
         return "empty", 0, str(exc)
     if isinstance(exc, TooLarge):
         return "too_large", 0, str(exc)
+    if not isinstance(exc, (NoRoom, openai.APIError)) and getattr(exc, "response", None) is None:
+        return ("network", 30, str(exc)[:700]) if isinstance(exc, OSError) else ("garbled", 60, f"{type(exc).__name__}: {str(exc)[:600]}")
     if isinstance(exc, NoRoom):
         return "daily_quota" if exc.day else "minute_used", exc.wait, str(exc)
     text = _error_text(exc)
@@ -495,10 +504,10 @@ def classify(exc: Exception) -> tuple[str, float, str]:
         return "slow", 180, detail  # overloaded provider: let a faster brain answer for a few minutes
     if isinstance(exc, openai.APIConnectionError):
         return "network", 30, detail
-    status = getattr(exc, "status_code", None)
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)      # (openai's errors, or httpx's)
     retry = _retry_after(exc, text)
-    if status in (401, 403) and "quota" not in low:
-        return "auth", 0, detail
+    if status in (401, 403) and "quota" not in low or re.search(r"api[ _]key (?:not valid|expired)|api_key_invalid|invalid[ _]api[ _]key|incorrect api key", low):
+        return "auth", 0, detail        # (Google says a wrong key with 400)
     if status == 413 or "request too large" in low:
         return "too_large", 0, detail   # (Groq says "rate_limit_exceeded" here too: retrying can't help)
     if status == 429 and "upstream" in low:
@@ -541,6 +550,7 @@ FRIENDLY = {
     "network": "can't reach provider",
     "slow": "too slow right now (provider overloaded)",
     "empty": "empty reply",
+    "garbled": "an answer I couldn't read",
     "unknown": "unknown error",
 }
 
@@ -550,6 +560,7 @@ DAILY = {FRIENDLY["daily_quota"], FRIENDLY["account_daily"]}      # "used up unt
 SWITCH_NOTES = {
     "no internet": "(No internet, so I'm using my offline side.)",
     "all used up": "(My online allowance for today is used up, so I'm using my offline side.)",
+    "no keys": "(None of my AI keys works, so I'm using my offline side. Right-click my dot: Connect / change API keys.)",
     "online": "(I'm back online.)"}
 
 
@@ -561,6 +572,125 @@ LEDGER = Ledger()
 REST_FILE = DATA / "brain_rests.json"
 _REST_LOCK = threading.Lock()
 LONG_REST = 600.0      # rests longer than this (used-up daily quotas...) are remembered across restarts
+
+
+# ── the answer while it is still being written ──
+_SENTENCE = re.compile(r"(?<!\d)[.!?…][\"'”’)\]*_`]*(?=\s)|[。！？]|\n")       # (not the "1." of a list; a key never has a space in it)
+
+
+def presentable(text: str, begun: bool = False) -> str:
+    """What may be shown of a half-written answer: whole sentences only, keys masked. "" = nothing yet."""
+    from .core.redact import mask
+    t = text.lstrip()
+    if t[:1] in ("{", "[", "<", "@"):        # a tool call or thoughts written out as text, or a note to itself
+        return ""
+    ends = [m.end() for m in _SENTENCE.finditer(t)]
+    if not ends or not begun and len(ends) < 2 and ends[-1] < 120:      # "Let me look." usually has a tool call behind it
+        return ""
+    t = t[:ends[-1]]
+    i = t.rfind("-----BEGIN")                # a private key goes over many lines: nothing of it before its end is there
+    if i >= 0 and not re.search(r"-----END [A-Z ]*-----", t[i:]):
+        t = t[:i]
+    return mask(t).rstrip()                  # (always from the beginning, so what belongs together is seen together)
+
+
+class _HungUp(Exception):
+    """Nobody waits for this answer any more."""
+
+
+class Drafts:
+    """One question's answer on its way to the panel. show(text) gets all there is so far, show(None) takes it away. Of several
+    models asked at once only one is shown: the first with something to show."""
+
+    def __init__(self, show: Callable[[str | None], None]):
+        self._show, self.lock = show, threading.RLock()
+        self.owner: Any = None
+        self.shown, self.shown_at = "", 0.0
+        self.at, self.over = 0.0, False        # at: when the last words came in
+        self.open: dict[Any, Any] = {}
+
+    def show(self, text: str | None):
+        self.shown, self.shown_at = text or "", time.time()
+        try:
+            self._show(text)
+        except Exception:
+            log.exception("showing the draft failed")
+
+    def opened(self, who, response):
+        with self.lock:
+            if not self.over:
+                self.open[who] = response
+                return
+        response.close()
+        raise _HungUp
+
+    def wrote(self, who, text: str, calls: bool = False):
+        with self.lock:
+            if self.over:
+                raise _HungUp
+            if text or calls:
+                self.at = time.time()
+            if calls:
+                self.drop(who)
+            elif self.owner in (None, who) and time.time() - self.shown_at > 0.12:
+                ready = presentable(text, self.owner is who)
+                if ready and ready != self.shown:
+                    self.owner = who
+                    self.show(ready)
+
+    def local(self, text: str):
+        """The laptop's own model writes its tool calls as lines with an @."""
+        self.wrote("local", text, bool(re.search(r"^\s*@", text, re.M)))
+
+    def drop(self, who):
+        with self.lock:
+            if self.owner is not None and self.owner == who:
+                self.owner = None
+                self.show(None)
+
+    def flowing(self) -> bool:
+        return time.time() - self.at < 3
+
+    def hang_up(self):
+        with self.lock:
+            lines, self.open = list(self.open.values()), {}
+            self.drop(self.owner)
+        for r in lines:
+            threading.Thread(target=r.close, name="hang-up", daemon=True).start()       # (it may have to wait for the other side)
+
+    def end(self, resp=None):
+        """The answer is there, or there won't be one. Shown until it has been checked: the one that counts, whoever was shown before."""
+        with self.lock:
+            self.over = True
+            c = resp.choices[0] if resp is not None else None
+            if self.shown and c is not None and not c.message.tool_calls:
+                whole = presentable((c.message.content or "") + ("\n" if c.finish_reason != "length" else ""), True)
+                if whole != self.shown:
+                    self.show(whole or None)
+                self.owner = None
+        self.hang_up()
+
+
+def _add_call(calls: list[dict], at: dict, tc):
+    """A piece of a tool call. Google gives several calls the same number: a new name with another id is a new call."""
+    i = tc.index if tc.index is not None else max(at, default=0)
+    name, args = (tc.function.name, tc.function.arguments) if tc.function else (None, None)
+    now = at.get(i)
+    if now is None or name and (tc.id != now["id"] if tc.id else bool(args) and _is_json(now["function"]["arguments"])):
+        now = at[i] = {"id": tc.id, "type": "function", "function": {"name": "", "arguments": ""}}
+        calls.append(now)
+    now["id"] = now["id"] or tc.id
+    now["function"]["name"] = now["function"]["name"] or name or ""
+    now["function"]["arguments"] += args or ""
+    now.update(tc.model_extra or {})           # (Gemini's thought signatures)
+
+
+def _is_json(s: str) -> bool:
+    try:
+        json.loads(s)
+        return True
+    except ValueError:
+        return False
 
 
 class _Either:
@@ -597,6 +727,7 @@ class BrainRouter:
         self.local = None       # the offline brain (local_brain.LocalBrain), if installed
         self.mode = "online"    # or why the offline brain is answering: "no internet" / "all used up"
         self._switched = ""
+        self.sort, self.pace = "", 1.0  # what sort of request this is, and how much waiting counts for it (core/route.py)
         self.effort = "low"             # "medium" while the job is a hard one (core/effort.py)
         self.local_first = False        # this job is for the laptop's own model (long quiet work, or you asked for it)
         self.pinned = ""                # the brain they chose by name ("local" = the laptop's own), "" = I choose
@@ -628,7 +759,33 @@ class BrainRouter:
             wait, day = LEDGER.pool(b).wait(1, 1, now)
             return day and wait > LONG_REST
         online = [b for b in self.brains if b.disabled is None and b.model and is_free(b.base_url, b.model)]
-        return all(spent(b) for b in online)
+        return bool(online) and all(spent(b) for b in online)
+
+    def _wait_for_line(self, cancel, minutes: float = 15.0) -> bool:
+        """The internet dropped in the middle of a job: wait for it, as long as nobody stops me. True = it is back."""
+        log.info("no internet in the middle of a job: waiting")
+        end = time.time() + minutes * 60
+        while time.time() < end:
+            if cancel is not None and cancel.is_set():
+                return False
+            if not net.offline():
+                return True
+            if cancel is not None:
+                cancel.wait(1.0)
+            else:
+                time.sleep(1.0)
+        return False
+
+    def key_trouble(self) -> str:
+        """In words, when it is the keys and not the services: none given, or none accepted. "" = at least one key is fine."""
+        mine = [b for b in self.brains if not b.reserve] or self.brains
+        if any(b.api_key and not str(b.disabled or "").startswith("API key rejected") for b in mine):
+            return ""
+        where = "Right-click my dot and choose \"Connect / change API keys\"."
+        refused = list(dict.fromkeys(b.provider.capitalize() for b in mine if b.api_key))
+        if not refused:
+            return f"I have no AI key yet, so I can't think online. {where}"
+        return f"My AI key was not accepted by {', '.join(refused)}: it may have been mistyped, deleted or expired. {where}"
 
     def _set_mode(self, mode: str):
         if mode != self.mode:
@@ -652,10 +809,10 @@ class BrainRouter:
         note, self._switched = SWITCH_NOTES.get(self._switched, ""), ""
         return note
 
-    def _offline_answer(self, why: str, build_messages, tools, need_vision: bool, max_tokens, cancel, role):
+    def _offline_answer(self, why: str, build_messages, tools, need_vision: bool, max_tokens, cancel, role, drafts=None):
         """No online model can answer. The offline brain takes the main work; planning, checking and pictures are
         beyond it, and whoever asked for those carries on without."""
-        lead = "I have no internet" if why == "no internet" else "My online capacity for today is used up"
+        lead = {"no internet": "I have no internet", "no keys": self.key_trouble().rstrip(".")}.get(why, "My online capacity for today is used up")
         if need_vision:
             raise AllBrainsBusy(f"{lead}, and I can't look at pictures in offline mode.")
         if self.local is None or not self.local.installed or role not in (None, "executor", "coder"):
@@ -664,8 +821,7 @@ class BrainRouter:
         b = self.local.brain
         back = _Either(cancel, (lambda: net.state is True) if why == "no internet" else (lambda: False))
         try:
-            resp = self.local.complete(build_messages(b), tools(b) if callable(tools) else tools,
-                                       min(max_tokens or b.max_output_tokens, b.max_output_tokens), back)
+            resp = self._ask_local(build_messages, tools, max_tokens, back, drafts)
         except LocalUnavailable as e:
             if cancel is not None and cancel.is_set():
                 raise AllBrainsBusy("Okay, I stopped.") from e
@@ -677,7 +833,17 @@ class BrainRouter:
         self._set_mode(why)
         return b, resp
 
-    def _own_model(self, build_messages, tools, max_tokens, cancel):
+    def _ask_local(self, build_messages, tools, max_tokens, cancel, drafts=None):
+        b = self.local.brain
+        more = {"on_text": drafts.local} if drafts is not None and hasattr(self.local, "on_text") else {}
+        try:
+            return self.local.complete(build_messages(b), tools(b) if callable(tools) else tools, min(max_tokens or b.max_output_tokens, b.max_output_tokens), cancel, **more)
+        except Exception:
+            if drafts is not None:
+                drafts.drop("local")
+            raise
+
+    def _own_model(self, build_messages, tools, max_tokens, cancel, drafts=None):
         """The laptop's own model although the internet is there. None if it can't, or says itself that this needs the internet: then an online one does it."""
         if self.local is None or not self.local.installed:
             self.local_first = False
@@ -685,7 +851,7 @@ class BrainRouter:
         from .local_brain import LocalUnavailable
         b = self.local.brain
         try:
-            resp = self.local.complete(build_messages(b), tools(b) if callable(tools) else tools, min(max_tokens or b.max_output_tokens, b.max_output_tokens), cancel)
+            resp = self._ask_local(build_messages, tools, max_tokens, cancel, drafts)
         except LocalUnavailable as e:
             if cancel is not None and cancel.is_set():
                 raise AllBrainsBusy("Okay, I stopped.") from e
@@ -695,6 +861,8 @@ class BrainRouter:
         m = resp.choices[0].message
         if not m.tool_calls and re.search(r"offline mode|back online|(have|has) to wait", m.content or "", re.I):
             log.info("my own model says this needs the internet: online")
+            if drafts is not None:
+                drafts.drop("local")
             self.local_first = False
             return None
         self.active_name = b.name
@@ -839,7 +1007,11 @@ class BrainRouter:
         skill, a = models.score(b, role), b.allowance(now)
         secs = self._seconds(b, now)
         if skill > 0 and secs:                           # seconds count too: every step of a job waits for it
-            skill = max(0.1, skill - (min(5.0, 0.4 * max(0.0, secs - 2)) if role in ("executor", "fast", "vision") else min(3.0, 0.15 * max(0.0, secs - 5))))
+            pace = self.pace if role == "executor" else 1.0
+            skill = max(0.1, skill - (min(5.0, pace * 0.4 * max(0.0, secs - 2)) if role in ("executor", "fast", "vision") else min(3.0, 0.15 * max(0.0, secs - 5))))
+        if skill > 0 and self.sort and role in ("executor", "coder"):       # what it did with such requests before
+            from .core import route
+            skill = max(0.1, skill + route.book().bonus(self.sort, b.model or ""))
         if skill <= 0 or a is None:
             return skill
         left, limit, ahead = a
@@ -898,9 +1070,59 @@ class BrainRouter:
         except (TypeError, ValueError):
             pass
 
-    def _call(self, brain: Brain, messages, tools, max_tokens, effort: str = "low"):
+    def _stream(self, brain: Brain, raw_api, kwargs: dict, drafts: Drafts, slip: list):
+        """The same request, answered piece by piece: (headers, the whole answer). A provider that can't is asked the normal way."""
+        raw = None
+        while raw is None and brain.streams:
+            count = {"stream_options": {"include_usage": True}} if brain.streams == 2 else {}
+            try:
+                raw = raw_api.create(**kwargs, **count, stream=True)
+            except openai.APIStatusError as exc:
+                said = _error_text(exc).lower()
+                if exc.status_code not in (400, 405, 415, 422, 501) or "stream" not in said:
+                    raise
+                brain.streams = 1 if count and "stream_options" in said else 0
+                log.info("%s doesn't stream%s", brain.name, " with a token count" if brain.streams else "")
+        if raw is None:
+            raw = raw_api.create(**kwargs)
+            return raw.headers, raw.parse()
+        me, text, calls, at, more, finish, usage, head = object(), "", [], {}, {}, None, None, None
+        try:
+            drafts.opened(me, raw.http_response)
+            if "json" in raw.headers.get("content-type", ""):          # it took no notice and sent the answer in one piece
+                return raw.headers, ChatCompletion.construct(**json.loads(raw.http_response.read()))
+            for chunk in raw.parse():
+                head, usage = head or chunk, getattr(chunk, "usage", None) or usage
+                if not chunk.choices and usage:                        # the count comes last
+                    finish = finish or "stop"
+                for c in [c for c in chunk.choices or [] if not c.index]:
+                    finish = c.finish_reason or finish
+                    if c.delta is None:
+                        continue
+                    if not isinstance(c.delta.content, (str, type(None))):
+                        raise EmptyResponse("provider returned an answer that isn't text")
+                    text += c.delta.content or ""
+                    for tc in c.delta.tool_calls or []:
+                        _add_call(calls, at, tc)
+                    for k, v in (c.delta.model_extra or {}).items():   # (its thoughts, Gemini's signatures)
+                        more[k] = more[k] + v if isinstance(v, str) and isinstance(more.get(k), str) else v
+                drafts.wrote(me, text, bool(calls))
+            if finish in (None, "error"):
+                raise EmptyResponse("the answer broke off in the middle")
+        except Exception as exc:
+            exc.counted = True               # it was being answered, so the provider has counted it
+            drafts.drop(me)
+            raise
+        finally:
+            drafts.open.pop(me, None)
+            wrote = [text, *(c["function"]["arguments"] for c in calls), *(v for v in more.values() if isinstance(v, str))]
+            slip[2] = est_tokens("".join(wrote))                       # unless it says so itself
+        return raw.headers, ChatCompletion.construct(
+            id=head.id, object="chat.completion", created=head.created, model=head.model, usage=usage.model_dump() if usage else None,
+            choices=[{"index": 0, "finish_reason": finish, "message": {**more, "role": "assistant", "content": text or None, "tool_calls": calls or None}}])
+
+    def _call(self, brain: Brain, messages, tools, max_tokens, effort: str = "low", drafts: Drafts | None = None):
         from .core import effort as thinking
-        from .util import est_tokens
         out_tokens = max_tokens or brain.max_output_tokens
         kwargs: dict[str, Any] = dict(model=brain.model, messages=messages, max_tokens=out_tokens)
         if tools:
@@ -932,7 +1154,9 @@ class BrainRouter:
                            f"{brain.name} allows {brain.tpm_limit} a minute")
         raw_api, headers = getattr(brain.client.chat.completions, "with_raw_response", None), None
         try:
-            if raw_api is not None:
+            if raw_api is not None and drafts is not None and brain.streams:
+                headers, resp = self._stream(brain, raw_api, kwargs, drafts, slip)
+            elif raw_api is not None:
                 raw = raw_api.create(**kwargs)
                 headers, resp = raw.headers, raw.parse()
             else:
@@ -940,6 +1164,8 @@ class BrainRouter:
         except openai.APITimeoutError:
             raise                                  # it may have been counted there: so it is here
         except Exception as exc:
+            if getattr(exc, "counted", False):
+                raise
             with LEDGER.lock:
                 pool.log = [x for x in pool.log if x is not slip]
                 if getattr(exc, "status_code", None) in (413, 429):
@@ -965,18 +1191,34 @@ class BrainRouter:
         if not choices or getattr(choices[0], "finish_reason", None) == "error":
             raise EmptyResponse("provider returned no usable answer")
         msg = choices[0].message
+        if msg is None or any(getattr(tc, "function", None) is None or not tc.function.name for tc in msg.tool_calls or []):
+            raise EmptyResponse("provider returned half an answer")
+        if not isinstance(msg.content, (str, type(None))):
+            raise EmptyResponse("provider returned an answer that isn't text")
         if not ((msg.content or "").strip() or msg.tool_calls):
             # e.g. a thinking model that spent its whole token budget thinking
             raise EmptyResponse(f"provider returned an empty message ({choices[0].finish_reason})")
         return resp
 
-    def complete(self, build_messages: Callable[[Brain], list], tools: list | Callable | None = None,
+    def complete(self, *args, draft: Callable[[str | None], None] | None = None, **kw):
+        """Send a chat request to the best available brain (see `_complete`). Returns (brain, response).
+
+        `draft`: called with the answer so far while it is being written (whole sentences, keys masked), and with None when that
+        was nothing: it became a tool call, or that model failed. The answer still has to be checked, so it is only a draft."""
+        if draft is None:
+            return self._complete(*args, **kw)
+        drafts, resp = Drafts(draft), None
+        try:
+            brain, resp = self._complete(*args, drafts=drafts, **kw)
+            return brain, resp
+        finally:
+            drafts.end(resp)                  # (also hangs up on a slower model that is still writing)
+
+    def _complete(self, build_messages: Callable[[Brain], list], tools: list | Callable | None = None,
                  need_vision: bool = False, max_tokens: int | None = None, cancel: threading.Event | None = None,
                  stick: bool = False, role: str | None = None, prefer_not: frozenset = frozenset(),
-                 background: bool | None = None, only: frozenset = frozenset(), effort: str | None = None, quick: bool = False):
-        """Send a chat request to the best available brain. Returns (brain, response).
-
-        `tools` is a list, or a function of the brain (small models get a shorter list that fits them).
+                 background: bool | None = None, only: frozenset = frozenset(), effort: str | None = None, quick: bool = False, drafts: Drafts | None = None):
+        """`tools` is a list, or a function of the brain (small models get a shorter list that fits them).
 
         Speed: the best brain gets the first `hedge_after` seconds. If it hasn't answered by then, the next
         brain from another provider is asked too, and whichever answers first wins. The slower one then
@@ -1011,7 +1253,7 @@ class BrainRouter:
         def ask(b: Brain) -> cf.Future:
             began[b.name] = time.time()
             return _POOL.submit(self._call, b, build_messages(b), tools(b) if callable(tools) else tools, max_tokens,
-                                *((how,) if how != "low" else ()))
+                                *((how,) if how != "low" else ()), **({"drafts": drafts} if drafts is not None else {}))
 
         def congested() -> set[str]:
             """Providers that were overloaded twice just now: their sister models usually are too, so go to
@@ -1026,15 +1268,20 @@ class BrainRouter:
                 if cancel is None:
                     time.sleep(max(0.0, end - time.time()))
         if (self.local_first or self.pinned == "local") and not (need_vision or background or only) and role in (None, "executor", "coder"):
-            got = self._own_model(build_messages, tools, max_tokens, cancel)
+            got = self._own_model(build_messages, tools, max_tokens, cancel, drafts)
             if got is not None:
                 return got
         for _ in range(len(self.brains) * 4 + 8):
             if cancel is not None and cancel.is_set():
                 raise AllBrainsBusy("Okay, I stopped.")
             if not pending:
+                if stick and self.mode == "online" and not (background or only) and net.offline():
+                    if not self._wait_for_line(cancel):        # in the middle of a job: the small offline model couldn't take it over, so it waits
+                        raise AllBrainsBusy("Okay, I stopped." if cancel is not None and cancel.is_set() else
+                                            "The internet has been gone for a while, so I paused here. What's done is saved: say \"continue\" when it's back.")
+                    continue
                 if net.offline():
-                    got = self._offline_answer("no internet", build_messages, tools, need_vision, max_tokens, cancel, role)
+                    got = self._offline_answer("no internet", build_messages, tools, need_vision, max_tokens, cancel, role, drafts)
                     if got is None:             # the internet came back while the offline brain was thinking
                         continue
                     return got
@@ -1043,8 +1290,12 @@ class BrainRouter:
                     spent_last=spent_seen, background=background, only=only)), None
                 if brain is None and (background or only):
                     raise AllBrainsBusy("Nothing to spare for a thought of my own right now.")
+                if brain is None and not (background or only) and self.key_trouble():
+                    if self.local is None or not self.local.installed or need_vision or role not in (None, "executor", "coder"):
+                        raise AllBrainsBusy(self.key_trouble())
+                    return self._offline_answer("no keys", build_messages, tools, need_vision, max_tokens, cancel, role, drafts)
                 if brain is None and self.local is not None and self.spent_today():
-                    return self._offline_answer("all used up", build_messages, tools, need_vision, max_tokens, cancel, role)
+                    return self._offline_answer("all used up", build_messages, tools, need_vision, max_tokens, cancel, role, drafts)
                 if brain is None:
                     # Every brain is resting. Free tiers often recover in seconds: wait if it's short.
                     soon = [b.rest_left() for b in self.brains
@@ -1068,13 +1319,17 @@ class BrainRouter:
                 if cancel is not None:
                     timeout = 0.5 if timeout is None else min(timeout, 0.5)
                 done, _ = cf.wait(list(pending), timeout=timeout, return_when=cf.FIRST_COMPLETED)
-                if done or time.time() >= hedge_at:
+                if not done and time.time() >= hedge_at and drafts is not None and drafts.flowing():
+                    hedge_at = time.time() + 1.0           # it is writing already: no need for a second one
+                elif done or time.time() >= hedge_at:
                     break
                 if cancel is not None and cancel.is_set():
                     raise AllBrainsBusy("Okay, I stopped.")
             if not done:
                 if not net.online():        # not slow: the internet is gone (or the data bundle is finished)
                     pending.clear()
+                    if drafts is not None:
+                        drafts.hang_up()
                     continue
                 if not raced and sister is not None and time.time() < late:
                     raced, hedge_at = True, late
@@ -1100,8 +1355,10 @@ class BrainRouter:
                 brain = pending.pop(fut)
                 try:
                     resp = fut.result()
-                except (openai.APIError, EmptyResponse, TooLarge, NoRoom) as exc:
+                except Exception as exc:            # a reply nobody can read (broken JSON, a web page, half an answer) is that model's failure too: the next one is asked
                     kind, wait, detail = classify(exc)
+                    if kind == "garbled":
+                        log.warning("%s sent something I can't read: %s", brain.name, detail[:300])
                     problems.append(f"{brain.name}: {FRIENDLY.get(kind, kind)}")
                     log.info("%s failed: %s (%s)", brain.name, kind, detail[:160])
                     if getattr(exc, "status_code", None):
@@ -1195,7 +1452,7 @@ class BrainRouter:
                 pool.log.append([time.time(), used.get("promptTokenCount", 0), used.get("candidatesTokenCount", 0)])
                 LEDGER.save(soon=True)
                 return text, b
-            except (openai.APIError, EmptyResponse) as exc:
+            except Exception as exc:
                 kind, wait, detail = classify(exc)
                 if getattr(exc, "status_code", None) == 429:
                     LEDGER.refused(b, exc, time.time())
@@ -1221,7 +1478,7 @@ class BrainRouter:
         if kind in ("server", "slow"):                 # overloaded: for the next two hours not the first choice (it kept him waiting again and again)
             brain.avg_seconds, brain.timed_at = max(brain.avg_seconds, 12.0), time.time()
         if kind == "auth":
-            brain.disabled = "API key rejected: check it in .env"
+            brain.disabled = "API key rejected: check it"
             self.notify(f"{brain.name}: the provider rejected the API key.")
         elif kind in ("model_gone", "not_on_free_tier"):
             n = repicks.get(brain.name, 0)
@@ -1248,6 +1505,10 @@ class BrainRouter:
                 est = getattr(brain, "_last_est", 0)
                 if est > 200:
                     brain.token_ratio = min(3.0, max(brain.token_ratio, asked / est * 1.05))
+        elif kind == "garbled":
+            skip.add(brain.name)
+            brain.strikes += 1
+            self._rest(brain, min(wait * 2 ** (brain.strikes - 1), 1800.0), reason)
         elif kind in ("bad_request", "empty"):
             skip.add(brain.name)  # just for this request
         elif kind == "account_daily":
@@ -1299,7 +1560,12 @@ class BrainRouter:
                     "; ".join(f"{b.name}={b.state()}" for b in self.brains))
         waits = [b.rest_left() for b in self.brains if b.disabled is None and b.model]
         waits = [w for w in waits if w > 0]
-        msg = "I can't think right now: my free AI capacity is used up or the AI services are overloaded."
+        if self.key_trouble():
+            return self.key_trouble()
+        up = [b for b in self.brains if b.disabled is None and b.model]
+        msg = ("I can't think right now: my free AI allowance for today is used up." if self.spent_today() else
+               "I can't think right now: " + ("the AI services are overloaded or don't answer." if any(b.cooldown_reason in (FRIENDLY["server"], FRIENDLY["slow"], FRIENDLY["garbled"]) for b in up)
+                                               else "my free AI allowance for this minute is used up."))
         if need_vision and not any(b.vision and b.ready() for b in self.brains):
             msg = "I can't look at images right now: the AI services that can see are busy."
         if waits:

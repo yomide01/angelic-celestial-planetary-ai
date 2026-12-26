@@ -86,13 +86,15 @@ def _guard_picture(run, m):
     from .config import DATA
     pic = DATA / "captures" / "guard_latest.jpg"
     if not pic.exists():
-        return "I have no such picture: nobody set off the alarm while my camera could see."
+        return "I have no such picture: nobody came near while I was on guard and my camera could see."
     out = run("open_target", {"target": str(pic)})
     if not re.match(r"Opened|.* was already open", out):
         return None
     at = datetime.datetime.fromtimestamp(pic.stat().st_mtime)
     day = "today" if at.date() == datetime.date.today() else f"on {at:%A %d %B}"
-    return f"Here is the picture I took when the alarm rang, {day} at {at:%H:%M}."
+    from . import guard
+    more = len([p for p in guard.pictures() if pic.stat().st_mtime - p.stat().st_mtime < 12 * 3600])
+    return f"Here is the picture I took on guard, {day} at {at:%H:%M}." + (f" There are {more} from that time in my guard folder." if more > 1 else "")
 
 
 def _end_guard(run, m):

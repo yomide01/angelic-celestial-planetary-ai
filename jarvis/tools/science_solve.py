@@ -455,6 +455,59 @@ def _many(calc: Calc, eqs: list, unknown: dict):
 
 
 # ── calculus ──
+def _steep(g, p: float, side: int, reach: float) -> float:
+    """How fast |g| grows on the way to p: like 1/distance^this. 0 = it doesn't; from 1 on the area under it is infinite."""
+    at = []
+    for k in range(3, 11):
+        h = reach * 10.0 ** -k
+        if abs(h) < 1e-13 * max(1.0, abs(p)):
+            break
+        v = abs(g(p + side * h))
+        if not math.isfinite(v):
+            return 9.0
+        at.append(v)
+    if len(at) < 3 or not at[-1] or not at[-3]:
+        return 0.0
+    return math.log10(at[-1] / at[-3]) / 2
+
+
+def _breaks(g, a: float, b: float) -> list[float]:
+    """The places between a and b where g jumps off to infinity or can't be worked out. An infinite area is an error, not a number."""
+    n = 4000
+    xs = [a + (b - a) * i / n for i in range(n + 1)]
+    ys = [g(x) for x in xs]
+    size = [abs(y) if math.isfinite(y) else math.inf for y in ys]
+    usual = sorted(size)[n // 2]
+    found: list[float] = []
+    for i in range(1, n):
+        if size[i] < size[i - 1] or size[i] < size[i + 1]:
+            continue
+        p = xs[i]
+        if math.isfinite(size[i]):
+            if size[i] < 4 * usual and size[i] < 3 * min(size[max(0, i - 8)], size[min(n, i + 8)]) and ys[i] * ys[i + 1] >= 0 and ys[i] * ys[i - 1] >= 0:
+                continue                                     # a gentle hill
+            lo, hi = xs[i - 1], xs[i + 1]
+            for _ in range(200):                             # climb to the top
+                u, v = lo + (hi - lo) / 3, hi - (hi - lo) / 3
+                gu, gv = abs(g(u)), abs(g(v))
+                if not math.isfinite(gu) or not math.isfinite(gv):
+                    p = u if not math.isfinite(gu) else v
+                    break
+                lo, hi = (u, hi) if gu < gv else (lo, v)
+            else:
+                p = (lo + hi) / 2
+        if not found or p - found[-1] > 1e-9 * (b - a):
+            found.append(p)
+    reach = (b - a) / n
+    for p, sides in [(a, (1,)), (b, (-1,)), *((p, (1, -1)) for p in found)]:
+        for side in sides:
+            if _steep(g, p, side, reach) > 0.995:
+                p = 0.0 if abs(p) < 1e-12 * (b - a) else p
+                raise CalcError(f"the function becomes infinite at about {p:.6g}, and the area up to there has no finite value, so this integral doesn't exist"
+                                + ("" if p in (a, b) else " (left and right of it don't cancel out: that would only be the Cauchy principal value)"))
+    return [p for p in found if a < p < b]
+
+
 @special("integrate")
 def integrate(calc: Calc, args: list):
     if len(args) >= 2 and args[0][0] == "list" or len(args) == 2 and args[1][0] == "name" and isinstance(calc.vars.get(args[1][1]), list):
@@ -476,15 +529,36 @@ def integrate(calc: Calc, args: list):
         finally:
             if old is not None:
                 calc.vars[x] = old
-    f = _value_at(calc, args[0], {x: Q(_probe(float(lo.v), float(hi.v)), lo.d)})
+    f = None
+    for k in (0.0, 0.0137, -0.0211, 0.3, -0.25):                 # one point to learn the unit from; not every point will do (sin(x)/x at 0)
+        try:
+            f = _value_at(calc, args[0], {x: Q(_probe(float(lo.v), float(hi.v)) + (k * (float(hi.v) - float(lo.v)) if k and math.isfinite(float(hi.v) - float(lo.v)) else k), lo.d)})
+            break
+        except (ArithmeticError, ValueError) as e:
+            if isinstance(e, UnitError) or k == -0.25:
+                raise
 
     def work():
         from scipy.integrate import quad
-        g = calc.quick(args[0], (x,))
+        raw = calc.quick(args[0], (x,))
+
+        def g(t):
+            try:
+                y = raw(t)
+                return math.nan if isinstance(y, complex) else float(y)
+            except (ArithmeticError, ValueError):
+                return math.nan
         a, b = float(lo.v), float(hi.v)
+        cuts = [min(a, b), max(a, b)]
+        if a == b:
+            work.err = 0.0
+            return [0.0]
+        near = [c if math.isfinite(c) else s * (abs(next((o for o in cuts if math.isfinite(o)), 0.0)) + 1000.0) for c, s in zip(cuts, (-1, 1))]
+        cuts[1:1] = _breaks(g, *near)                             # (an endless range: the part around where things happen)
         with warnings.catch_warnings(record=True) as w:
             warnings.simplefilter("always")
-            v, err = quad(g, a, b, limit=400, epsabs=0, epsrel=1e-11)
+            parts = [quad(g, p, q, limit=400, epsabs=0, epsrel=1e-11) for p, q in zip(cuts, cuts[1:])]
+        v, err = math.fsum(p[0] for p in parts) * (1 if a < b else -1), math.fsum(p[1] for p in parts)
         bad = [str(m.message) for m in w if "divergent" in str(m.message) or "maximum number" in str(m.message)]
         if not math.isfinite(v) or (bad and err > 1e-6 * abs(v)) or err > 1e-3 * abs(v) and abs(v) > 1e-9:
             raise CalcError("this integral doesn't settle on a value (it may be infinite, or the function has a jump or a pole in between). Split the range there")

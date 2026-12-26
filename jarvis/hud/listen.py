@@ -49,9 +49,13 @@ COMMAND = re.compile(
 # Judged on this laptop, on the whole phrase: what you say to other people never leaves it.
 TO_JUNIOR = re.compile(r"\b(jun(?:ior|iour|io|yer|ya)|you|your|you'?re|yourself|u|ur)\b|\?\s*$", re.I)
 
+# ... or about something he looks after: "the volume is too low", "my alarm didn't ring", "this chart looks wrong"
+HIS_THINGS = re.compile(r"\b(?:the|my|this|that|these|those)\s+(?:\w+\s+){0,2}?(?:laptop|computer|pc|screen|volume|brightness|sound|music|songs?|video|charts?|alarms?|timers?|reminders?|files?|folders?|"
+                        r"windows?|tabs?|browser|apps?|page|website|battery|wi-?fi|internet|keyboard|camera|guard|pdf|document|download|orb|panel|live mode)\b", re.I)
+
 
 def addressed(text: str) -> bool:
-    return bool(COMMAND.match(text) or TO_JUNIOR.search(text))
+    return bool(COMMAND.match(text) or TO_JUNIOR.search(text) or HIS_THINGS.search(text))
 
 
 # While Junior is working, these (in YOUR voice) are heard without "Junior" first: you're correcting or stopping it.
@@ -62,7 +66,7 @@ CORRECTION = re.compile(
 
 
 # Said over Junior while it talks: words that mean "stop talking / listen to me".
-BARGE_WORDS = re.compile(r"\b(stop|wait|hold on|hang on|cancel|pause|enough|junior|no)\b", re.I)
+BARGE_WORDS = re.compile(r"\b(stop|wait|hold on|hang on|cancel|pause|silence|quiet|enough|junior|no)\b", re.I)
 
 
 KNOWS = "Junior, open Chrome. Set an alarm for 2:51 a.m. Write a note in Notepad."        # how such things are written
@@ -247,6 +251,7 @@ class Listener:
         self.barge_frames = int(h.get("barge_in_frames", 11))
         self.barging = False                              # I stopped talking because you did: recording you
         self.barge_q: queue.Queue = queue.Queue(maxsize=1)
+        self.claps, self.clap_mode = None, "off"          # claps.py: "also" = two claps wake me too, "only" = nothing else does
         self._reset_barge()
         self._reset_segment()
 
@@ -317,6 +322,8 @@ class Listener:
 
     def _yours_to_see(self, text: str, start: int, frames: list, voiced: int) -> bool:
         """It isn't settled yet that this is for me. Shown already if it is you and it looks like it; what others say never is."""
+        if self.claps_only and self.hud.busy is not True:
+            return False
         if self.only_my_voice and self.vid is not None and self.vid.enrolled:
             if self.who is None or self.who[0] != start or self.who[1] is False and voiced >= self.who[3] + 8:
                 if voiced < 8:
@@ -366,25 +373,81 @@ class Listener:
         if self.use_vad:
             from .vad import load
             self.vad = load()
-        try:
-            stream = sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=FRAME, callback=self._cb)
-            stream.start()
-            self.mic_ok = True
-        except Exception as e:
-            log.error("microphone unavailable: %s", e)
-            self.hud.notice("I can't reach the microphone. Check Windows Settings > Privacy > Microphone.")
-            return
+        self._open_mic(sd)
+        if not self.mic_ok:
+            self._mic_told = True
+            self.hud.say("I can't reach the microphone. Check Windows Settings, Privacy, Microphone. I keep trying, and you can type meanwhile.")
         self.mode = "wake"
         self.hud.config_changed()
         from .. import instant, voice  # noqa: F401 - now: loaded in the middle of your first request they kept the ears waiting for two seconds
         while True:
-            item = self.q.get()                        # (the frame, when it ended); a test may feed plain frames
+            try:
+                item = self.q.get(timeout=1.0)         # (the frame, when it ended); a test may feed plain frames
+            except queue.Empty:
+                self._mind_mic(sd)
+                continue
             try:
                 self._process(*item if isinstance(item, tuple) else (item,))
             except Exception:
                 log.exception("audio processing error")
 
+    # ── a microphone that goes away (unplugged headset, a sleep, another program) and comes back ──
+    def _open_mic(self, sd) -> None:
+        old, self._stream = getattr(self, "_stream", None), None
+        if old is not None:
+            try:
+                old.close()
+            except Exception as e:
+                log.debug("closing the old microphone: %s", e)
+        try:
+            self._stream = sd.InputStream(samplerate=SR, channels=1, dtype="int16", blocksize=FRAME, callback=self._cb)
+            self._stream.start()
+            self.mic_ok, self._heard_at = True, time.monotonic()
+        except Exception as e:
+            self.mic_ok = False
+            log.log(logging.DEBUG if getattr(self, "_mic_tries", 0) else logging.ERROR, "microphone unavailable: %s", e)
+
+    def _mind_mic(self, sd) -> None:
+        """No sound has come in for a second. Four seconds: the microphone is gone. Open it again, soon at first, then every minute."""
+        now = time.monotonic()
+        if self.mic_ok and now - self._heard_at < 4 or getattr(self, "test_feed", False):
+            return
+        if self.mic_ok:
+            self.mic_ok, self._mic_tries, self._mic_next = False, 0, now
+            log.warning("the microphone stopped")
+            self._reset_segment()
+            if self.mode == "record":
+                self.hud.on_heard_nothing(True)
+        if now < getattr(self, "_mic_next", 0.0):
+            return
+        self._mic_tries = tries = getattr(self, "_mic_tries", 0) + 1
+        if tries > 1 and not self._speaking():          # the list of devices is only read when the sound system starts; restarting that would cut off my voice
+            try:
+                sd._terminate()
+                sd._initialize()
+            except Exception as e:
+                log.debug("restarting the sound system: %s", e)
+        self._open_mic(sd)
+        if self.mic_ok:
+            log.info("the microphone is back (try %d)", tries)
+            if self.mode not in ("busy", "barge"):
+                self.mode = self.home()
+            if getattr(self, "_mic_told", False):
+                self._mic_told = False
+                self.hud.say("I can hear you again.")
+        else:
+            self._mic_next = time.monotonic() + (1, 2, 5, 10, 30)[min(tries, 5) - 1] if tries < 8 else time.monotonic() + 60
+            if tries == 3 and not getattr(self, "_mic_told", False):
+                self._mic_told = True
+                self.hud.say("I've lost the microphone, so I can't hear you. Plug it in again or check Windows' sound settings: I keep trying. You can type meanwhile.")
+        self.hud.config_changed()
+
+    def _speaking(self) -> bool:
+        s = getattr(self.hud, "speaker", None)
+        return any(bool(v() if callable(v) else v) for v in (getattr(s, k, False) for k in ("speaking", "busy", "playing")))
+
     def _cb(self, indata, frames, t, status):
+        self._heard_at = time.monotonic()
         if getattr(self, "test_feed", False):
             return  # a debug test is feeding audio instead of the microphone
         try:
@@ -450,6 +513,25 @@ class Listener:
             self._reset_segment()
             self.mode = "wake"
 
+    def _clapped(self, ago: float):
+        """They clapped: I listen, as if they had pressed the microphone button. What they began to say right after it isn't lost."""
+        since = [(f, loud) for _, f, loud in list(self.ring)[-max(1, int(ago * SR / FRAME)):]]
+        self._reset_segment()
+        with self._lock:
+            self.buf = [f for f, _ in since]
+            self.t0 = time.time()
+            self.utt, self.shown = -self.fidx - 1, ""
+            self.voiced = sum(loud for _, loud in since)
+            self.silent, self._early, self.follow_up, self.how, self.strip_name = 0.0, None, False, "mic", False
+            self.no_speech_timeout = 7.0
+            self.mode = "record"
+        chime(True)
+        self.hud.set_state("listening")
+
+    @property
+    def claps_only(self) -> bool:
+        return self.clap_mode == "only" and self.claps is not None
+
     def keep_open(self):
         """We are talking (by voice or typing): for a while everything you say is for me, without my name."""
         if self.convo_seconds > 0:
@@ -457,6 +539,9 @@ class Listener:
 
     def after_reply(self) -> bool:
         """After a spoken answer: keep the conversation open. Returns True if it started a recording."""
+        if self.claps_only:
+            self.resume()
+            return False
         if self.vid is not None and self.vid.enrolled and self.convo_seconds > 0:
             self.keep_open()                                     # just keep talking (in your voice)
             self.resume()
@@ -548,7 +633,7 @@ class Listener:
         return speech
 
     def _process(self, frame: np.ndarray, when: float | None = None):
-        heard = frame
+        heard = raw = frame
         if self.echo is not None and self.cap is None:
             if self._lost:
                 self._lost = False
@@ -563,12 +648,16 @@ class Listener:
         self.fidx += 1
         threshold = max(self.noise * 3.0, 0.010)
         speech = self._is_speech(heard, rms, threshold)
+        clapped = self.claps.feed(raw) if self.claps is not None else None
         self.ring.append((self.fidx, frame, speech))
         if self.cap is not None:
             self.cap.append(frame)
             self.hud.level(min(1.0, rms * 14))
         elif self.mode == "wake":
-            self._wake_frame(frame, rms, speech)
+            if clapped is not None and self.wake_enabled and self.hud.wake_allowed():
+                self._clapped(clapped)
+            else:
+                self._wake_frame(frame, rms, speech)
         elif self.mode == "record":
             self._record_frame(frame, rms, speech)
         elif self.mode == "barge":
@@ -638,7 +727,7 @@ class Listener:
         """"Stop!" while his hands are at work, and "stop live": heard here, on the laptop, so they work whatever the line does."""
         from ..live import HALT, OFF_WORD
         try:
-            words = self._tiny_words(audio, "Junior stop live wait")[0] if self._trigger is not None else ""
+            words = self._tiny_words(audio, "Junior stop live wait pause silence turn it off")[0] if self._trigger is not None else ""
             if OFF_WORD.search(words) and to.on:
                 log.info("live: you said stop live")
                 self.hud._quick_reply(to.end("you asked"), True)
@@ -856,6 +945,8 @@ class Listener:
             audio, start, ended = self.checks.get()
             if self.mode != "wake" or not self.hud.wake_allowed():
                 log.debug("phrase ignored (mode %s, state %s, busy %s)", self.mode, self.hud.state, self.hud.busy)
+                continue
+            if self.claps_only and not self.hud.busy:             # only a clap wakes me: what is said before one isn't even turned into words
                 continue
             try:
                 # hotwords nudges the model towards hearing the name (tested: 1/6 -> 5/6 caught over the air)
@@ -1092,6 +1183,13 @@ class Listener:
                     self.hud.emit(type="reply", text="That was too short to confirm it's your voice — please say \"yes, go ahead\" or click Allow.")
                     self.hud.on_heard_nothing(follow_up)
                     return
+        elif getattr(self.hud, "voice_perm", None) and self.how in ("mic", "over", "name", "talk") and not (self.vid is not None and self.vid.enrolled):
+            from .app import yes_or_no
+            if yes_or_no(text) is True:             # I don't know anybody's voice yet, so anyone in the room could have said it. (A no is always taken.)
+                log.warning("a spoken yes without a voiceprint isn't enough")
+                self.hud.emit(type="reply", text="I heard a yes, but I don't know your voice yet, so please click Allow. (Say \"learn my voice\" once, and your spoken yes counts.)")
+                self.hud.on_heard_nothing(follow_up)
+                return
         check_for_me = getattr(self.hud, "meant_for_me", None)
         if check_for_me is not None and not check_for_me(whole, self.how, self.since(), time.time() - self.others_at):
             log.info("you were talking, but not to me (%s)", self.how)          # (what was said isn't kept)
@@ -1126,6 +1224,9 @@ class Listener:
             return self._cloud(audio)
         except Exception as e:
             log.info("cloud speech-to-text unavailable (%s); using local Whisper", e)
+            if "used up" in str(e) and time.strftime("%j") != getattr(self, "_told_spent", ""):
+                self._told_spent = time.strftime("%j")
+                self.hud.emit(type="reply", text="Today's free online hearing is used up, so I hear with this laptop's own smaller model until tomorrow. I may mishear more, and the first time takes a little longer.")
         return self._local(audio)
 
     def _cloud(self, audio: np.ndarray) -> str:

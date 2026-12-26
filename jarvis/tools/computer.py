@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 
-from ..core import runtime
+from ..core import runtime, trust
 from . import ask_if, tool
 
 STEP_ACTS = ["click", "double_click", "right_click", "hover", "drag", "select", "format", "type", "key", "scroll",
@@ -171,10 +171,13 @@ def computer(ctx, action: str = "", **a):
             pc.end()
             return "Handed the screen back to the user."
         if action == "do":
-            return _do(ctx, a.get("steps") or [])
+            return _did_nothing(ctx, pc, a, pc.glimpse()) or _do(ctx, a.get("steps") or [], a)
         before = pc.glimpse()
+        no = _did_nothing(ctx, pc, a, before)
+        if no:
+            return no
         out = _one(ctx, a)
-        return _after(ctx, out, before) if out.startswith("Done") else out
+        return _after(ctx, out, before, a) if out.startswith("Done") else out
     except ValueError as e:
         return f"Error: {e}"
     except Exception as e:
@@ -219,8 +222,7 @@ def live_mode(ctx, action: str, speed: str = ""):
     hud = ctx.extra.get("hud")
     if action == "on" and not (hud is not None and hud.live.on):
         from ..live import asked
-        from . import request_of
-        if not asked(request_of(ctx)):
+        if not asked(trust.words(ctx)):
             return ("Refused: the user didn't ask for live mode in this request, and it sends their screen and voice to Google. Do the job the normal way. "
                     "If live mode would really help, tell them they can say \"go live\".")
     if speed:
@@ -248,7 +250,7 @@ def _banner(ctx, pc) -> None:
         pc._state["banner"] = None
 
 
-def _do(ctx, steps: list) -> str:
+def _do(ctx, steps: list, call: dict | None = None) -> str:
     """Several actions in a row, stopping at the first that fails; one look at the end."""
     steps = [s for s in steps if isinstance(s, dict)]
     if not steps:
@@ -270,7 +272,7 @@ def _do(ctx, steps: list) -> str:
         done.append(out.removeprefix("Done: ").rstrip("."))
         runtime.sleep(0.12)
     more = f" (only the first {MAX_STEPS} ran: send the rest next)" if len(steps) > MAX_STEPS else ""
-    return _after(ctx, f"Done: all {len(done)} actions{more}: " + "; ".join(done) + ".", before)
+    return _after(ctx, f"Done: all {len(done)} actions{more}: " + "; ".join(done) + ".", before, call)
 
 
 def _allowed(ctx, act: str, what: str) -> bool:
@@ -290,10 +292,62 @@ def _agreed(ctx, label: str, question: str) -> bool:
     ok = ctx.extra.setdefault("pc_allowed", set())
     if key in ok:
         return True
-    if asked_to_send(ctx, label) or ctx.confirm(question):
+    if asked_to_send(ctx, label) or trust.confirm(ctx, question):
         ok.add(key)
         return True
     return False
+
+
+_TERMINALS = re.compile(r"^(?:cmd|powershell|pwsh|windowsterminal|wt|conhost|openconsole|bash|wsl|ubuntu|mintty|python|py|node|powershell_ise|regedit)(?:\.exe)?$", re.I)
+
+
+def _takes_commands(hwnd: int) -> bool:
+    """Is this a terminal, or Windows' Run box? What is typed there is run."""
+    import ctypes
+    from ctypes import wintypes
+
+    import psutil
+    try:
+        u, pid = ctypes.windll.user32, wintypes.DWORD()
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        app = psutil.Process(pid.value).name()
+        if _TERMINALS.match(app):
+            return True
+        # the Run box: a small dialog of Explorer's with one combo box to type in and no address bar
+        kind = ctypes.create_unicode_buffer(64)
+        u.GetClassNameW(hwnd, kind, 64)
+        return app.lower() == "explorer.exe" and kind.value == "#32770" and bool(u.FindWindowExW(hwnd, None, "ComboBox", None))
+    except Exception:
+        return False
+
+
+def command_box(ctx, text: str, hwnd: int = 0) -> str:
+    """The question before text goes into a terminal or the Run box ("" = none needed): typing a command there is running it."""
+    from ..env import computer as pc
+    if not text.strip():
+        return ""
+    import ctypes
+    places = {hwnd} if hwnd else {(pc._state.get("target") or (0,))[0], ctypes.windll.user32.GetForegroundWindow()}
+    if not any(h and _takes_commands(h) for h in places):
+        return ""
+    from ..core import policy
+    told = trust.of(ctx)
+    d = policy.decide("run_powershell", {"command": text.strip()}, ctx.cfg, trust.words(ctx), told.tainted)
+    if d.refuse:
+        return f"Type this into a terminal? I would not run it myself: {d.refuse}\n  {text[:700]}"
+    if not d.ask or told.allows(f"typed:{text.strip()}"):
+        return ""
+    return f"Type this command into {_window_name() or 'the terminal'}?\n  {text[:700]}" + (f"\n{trust.why(ctx)}" if told.tainted else "")
+
+
+def _may_type(ctx, text: str) -> bool:
+    """A command typed or pasted into a terminal has had its yes, or needs none. Asked once for the same text."""
+    ask = command_box(ctx, text)
+    if ask and not trust.confirm(ctx, ask):
+        return False
+    if ask:
+        trust.of(ctx).grant(f"typed:{text.strip()}")
+    return True
 
 
 def _may_enter(ctx, keys: str) -> bool:
@@ -417,6 +471,9 @@ def _one(ctx, a: dict) -> str:
         if pc.password_at(None, None):
             return ("Not typed: the box with the keyboard focus is a password field. I never type passwords - "
                     "ask the user to type it themselves.")
+        if not _may_type(ctx, text):
+            return "The user said no to that command, so nothing was typed. Don't retry it."
+        trust.of(ctx).typed = text
         if "\n" in text and not _may_enter(ctx, "enter"):
             return "The user said no to sending it, so nothing was typed. Don't retry."
         pc.type_human(text)
@@ -431,10 +488,16 @@ def _one(ctx, a: dict) -> str:
         if chosen is not None:                 # renaming / deleting acts on whatever is selected: be sure what that is
             if not chosen:
                 return "Error: no file or folder is selected, so nothing was pressed. Click the right one first (on='its name')."
-            if keys.lower().startswith("shift") and not ctx.confirm(f"Delete '{chosen[:80]}' for good? It skips the Recycle Bin."):
+            if keys.lower().startswith("shift") and not trust.confirm(ctx, f"Delete '{chosen[:80]}' for good? It skips the Recycle Bin."):
                 return "The user said no to deleting it. Don't retry."
             return f"Done: pressed {pc.key(keys)} on '{chosen[:80]}' (check that this is the one you meant)."
         pressed = keys.lower().replace(" ", "")
+        if pressed in ("ctrl+v", "control+v", "shift+insert", "ctrl+shift+v"):
+            import pyperclip
+            pasted = pyperclip.paste() or ""
+            if not _may_type(ctx, pasted):
+                return "The user said no to that command, so nothing was pasted. Don't retry it."
+            trust.of(ctx).typed = pasted
         if re.fullmatch(r"(ctrl\+|control\+)?(enter|return)", pressed) and not _may_enter(ctx, pressed):
             return "The user said no to sending it: Enter was not pressed. Don't retry."
         return f"Done: pressed {pc.key(keys)}."
@@ -544,12 +607,35 @@ def _menu(ctx, pc, trade_guard, path: str) -> str:
     return f"Done: chose {' > '.join(steps)}."
 
 
-def _after(ctx, text: str, before: dict | None = None) -> str:
+def _same_act(a: dict, z: dict) -> bool:
+    """The same action on the same thing; positions a few pixels apart are the same one."""
+    keys = {k for k in (*a, *z) if k not in ("window", "seconds")}
+    return all(abs(a[k] - z[k]) <= 8 if k in ("x", "y", "x2", "y2") and isinstance(a.get(k), (int, float)) and isinstance(z.get(k), (int, float)) else a.get(k) == z.get(k) for k in keys)
+
+
+def _did_nothing(ctx, pc, a: dict, now: dict) -> str:
+    """This very action has just changed nothing, and the screen is still as it was: a second time won't either."""
+    task, idle = ctx.extra.get("pc_idle") or (None, [])
+    if task != ctx.extra.get("task_id") or a.get("action") in ("wait", "hover") or re.search(r"volume|media", str(a.get("keys") or ""), re.I):
+        return ""
+    if any(_same_act(a, was) and pc.what_changed(then, now).startswith("NOTHING") for was, then in idle):
+        return ("Error: not done again. This same action changed nothing just now, and the screen is still the same. Do something else: "
+                "`read` or `zoom` to see what is really there, another target by its name, a key or the menu, or `wait` if it is still loading. "
+                "If nothing else is left, tell the user plainly what doesn't work.")
+    return ""
+
+
+def _after(ctx, text: str, before: dict | None = None, call: dict | None = None) -> str:
     """Look again after acting, so the next decision is made on what's really on the screen now."""
     from ..env import computer as pc
     time.sleep(0.6)
     if before is not None:
-        text += "\n" + pc.what_changed(before, pc.glimpse())
+        now = pc.glimpse()
+        said = pc.what_changed(before, now)
+        text += "\n" + said
+        if call is not None and said.startswith("NOTHING"):
+            task, idle = ctx.extra.get("pc_idle") or (None, [])
+            ctx.extra["pc_idle"] = (ctx.extra.get("task_id"), [*(idle if task == ctx.extra.get("task_id") else [])[-7:], (dict(call), now)])
     data, legend = pc.screenshot()
     ctx.extra["attach_image"] = data
     if pc._state.get("target") and not pc.in_target():

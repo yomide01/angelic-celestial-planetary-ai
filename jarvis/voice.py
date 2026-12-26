@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import io
 import logging
 import os
 import re
@@ -57,6 +58,37 @@ def stt_left(cfg: dict) -> int:
 _client: tuple[str, OpenAI] | None = None      # kept open: a new connection costs ~0.5 s on every request
 
 
+def small(wav: bytes) -> tuple[str, bytes]:
+    """The same recording without the silence around it and packed as Opus: on a slow line the plain one took seconds to send."""
+    try:
+        import av
+        import numpy as np
+        x = np.frombuffer(wav[44:], np.int16)
+        n = 320
+        loud = np.sqrt((x[:len(x) // n * n].reshape(-1, n).astype(np.float32) ** 2).mean(axis=1)) if len(x) >= n else np.zeros(0)
+        if len(loud):
+            floor = max(60.0, float(np.percentile(loud, 10)) * 2.5)
+            on = np.flatnonzero(loud > floor)
+            if len(on):                                    # 0.3 s is left on both sides: a soft beginning or end is speech too
+                x = x[max(0, (on[0] - 15) * n):(on[-1] + 16) * n]
+        box = io.BytesIO()
+        with av.open(box, "w", format="ogg") as f:
+            s = f.add_stream("libopus", rate=16000, layout="mono")
+            s.bit_rate = 32000
+            frame = av.AudioFrame.from_ndarray(np.ascontiguousarray(x).reshape(1, -1), format="s16", layout="mono")
+            frame.sample_rate = 16000
+            for p in s.encode(frame):
+                f.mux(p)
+            for p in s.encode(None):
+                f.mux(p)
+        out = box.getvalue()
+        if 200 < len(out) < len(wav):
+            return "speech.ogg", out
+    except Exception as e:
+        logging.getLogger("junior.listen").info("recording sent as it is (%s: %s)", type(e).__name__, str(e)[:80])
+    return "speech.wav", wav
+
+
 def transcribe(wav: bytes, cfg: dict, raw: bool = False) -> str:
     """raw: exactly as the speech model wrote it, without the corrections (for practice.py)."""
     global _client, _quiet_until
@@ -66,17 +98,18 @@ def transcribe(wav: bytes, cfg: dict, raw: bool = False) -> str:
     if not key:
         raise RuntimeError(f"voice input needs {env} in .env (it's free)")
     if stt_left(cfg) <= 0:
-        raise RuntimeError("today's free recordings are nearly used up, or too many this minute")
+        raise RuntimeError("today's free recordings are nearly used up" if time.time() >= _quiet_until else "too many recordings this minute")
     if _client is None or _client[0] != key:
         _client = (key, OpenAI(api_key=key, base_url=v.get("stt_base_url", "https://api.groq.com/openai/v1"),
                                max_retries=0, timeout=12))
     daily, last = int(v.get("stt_daily", 100)), None
     _how_it_sounded(wav)
-    second = None if raw else _second_opinion(wav, cfg, daily)
+    sent = small(wav)
+    second = None if raw else _second_opinion(sent, cfg, daily)
     for model in [m for m in _models(v) if _left(m, daily) >= 1]:
         try:
             r = _client[1].audio.transcriptions.with_raw_response.create(
-                model=model, file=("speech.wav", wav), language=v.get("language", "en"), prompt=speech_hint(cfg), temperature=0)
+                model=model, file=sent, language=v.get("language", "en"), prompt=speech_hint(cfg), temperature=0)
         except RateLimitError as e:
             last = e
             if re.search(r"per day|\(RPD\)|\(ASD\)", str(e), re.I):
@@ -110,18 +143,22 @@ def _how_it_sounded(wav: bytes):
 _other: tuple[float, str, str] = (0.0, "", "")            # when, what was heard, and what the other model heard instead
 
 
-def _second_opinion(wav: bytes, cfg: dict, daily: int) -> dict | None:
+def _second_opinion(sent: tuple[str, bytes], cfg: dict, daily: int) -> dict | None:
     """The other free speech model hears the same recording at the same time. Each says it is just as sure when it is wrong, but they are
     seldom wrong in the same way (measured on the owner's voice). Only while it has recordings to spare."""
     models = _models(cfg.get("voice", {}))
-    if len(models) < 2 or not cfg.get("voice", {}).get("second_opinion", True) or _left(models[0], daily) < 1 or _left(models[1], daily) < 25:
+    if len(models) < 2 or not cfg.get("voice", {}).get("second_opinion", True) or _left(models[0], daily) < 1:
+        return None
+    # The second model's recordings are the reserve for when the first has none left: only what the rest of the day won't need is spent on checking
+    now = time.localtime()
+    if _left(models[1], daily) < max(25.0, daily * (0.3 + 0.6 * (24 - now.tm_hour - now.tm_min / 60) / 24)):
         return None
     box: dict = {"model": models[1], "done": threading.Event()}
     client = _client[1]
 
     def ask():
         try:
-            r = client.audio.transcriptions.with_raw_response.create(model=models[1], file=("speech.wav", wav), language=cfg.get("voice", {}).get("language", "en"),
+            r = client.audio.transcriptions.with_raw_response.create(model=models[1], file=sent, language=cfg.get("voice", {}).get("language", "en"),
                                                                      prompt=speech_hint(cfg), temperature=0)
             told = str(r.headers.get("x-ratelimit-remaining-requests", ""))
             _note_left(models[1], float(told) if told.isdigit() else _left(models[1], daily) - 1)

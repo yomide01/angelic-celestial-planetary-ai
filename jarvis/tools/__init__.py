@@ -5,6 +5,7 @@ import os
 import datetime
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -12,6 +13,7 @@ from ..config import DATA
 from ..util import truncate
 
 log_ = logging.getLogger("junior.tools")
+_audit_lock = threading.Lock()          # tools that finish at the same moment would write over each other's lines
 
 @dataclass
 class Tool:
@@ -38,12 +40,14 @@ class ToolContext:
     cancel: Any = None                # threading.Event set when the user says stop (the agent's cancel event)
 
     def audit(self, name: str, args: Any, out: str, status: str = "", tier: str = ""):
+        from ..core import atrest
         from ..core.redact import redact, redact_args
         line = json.dumps({"time": datetime.datetime.now().isoformat(timespec="seconds"), "tool": name,
                            "tier": tier, "status": status, "args": redact_args(args),
                            "result": redact((out or "")[:300])}, ensure_ascii=False, default=str)
-        with open(DATA / "audit.log", "a", encoding="utf-8", errors="replace") as f:     # (half an emoji mustn't stop the tool)
-            f.write(line + "\n")
+        line = atrest.box(DATA).line(line.encode("utf-8", "replace"))         # encrypted (half an emoji mustn't stop the tool)
+        with _audit_lock, open(DATA / "audit.log", "ab") as f:
+            f.write(line + b"\n")
 
 
 TOOLS: dict[str, Tool] = {}
@@ -59,7 +63,41 @@ def tool(name: str, description: str, properties: dict | None = None, required: 
     return deco
 
 
+_TYPES = {"int": "integer", "long": "integer", "float": "number", "double": "number", "decimal": "number", "str": "string", "text": "string", "date": "string", "path": "string",
+          "bool": "boolean", "list": "array", "tuple": "array", "set": "array", "dict": "object", "map": "object", "json": "object"}
+_KNOWN = {"string", "number", "integer", "boolean", "array", "object", "null"}
+
+
+def sound_schema(s, top: bool = False) -> dict:
+    """A description of arguments that every service accepts. One "float" instead of "number" in a single tool, and Groq and Google turn down
+    EVERY request that has the tool in it (seen on 26 Dec 2026 with a skill Junior had written himself)."""
+    if isinstance(s, str):
+        s = {"type": s}
+    if not isinstance(s, dict):
+        return {"type": "string"}
+    s = dict(s)
+    kinds = s.get("type")
+    if isinstance(kinds, list):
+        s["type"] = [k for k in (_TYPES.get(str(k).lower(), str(k).lower()) for k in kinds) if k in _KNOWN] or "string"
+    elif kinds is not None or not any(k in s for k in ("anyOf", "oneOf", "allOf", "$ref", "enum")):
+        kind = str(kinds or ("object" if "properties" in s or top else "string")).lower()
+        kind = _TYPES.get(kind, kind)
+        s["type"] = kind if kind in _KNOWN else "string"
+    if top or s.get("type") == "object" and "properties" in s:        # (an object without them is free: any arguments may stand in it)
+        props = s.get("properties")
+        s["properties"] = {str(k): sound_schema(v) for k, v in props.items()} if isinstance(props, dict) else {}
+        s["required"] = [r for r in s.get("required") or [] if r in s["properties"]] if isinstance(s.get("required"), list) else []
+        if not top and not s["required"]:
+            s.pop("required")
+    elif s.get("type") == "object":
+        s.pop("required", None)
+    if s.get("type") == "array":
+        s["items"] = sound_schema(s.get("items") or {"type": "string"})
+    return s
+
+
 def register(t: Tool):
+    t.parameters = sound_schema(t.parameters, top=True)
     TOOLS[t.name] = t
 
 
@@ -155,12 +193,12 @@ GROUPS = {
                 r"data ?sets?|csv|citations?|cite|doi|journal|research papers?|scientific papers?|literature|peer.?reviewed)\b|\d\s*[-+*/^x×÷]\s*\d|\bsquare root\b"),
     "skills": ("skills from GitHub: find, check, install and use them; MCP servers (outside tools): connect and use them",
                r"\b(mcp|model context protocol|microsoft.?learn|connect (yourself )?to|connectors?|integrations?|deepwiki|context7|hugging ?face|skills?|plug-?ins?|add-?ons?|(new|extra) abilit(y|ies)|(from|on|off) github|github (skill|tool|project)s?)\b"),
-    "self": ("the user's day (what they did, how long); being quiet; about yourself: status, lessons / rules you follow, new skills, forgetting memories, your ears and "
+    "self": ("the user's day (what they did, how long); being quiet; about yourself: status, lessons / rules you follow, writing yourself new skills, forgetting memories, your ears, claps and "
              "voice learning, quitting or restarting yourself",
-             r"\b(my day|been (doing|working)|(seen|read|saw|noticed) (on )?(my|the) screen|on my screen|unfinished|abandon\w*|left off|"
+             r"\b(clap\w*|snap(s|ping)?( my| your)? fingers?|(make|build|write|create|give|add|develop|design|code|fix|improve|remove|delete)\b.{0,40}\b(skill|abilit(y|ies))|my day|been (doing|working)|(seen|read|saw|noticed) (on )?(my|the) screen|on my screen|unfinished|abandon\w*|left off|"
              r"was i (doing|working)|did i do|how long (have|did) i|leave me alone|disturb|interrupt\w*|be quiet|quiet mode|"
              r"yourself|(close|quit|exit|shut ?down|restart|reboot) (yourself|junior)|accents?|(speak|talk) (like|in)|(ai |your )?(brain|model)s?|architecture|work ?flow|inner workings|address me|call me|"
-             r"(british|american|nigerian) (english|voice)|your (skills?|status|brains?|memory|voice|ears|lessons?|rules?)|create a skill|new skill|forget (that|my|about)|"
+             r"(british|american|nigerian) (english|voice)|your (skills?|status|brains?|memory|voice|ears|lessons?|rules?)|create a skill|new skill|forget (that|my|about|everything|all)|(delete|erase|wipe|clear|remove) (everything|all|your memory)\b.{0,30}\b(about me|on me|you (know|have|saved)|memory)|"
              r"learn my|(recogni[sz]e|learn|know|hear|listen to|forget)\b.{0,40}\bvoice|stop listening|start listening|remember (this|that) rule|teach yourself)\b"),
 }
 
@@ -177,7 +215,7 @@ def ask_if(ctx: ToolContext, safety_key: str, question: str) -> str | None:
 
 
 # Not in the short list of everything: rare or delicate ones, still reached through their set (use_tools)
-RARE = {"trade_execute", "code_git", "code_look", "ui_act", "ui_tree", "create_skill", "lesson", "github_skills", "use_skill", "mcp", "papers",
+RARE = {"remove_skill", "clap_listening", "trade_execute", "code_git", "code_look", "ui_act", "ui_tree", "create_skill", "lesson", "github_skills", "use_skill", "mcp", "papers",
         "plot", "data_analysis", "engineering", "game_move", "battery_alert"}
 
 
@@ -309,7 +347,7 @@ def _real_home(value):
 
 
 def request_of(ctx) -> str:
-    """What the user asked for in this task, in their own words."""
+    """What this task was asked to do. (Whether those words can count as the user's yes: core/trust.py `words`.)"""
     db, tid = ctx.extra.get("taskdb"), ctx.extra.get("task_id")
     try:
         return (db.task(tid) or {}).get("request", "") if db is not None and tid else ""
@@ -348,7 +386,7 @@ def keep_old(path, cfg: dict) -> None:
 def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
     """Run one tool call: policy check (refuse / ask), cancellable execution with a timeout, redacted audit
     and an action record in the task database."""
-    from ..core import policy, runtime
+    from ..core import policy, runtime, trust
     t = TOOLS.get(name)
     if t is None:
         return f"Error: there is no tool named {name!r}."
@@ -378,17 +416,24 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
             elif low in ("false", "0", "no", "off", ""):
                 args[k] = False
     args = _real_home(args)
-    decision = policy.decide(name, args, ctx.cfg, request_of(ctx))
+    told = trust.of(ctx)
+    decision = policy.decide(name, args, ctx.cfg, trust.words(ctx), told.tainted)
+    if decision.grant and told.allows(decision.grant):
+        decision.ask = None                      # the same sort of command has had its yes in this job
     if decision.refuse:
         out = f"Refused: {decision.refuse}"
         _record(ctx, name, args, decision.tier, "refused", out)
         return out
+    no = "" if decision.tier == "read" else trust.refused(ctx, name, args)
+    if no:
+        _record(ctx, name, args, decision.tier, "refused", no)
+        return no
     for rule in GATES.get(name, ()):   # workflow rules (e.g. coding: show the plan before building)
         try:
             why = rule(args, ctx)
         except Exception:
             log_.exception("gate for %s failed", name)
-            why = None
+            why = None if decision.tier == "read" else "Not run: a safety check of mine broke down on this call. Try it another way."
         if why:
             _record(ctx, name, args, decision.tier, "error", why)
             return why
@@ -396,11 +441,23 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
         question = t.confirm(args, ctx) if t.confirm else None
     except Exception:
         question = f"Run {name} with {json.dumps(args, ensure_ascii=False)[:400]}?"
-    question = question or decision.ask
-    if question and not ctx.confirm(question):
+    extra, key = trust.question(ctx, name, args)            # stricter once a page, a mail or a document has been read
+    hear = ctx.extra.get("hear")                            # live mode: the action can be here before the words are written down
+    if extra and hear is not None and not trust.words(ctx).strip() and hear():
+        extra, key = trust.question(ctx, name, args)
+    question = question or decision.ask or extra
+    if question and told.tainted:
+        question += "\n" + trust.why(ctx)
+    if question and not trust.confirm(ctx, question):
+        trust.said_no(ctx, name, args)
+        if extra and told.noes:
+            told.steered = told.noes[-1][2]
         out = "The user said no to this action. Don't retry it; ask what they'd like instead."
         _record(ctx, name, args, decision.tier, "denied", out)
         return out
+    for k in (decision.grant if decision.ask else "", key):
+        if question and k:
+            told.grant(k)
     ctx.on_tool(name, args)
     if name in ("write_file", "make_document") and not args.get("append"):
         keep_old(args.get("path"), ctx.cfg)
@@ -424,9 +481,15 @@ def run_tool(name: str, args: Any, ctx: ToolContext) -> str:
 
     res = runtime.execute(call, timeout=_timeout(name, args), cancel=ctx.cancel, label=name)
     _record(ctx, name, args, decision.tier, res.status, res.value, res.seconds)
-    from ..core.redact import mask, mask_project
+    trust.after(ctx, name, args, str(res.value or ""))
+    if str(res.value or "").startswith("The user said no"):        # the tool itself had asked
+        trust.said_no(ctx, name, args)
+    from ..core.redact import hide_given, hide_quoted_lines, mask, mask_project, names_key_file
     # (Junior's own keys never reach a model, whatever tool came across them, and neither do those of the user's projects)
-    return truncate(mask_project(mask(res.value), _key_places(ctx, args)), limit)
+    shown = hide_quoted_lines(str(res.value or ""))
+    if name in ("run_powershell", "code_run") and names_key_file(str(args.get("command") or "")):
+        shown = hide_given(shown)
+    return truncate(mask_project(mask(shown), _key_places(ctx, args)), limit)
 
 
 def _key_places(ctx: ToolContext, args: dict) -> list[str]:

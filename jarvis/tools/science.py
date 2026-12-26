@@ -36,6 +36,44 @@ def _line(label: str, value) -> str:
       {"work": {"type": "string", "description": "the lines"}, "to": {"type": "string", "description": "unit for the last result, e.g. kW"}},
       ["work"], group="science")
 def calculate(ctx, work: str, to: str = ""):
+    return _apart(work, to or "") if _HEAVY.search(str(work)) else worked_out(work, to or "")
+
+
+_HEAVY = re.compile(r"\b(?:integrate|integral|solve|linsolve|ode|minimi[sz]e|maximi[sz]e|optimi[sz]e|root|roots|fit|curve_fit|linfit|eig|inv|det)\s*\(", re.I)
+
+
+def _apart(work: str, to: str) -> str:
+    """The same in a program of its own (science_child.py): a numerical library that falls over there doesn't take me with it."""
+    import json
+    import os
+    import sys
+    import tempfile
+
+    from ..config import ROOT
+    from ..util import run_process
+    fd, name = tempfile.mkstemp(suffix=".json", prefix="junior_sum_")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"work": str(work), "to": to}, f)
+        code, out, err = run_process([sys.executable.replace("pythonw.exe", "python.exe"), "-X", "utf8", "-m", "jarvis.tools.science_child", name], timeout=90, cwd=str(ROOT))
+    finally:
+        try:
+            os.unlink(name)
+        except OSError:
+            pass
+    if code == 0:
+        try:
+            return json.loads(out)["out"]
+        except (ValueError, KeyError):
+            pass
+    if code == 124:
+        return "Error: this calculation took too long and was stopped. Split it up, or make the range smaller."
+    if code == 130:
+        return "Stopped by the user."
+    return "Error: this calculation broke the numerical library, so there is no result: don't state one. Check the formula for a place where it becomes infinite, or solve it another way."
+
+
+def worked_out(work: str, to: str = "") -> str:
     from .science_math import work_through
     done, error, calc = work_through(work, to or "")
     lines = list(dict.fromkeys(_line(label, value) for label, value in done))

@@ -78,3 +78,17 @@ def listening(ctx, on: bool):
     if hud is None:
         return "Listening can only be changed while my orb is running."
     return hud.set_ears(bool(on))
+
+
+@tool("clap_listening",
+      "Hand claps and finger snaps wake you, built into your ears (never write a skill for that). mode: also = a clap or your name, only = you listen to nothing until they clap or snap, "
+      "off. times = how many in a row (2 is best; 1 mistakes other noises). learn = they clap and snap after a beep and you adjust to their sound: when you miss it.",
+      {"mode": {"type": "string", "enum": ["also", "only", "off", "learn"]}, "times": {"type": "integer"}}, ["mode"], group="self")
+def clap_listening(ctx, mode: str, times: int = 0):
+    hud = ctx.extra.get("hud")
+    if hud is None or not hasattr(hud, "set_claps"):
+        return "Claps can only be heard while my orb is running."
+    if mode == "learn":
+        from ..hud import claps
+        return claps.learn(hud)
+    return hud.set_claps(mode, times if times in (1, 2, 3) else 0)

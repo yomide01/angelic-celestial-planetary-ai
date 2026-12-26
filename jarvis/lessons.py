@@ -5,7 +5,8 @@ offer no fine-tuning). What does make an assistant better over time is what the 
 pruned list of rules learned from mistakes (OpenAI's Codex AGENTS.md idea, Claude's CLAUDE.md memory) and read
 it before every request. That's this file: data/lessons.json.
 
-- A lesson is saved automatically when the user corrects Junior ("no, I meant my MT5 chart, not TradingView").
+- A lesson is saved automatically only when the user clearly says how it should always be ("no, always use my MT5 chart, not TradingView").
+  A plain correction or remark ("no, I meant the other one", "I never liked Mondays") counts for that moment and is no rule.
 - "Junior, remember this rule: ..." saves one directly (the `lesson` tool), and lessons can be listed or removed.
 - The newest lessons go into Junior's instructions for every request; duplicates are merged, old ones fade out.
 """
@@ -23,16 +24,32 @@ MAX = 40          # kept on disk
 SHOWN = 12        # put in the instructions (newest first)
 _lock = threading.Lock()
 
-CORRECTION = re.compile(
-    r"^\s*(no\b[ ,.]+(?!problem|thanks|thank)|nope\b|wrong\b|that'?s (wrong|not (it|what|right))|not that\b|"
-    r"i (meant|mean)\b|instead\b|you (shouldn'?t|didn'?t|forgot|did it wrong)|stop (doing|using)|why did you)", re.I)
-RULE = re.compile(r"^\s*(?:(?:please|junior|and|also)\W+)*(always|never|from now on|next time|in future|remember to|"
-                  r"whenever i|when i (?:say|ask))\b", re.I)      # a standing rule, told directly
+# what an instruction begins with ("always USE ...", not "always wanted to ...")
+_DO = (r"(?:use|open|give|show|tell|say|speak|call|write|send|ask|check|answer|reply|respond|make|keep|put|close|start|stop|play|read|save|add|include|explain|do|be|confirm|run|avoid|skip|turn|set|look|talk|"
+       r"address|format|round|begin|end|type|click|search|find|create|draw|place|test|finish|summari[sz]e|translate|try|take|go|bring|let|leave|mention|greet|wake|remind|warn|delete|move|touch|share|post|trade|buy|"
+       r"sell|wait|repeat|shorten|pronounce|spell|sing|interrupt|assume|guess|follow|switch|update|install|record|list|treat|refer|prefer|pick|choose|report|commit|log|sign|apologi[sz]e|swear|joke|lie|forget|change)\b")
+_YOU = rf"(?:you\b|please\b|just\b|then\b|it means\b|i mean\b|(?:don'?t|do not|never|always)\b|{_DO})"
+LASTING = re.compile(
+    rf"^(?:always|never)\s+(?:ever\s+)?(?:please\s+)?{_DO}|"                                       # Always use Celsius
+    rf"\b(?:you (?:should|must|have to|need to|can|could)|please|and|but|so|to|remember|,)[\s,]+(?:always|never)\s+{_DO}|"      # you must always ask, remember to never...
+    rf"\b(?:from now on|from today on|going forward|henceforth|in (?:the )?future|every ?time|each time|any ?time|next time)\b[\s,:]*{_YOU}|"
+    rf"\b(?:next time|every ?time|each time|any ?time|when(?:ever)?) (?:i|you)\b(?:(?!\b(?:i|we|he|she|they)\b)[^.!?\n]){{2,120}}?[\s,]{_YOU}|"        # when I say "chart", open MT5
+    rf"^(?:please )?{_DO}[^.!?\n]{{2,160}}\b(?:from now on|going forward|in (?:the )?future|every time|next time|at all times)$|"
+    r"\b(?:new|my|the|a|this) rule(?: is)?\s*:|\bmake (?:it|this|that) a rule\b|\b(?:this|here) is (?:a|the|my) (?:new )?rule\b", re.I)
+PASSING = re.compile(r"\b(?:today|tonight|for now|this (?:time|once|morning|afternoon|evening|week)|just now|right now|at the moment|for the moment|until|only once)\b|\bnever ?mind\b|"
+                     r"\b(?:every|each|any) ?time (?:i|we|you) (?:\w+ )?(?:feel|think|remember|get|am|laugh|cry)\b", re.I)
+_LEAD = re.compile(r"^\W*(?:(?:junior|jarvis|hey|please|pls|ok(?:ay)?|and|also|so|but|no+|nope|yes|yeah|well|wrong|actually|sorry|listen|look)\b\W*)*", re.I)
 SECRET = re.compile(r"pass(word|code)|\bpin\b|otp|cvv|card number|one-time code", re.I)
 
 
-COMMON = set("the and you your for that this not was but with what how can did does from have are open close make want "
-             "meant mean said please junior should would could just then".split())
+def lasting(text: str) -> str:
+    """The sentence in which the user clearly says how something should always be done, "" = none: a remark, a question or something for now."""
+    for s in re.split(r"(?<=[.!?])\s+|\n+", (text or "").replace("’", "'")[:1500]):
+        s = _LEAD.sub("", s.strip(), 1).rstrip(" .!")
+        if s and not s.endswith("?") and not re.match(r"(?:i|we|he|she|they|it|there|people|my \w+)\b(?! (?:want|need|would like|'d like|prefer) you\b)(?! said\b)", s, re.I) \
+                and LASTING.search(s) and not PASSING.search(s):
+            return s
+    return ""
 
 
 def _load() -> list[dict]:
@@ -73,21 +90,13 @@ def add(text: str, source: str = "correction") -> str:
     return "Lesson saved."
 
 
-def from_correction(previous_request: str, correction: str):
-    """Learn from the user's message when it states a standing rule, or corrects the request just before it (the two
-    must be about the same thing: "no, open YouTube" after a question about HDDs is a new request, not a lesson)."""
-    correction = correction.strip()
-    if len(correction.split()) < 4:
-        return   # a bare "no" is usually an answer to a question
-    if RULE.search(correction):
-        add(correction, source="told")
-        return
-    if not previous_request or not CORRECTION.search(correction):
-        return
-    shared = (_words(previous_request) & _words(correction)) - COMMON
-    if shared:
-        add(f'When asked "{previous_request[:160]}", the user corrected me: "{correction[:220]}". '
-            f"Do it their way next time.")
+def from_correction(previous_request: str, correction: str) -> str:
+    """Learn from the user's message when it states a standing rule, on its own or while correcting what was just done. Everything else counts
+    for that moment only. Returns the rule that was kept, "" = none."""
+    rule = lasting(correction)
+    if not rule or len(rule.split()) < 3:
+        return ""
+    return rule if add(rule[:1].upper() + rule[1:], source="told").startswith(("Lesson saved", "Updated")) else ""
 
 
 def remove(index: int) -> str:
@@ -98,6 +107,15 @@ def remove(index: int) -> str:
         gone = items.pop(len(items) - index)
         _save(items)
     return f"Forgot: {gone['text'][:120]}"
+
+
+def wipe() -> int:
+    """All of them go; how many there were."""
+    with _lock:
+        n = len(_load())
+        for p in (FILE, FILE.with_suffix(".tmp")):
+            p.unlink(missing_ok=True)
+    return n
 
 
 def listing() -> str:

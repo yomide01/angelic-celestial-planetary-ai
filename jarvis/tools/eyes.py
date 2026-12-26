@@ -18,7 +18,8 @@ import time
 import numpy as np
 
 from ..config import DATA
-from . import tool
+from ..core import atrest
+from . import request_of, tool
 
 log = logging.getLogger("junior.eyes")
 MODELS = DATA / "models" / "face"
@@ -39,7 +40,7 @@ class FaceEngine:
         self.known: dict[str, list[np.ndarray]] = {}
         if STORE.exists():
             try:
-                z = np.load(STORE, allow_pickle=False)
+                z = atrest.load_npz(STORE)
                 for name, feat in zip(z["names"], z["feats"]):
                     self.known.setdefault(str(name), []).append(feat.astype(np.float32))
             except Exception as e:
@@ -52,7 +53,7 @@ class FaceEngine:
                 names.append(n)
                 feats.append(f)
         if names:
-            np.savez(STORE, names=np.array(names), feats=np.stack(feats))
+            atrest.save_npz(STORE, names=np.array(names), feats=np.stack(feats))
         elif STORE.exists():
             STORE.unlink()
 
@@ -102,8 +103,13 @@ def engine() -> FaceEngine:
 def open_camera():
     """The webcam at the best picture it has (up to 1280x720), or None. Call with _cam_lock held."""
     import cv2
+    from ..config import load_config
     try:
-        cam = cv2.VideoCapture(0, cv2.CAP_DSHOW)
+        which = int((load_config().get("hud") or {}).get("camera", 0) or 0)       # which camera, when there are several: 0 = the first
+    except Exception:
+        which = 0
+    try:
+        cam = cv2.VideoCapture(which, cv2.CAP_DSHOW)
     except Exception as e:
         log.warning("camera open failed: %s", e)
         return None
@@ -209,13 +215,22 @@ class LiveEyes:
             s += "; someone else is in view"
         return s + "."
 
+    def _on(self, running: bool):
+        """The camera is open or closed, and the sign on the screen says so."""
+        self.running = running
+        try:
+            from ..env import computer as pc
+            pc.live_sign("\u25cf CAMERA ON \u00b7 say \u201cstop guarding\u201d or \u201cstop watching\u201d" if running else "", "camera")
+        except Exception:
+            log.exception("the camera sign")
+
     def _run(self):
         while True:
             try:
                 self._loop()
             except Exception:
                 log.exception("live eyes stopped; restarting in 10 s")
-                self.running = False
+                self._on(False)
                 time.sleep(10)
 
     def _loop(self):
@@ -226,7 +241,8 @@ class LiveEyes:
                 if not (self.enabled and self.should_run()):
                     if cam is not None:
                         cam.release()
-                        cam, self.running = None, False
+                        cam = None
+                        self._on(False)
                         log.info("eyes paused")
                     time.sleep(1.0)
                     continue
@@ -240,12 +256,14 @@ class LiveEyes:
                         self.error = "another app may be using it, or camera access is off in Windows Settings"
                         cam, retry_at = None, time.time() + 30
                         continue
-                    self.running, self.error = True, ""
+                    self.error = ""
+                    self._on(True)
                     log.info("eyes open (live camera, %dx%d)", cam.get(cv2.CAP_PROP_FRAME_WIDTH), cam.get(cv2.CAP_PROP_FRAME_HEIGHT))
                 ok, frame = cam.read()
                 if not ok:
                     cam.release()
-                    cam, self.running, retry_at = None, False, time.time() + 10
+                    cam, retry_at = None, time.time() + 10
+                    self._on(False)
                     continue
                 now = time.time()
                 with self._cond:
@@ -265,7 +283,7 @@ class LiveEyes:
                     cam.release()
                 except Exception:
                     pass
-            self.running = False
+            self._on(False)
 
     def _see_faces(self, frame, now):
         faces = engine().faces(frame)
@@ -468,8 +486,21 @@ def someone_else(faces: list[dict], width: int = 640) -> bool:
     return bool(others) and (len(near) > 1 or others[0]["score"] < 0.24)
 
 
-def guard(ctx, seconds: float = 0, again: bool = False) -> str:
-    """On guard (guard.py): the camera, the keys and the charger are watched, all on this laptop. again: carried on after a restart."""
+def guard(ctx, seconds: float = 0, again: bool = False, quiet: bool | None = None) -> str:
+    """On guard (guard.py): the camera, the keys and the charger are watched, all on this laptop. again: carried on after a restart.
+    quiet: no word and no siren, only pictures and a report when the owner is back; None = as the user's rules say."""
+    from .. import guard as post
+    from .. import wishes
+    if again:
+        quiet = post.quiet_before()
+    else:                                    # their own words first; a model's "loud" without them saying so doesn't beat their rule
+        said = wishes.noise(request_of(ctx) or "")
+        quiet = not said if said is not None else True if quiet else None
+    if _watch.get("guard") and quiet is not None:
+        _watch.update(quiet=quiet, since=time.time())
+        post.remember(time.time() + post.left(), quiet)
+        return ("I'm on guard already, and from now on without any noise: I only take a picture when I notice somebody and tell the user when they are back." if quiet else
+                "I'm on guard already, and from now on I warn out loud and sound the siren.")
     global live
     with _watch_lock:
         if _watch.get("guard"):
@@ -477,7 +508,7 @@ def guard(ctx, seconds: float = 0, again: bool = False) -> str:
         if _watch:
             return "Error: I'm already on a watch. Use stop_watch first to start another."
         stop = threading.Event()
-        _watch.update(stop=stop, guard=True)
+        _watch.update(stop=stop, guard=True, quiet=quiet, since=time.time())
     known = "owner" in engine().known
     seconds = min(float(seconds or 0) or 10 * 3600.0, 12 * 3600.0)
     hud = ctx.extra.get("hud")
@@ -496,6 +527,12 @@ def guard(ctx, seconds: float = 0, again: bool = False) -> str:
     ctx.extra["eyes_live"] = live
     threading.Thread(target=_stand_guard, args=(ctx, hud, seconds, stop, known, again), name="guard", daemon=True).start()
     until = f"{datetime.datetime.now() + datetime.timedelta(seconds=seconds):%H:%M}"
+    if wishes.guard_quiet(quiet, _watch.get("since", 0)):
+        return (f"I'm on guard until {until}, starting in 15 seconds so you can move away. No warning and no siren: "
+                + ("when I notice somebody I take their picture without a sound, and I tell you all of it once I see or hear you again. " if seeing else
+                   f"I would take pictures, but my camera isn't available ({live.error or 'it did not start'}), so I only note when somebody touches the laptop or pulls the charger, and tell you when I hear you again. ")
+                + ("It's dark here: a picture may show little. " if dark else "") + ("" if known else "I don't know your face yet, so say \"learn my face\" some time. ")
+                + "Leave the lid open. Say \"stop guarding\" to end it.")
     return (f"I'm on guard until {until}, starting in 15 seconds so you can move away. "
             + ("If somebody comes close I warn them out loud, and if they stay, or I see a face that isn't yours, or anyone touches the laptop or pulls the charger, I sound a siren at full volume. " if seeing else
                f"My camera isn't available ({live.error or 'it did not start'}), so I can only notice when somebody touches the laptop or pulls the charger. Then I sound a siren at full volume. ")
@@ -506,9 +543,13 @@ def guard(ctx, seconds: float = 0, again: bool = False) -> str:
 
 def _stand_guard(ctx, hud, seconds, stop, known, again):
     from .. import guard as post
+    from .. import wishes
+
+    def hushed() -> bool:
+        return wishes.guard_quiet(_watch.get("quiet"), _watch.get("since", 0))
     t0, came, broke = time.time(), [], False
     try:
-        came = post.stand(ctx, hud, live, seconds, stop, someone_else if known else lambda faces: False, _jpg, loudly, settle=not again)
+        came = post.stand(ctx, hud, live, seconds, stop, someone_else if known else lambda faces: False, _jpg, loudly, settle=not again, hushed=hushed)
     except Exception:
         broke = True
         log.exception("the guard broke off")
@@ -517,9 +558,10 @@ def _stand_guard(ctx, hud, seconds, stop, known, again):
     finally:
         live.enabled = False
         ctx.extra.pop("eyes_live", None)
+        quiet = hushed()
         _watch.clear()
         if not broke:
-            text = f"I guarded your laptop for {_span(time.time() - t0)}. " + (f"The alarm rang at {'; '.join(came)}." if came else "Nobody came near it.")
+            text = f"I guarded your laptop for {_span(time.time() - t0)}. " + (f"{'I noticed somebody at' if quiet else 'The alarm rang at'} {'; '.join(came)}." + (" Say \"show me the guard picture\" to see the last picture." if quiet and post.pictures() else "") if came else "Nobody came near it.")
             log.info("guard over: %s", text)
             ctx.memory.add_message("assistant", text)
             if hud is not None:
@@ -677,16 +719,17 @@ def photo(ctx, count: int = 1) -> str:
       "Junior's eyes: live video from the laptop camera. photo = take a picture / selfie of the user (saved and shown; never the Camera app for that; `seconds` = how many photos). look = answer `question` about what it sees right now; watch = live video for `seconds`: "
       "up to 10 for a quick look at a movement, longer (e.g. 300 = 5 minutes, up to 2 hours) KEEPS WATCHING in the background "
       "and reports at the end. Use it whenever the user asks what you see, what they're doing / holding / wearing, 'look at "
-      "this', 'who's here', 'keep watch of me'. guard = all night (`seconds` optional): warn and sound a SIREN when somebody other than the owner comes near or touches "
-      "the laptop: for 'alert / wake me if someone comes', 'be my CCTV', 'watch my things while I sleep'. Never promise an alert without it. The camera is off otherwise. Also: stop_watch (end a long watch now, with its "
+      "this', 'who's here', 'keep watch of me'. guard = all night (`seconds` optional): notice when somebody other than the owner comes near or touches "
+      "the laptop. quiet=false: warn them and sound a SIREN. quiet=true: NO noise at all, only take their picture and report when the owner is back (also changes a guard that is already on). Take what the user wants, also from their earlier rules. It is for 'alert / wake me if someone comes', 'be my CCTV', 'watch my things while I sleep'. Never promise an alert without it. The camera is off otherwise. Also: stop_watch (end a long watch now, with its "
       "report); who (offline: who is at the laptop); learn_face (name defaults to the owner); forget_face; faces (list "
       "learned faces).",
       {"action": {"type": "string", "enum": ["look", "photo", "watch", "guard", "who", "learn_face", "forget_face", "faces",
                                              "stop_watch"]},
        "question": {"type": "string"}, "name": {"type": "string", "description": "for learn/forget; default owner"},
-       "seconds": {"type": "number", "description": "for watch: how long, default 4"}},
+       "seconds": {"type": "number", "description": "for watch: how long, default 4"},
+       "quiet": {"type": "boolean", "description": "for guard: true = no sound at all"}},
       ["action"], group="camera")
-def eyes(ctx, action: str, question: str = "", name: str = "", seconds: float = 4):
+def eyes(ctx, action: str, question: str = "", name: str = "", seconds: float = 4, quiet: bool | None = None):
     eng = engine()
     label = (name or "owner").strip().lower()
     if label in ("me", "my face", "myself", "master", owner_name(ctx).lower()):
@@ -696,7 +739,7 @@ def eyes(ctx, action: str, question: str = "", name: str = "", seconds: float = 
     if action == "stop_watch":
         return "Okay, the watch is ending; the report comes in a moment." if stop_watch() else "I'm not on a long watch right now."
     if action == "guard":
-        return guard(ctx, float(seconds) if seconds and seconds > 60 else 0)
+        return guard(ctx, float(seconds) if seconds and seconds > 60 else 0, quiet=quiet)
     if action == "watch" and float(seconds or 4) > 10:
         return long_watch(ctx, float(seconds), question)
     if action == "watch":

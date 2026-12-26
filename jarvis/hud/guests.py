@@ -17,6 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from ..config import DATA
+from ..core import atrest
 
 log = logging.getLogger("junior.guests")
 MARK = 0.4                 # alike enough to be that guest (the same voice scores 0.58 or more even in one second; the owner 0.09 against a guest)
@@ -62,8 +63,7 @@ class Guests:
         self._lock = threading.Lock()
         if self.store.exists():
             try:
-                with np.load(self.store) as z:
-                    self.prints = {k: z[k] for k in z.files}
+                self.prints = atrest.load_npz(self.store)
             except Exception as e:
                 log.warning("couldn't read the guests' voices: %s", e)
 
@@ -101,8 +101,7 @@ class Guests:
             return True
 
     def _save(self):
-        self.store.parent.mkdir(parents=True, exist_ok=True)
-        np.savez(self.store, **self.prints)
+        atrest.save_npz(self.store, **self.prints)
 
     def match(self, emb: np.ndarray | None, owner: float | None = None, expected: bool = False) -> tuple[str, float] | None:
         """The guest this voice belongs to, when it is closer to theirs than to the owner's and to every other guest's.

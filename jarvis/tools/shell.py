@@ -8,10 +8,10 @@ from . import ask_if, gate, request_of, tool
 
 # Every part of a pipeline must start with one of these for the command to count as "only looks".
 READ_ONLY_PART = re.compile(
-    r"^\s*(get-|test-|select-|measure-|resolve-|format-(table|list|wide|custom|hex)\b|where-object|where\b|\?|"
+    r"^\s*\(?\s*(get-|test-|join-path\b|split-path\b|select-|measure-|resolve-|format-(table|list|wide|custom|hex)\b|where-object|where\b|\?|"
     r"sort-|sort\b|group-object|compare-object|convertto-|out-string|ls\b|dir\b|gci\b|gc\b|cat\b|type\b|gps\b|ps\b|"
     r"ft\b|fl\b|whoami\b|hostname\b|ipconfig\s*(/all)?\s*$|systeminfo\b|ping\b|tracert\b|nslookup\b|netstat\b|"
-    r"tasklist\b|driverquery\b|nvidia-smi\b|wmic\b.*\bget\b|powercfg\s+/(list|query|batteryreport)|"
+    r"tasklist\b|driverquery\b|nvidia-smi\b|wmic\b.*\bget\b|powercfg\s+/(list|query)|"
     r"winget\s+(list|search|show)\b|git\s+(status|log|diff|show)\b|\$psversiontable)", re.I)
 # ...and nothing in it may chain, redirect, call methods or change things.
 DANGER = re.compile(
@@ -39,17 +39,26 @@ def kills_junior(command: str) -> bool:
 def _runs_inside(cmd: str) -> bool:
     """Does a { block } or ( bracket ) run a program of its own? "where { curl.exe ... }" is not only looking."""
     bare = re.sub(r"'[^']*'|\"[^\"]*\"", "''", cmd)
-    if re.search(r"\(\s*(?!(?:get|test|resolve)-)[a-z][\w.-]*(?=[\s)])", bare, re.I):
+    if re.search(r"\(\s*(?!(?:get|test|resolve|join|split)-)[a-z][\w.-]*(?=[\s)])", bare, re.I):
         return True
     inside = " ".join(re.findall(r"\{([^{}]*)", bare))
     return any(w.lower() not in ("n", "e", "l", "name", "expression", "label") and not w.lower().startswith(("get-", "test-"))
                for w in re.findall(r"(?<![\w$.:@\\\[-])[a-z][\w.-]*", inside, re.I))
 
 
+# @{Name='MB'; Expression={[math]::Round($_.WS/1MB, 1)}}: a column that is worked out, not a second command
+_COLUMN = re.compile(r"@\{\s*(?:n|name|l|label)\s*=\s*(?:'[^']*'|\"[^\"$`]*\")\s*;\s*(?:e|expression)\s*=\s*\{([^{};`]*)\}\s*;?\s*\}", re.I)
+_ROUND = re.compile(r"\[math\]::(?:round|floor|ceiling|truncate|abs|min|max)(?=\()", re.I)
+
+
 def is_read_only(command: str) -> bool:
-    cmd = command.strip()
-    return (bool(cmd) and not DANGER.search(cmd) and not _runs_inside(cmd)
-            and all(READ_ONLY_PART.match(part) for part in cmd.split("|")))
+    from ..core import shellsafe
+    cmd = re.sub(r"[\d*]?>\s*\$null\b", " ", command, flags=re.I).strip()
+    cmd = _COLUMN.sub(lambda m: "{" + m.group(1) + "}", _ROUND.sub("", cmd))
+    if shellsafe.joined(cmd) or shellsafe.prints_secrets(cmd) or re.search(r"(?<![\w:])\\\\[\w.$?-]", cmd):     # (\\server: Windows signs in there by itself)
+        return False
+    parts = shellsafe.statements(cmd)
+    return bool(parts) and len(parts) == 1 and not DANGER.search(cmd) and not _runs_inside(cmd) and all(READ_ONLY_PART.match(part) for part in parts[0])
 
 
 def _confirm(a, ctx):

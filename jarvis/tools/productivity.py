@@ -12,9 +12,10 @@ import time
 from datetime import datetime
 
 from ..core import when as when_
-from ..core.scheduler import Scheduler
+from ..core.scheduler import Scheduler, alike
 from ..util import truncate
-from . import request_of, tool
+from ..core import trust
+from . import tool
 
 _SCHED: Scheduler | None = None
 
@@ -64,30 +65,105 @@ def _fmt(item: dict, now: datetime | None = None) -> str:
 _ASKED_SCHEDULE = re.compile(r"\b(schedule|cron|every\s+(?:\d+\s+)?(?:hour|day|morning|evening|night|week|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday|minute)|daily|weekly|hourly|automatically\s+at)\b", re.I)
 
 
+_REMIND = re.compile(r"\bremind\w*\b|\b(?:don'?t|do not|never) let me forget\b|\bso (?:that )?i (?:don'?t|won'?t) forget\b|\b(?:nudge|ping) me to\b|\bhelp me remember\b", re.I)
+_FOR_ME = r"(?:send|tell|give|show|read|email|mail|message|bring|get|find|write|make|prepare|play) (?:it (?:to )?)?me\b(?! to\b)"
+_NEXT_WISH = re.compile(rf"[.;!?\n]\s+|,?\s+(?:and|then)\s+(?:also\s+|then\s+)?(?=(?:every|each|at \d|by yourself)\b|{_FOR_ME})", re.I)
+# Nobody but the person can do these, however the job was worded
+_ONLY_A_PERSON = re.compile(r"^\W*(?:(?:it'?s time )?to |please |go and )*(?:water|drink|eat|pray|sleep|wash|bath\w*|shower|brush|exercise|stretch|walk|feed|rest|stand up|iron|cook|sweep|"
+                            r"take (?:(?:my|your|the|a|an|his|her|some)\s+)?(?:\w+ )?(?:medicines?|medication|pills?|tablets?|drugs?|vitamins?|insulin|break|bath|shower|nap|walk|rest)|"
+                            r"go to (?:the )?(?:bed|sleep|gym|church|mosque|school|work|class|market|bank|doctor|hospital))\b", re.I)
+_MOVES = re.compile(r"\b(?:move|change|shift|push|postpone|reschedule|bring (?:it )?forward|put (?:it )?(?:off|back)|make (?:it|that|this)|instead|rather|earlier|edit|update|correct)\b", re.I)
+
+
+def _said(ctx) -> str:
+    """The request as the user put it. (A model's wording counts here too: this only chooses between a reminder and a job, it is no yes.)"""
+    try:
+        from . import request_of
+        return trust.words(ctx) or request_of(ctx)
+    except Exception:
+        return ""
+
+
+def _true_kind(ctx, kind: str, text: str) -> str:
+    """"Remind me to water the plant" is a reminder, whatever the model made of it: a `task` is work that Junior does himself."""
+    kind = (kind or "reminder").strip().lower()
+    if kind == "reminder" and re.search(r"\bwake\b.{0,12}\b(?:me|up|user|them)\b", text or "", re.I):
+        return "alarm"                           # a sleeper needs a ringing one, not a sentence said once
+    if kind != "task":
+        return kind
+    if _REMIND.match((text or "").strip()) or _ONLY_A_PERSON.match(text or ""):
+        return "reminder"
+    # Which of the user's wishes is this item for? "Remind me to water the plant, and every morning send me the news" has one of each
+    wishes = [w for w in _NEXT_WISH.split(_said(ctx)) if w and w.strip()]
+    mine = trust.words_in(text)
+    if not wishes or not mine:
+        return kind
+    best = max(wishes, key=lambda w: (len(mine & trust.words_in(w)), bool(_REMIND.search(w))))
+    m = _REMIND.search(best)
+    # "remind me of the gold price" is for Junior to look up; "remind me to check it" is for the user
+    if not m or re.match(r"(?:(?!\bto\b).){0,40}?\b(?:what|how|(?:of|about) the (?:\w+ )?(?:latest|current|price|weather|news|score))\b", best[m.end():], re.I) or re.search(_FOR_ME, best, re.I):
+        return kind
+    return "reminder"
+
+
+def _as_reminder(text: str) -> str:
+    """"Remind me to water the plant" -> "water the plant": he says "Reminder: ..." himself."""
+    return re.sub(r"^\W*(?:please )?remind (?:me|us|the user|them|him|her)(?: (?:to|about|that|of))?\s+(?=\S)", "", (text or "").strip(), flags=re.I)
+
+
+def _when_and_repeat(when: str, repeat: str) -> tuple[str, str]:
+    """"every weekday at 7:15" says how often too, and a repeat like "every monday" names the day."""
+    given, told = (repeat or "").strip().lower(), when_.repeat_in(when)
+    if told or given in ("", "none", "no", "once", "never"):
+        return when, told or "none"
+    known = given if when_.valid_repeat(given) else when_.repeat_in(given) or given
+    if known == "weekly" and when_.names_day(given) and not when_.names_day(when):
+        when = f"{given} {when}"
+    return when, known
+
+
 def _job_question(a, ctx):
-    """A scheduled job runs later on its own: confirm unless the user explicitly asked for a schedule/cron."""
-    said = request_of(ctx)
-    if a.get("action") != "add" or a.get("kind") != "task" or not said or _ASKED_SCHEDULE.search(said):
+    """A scheduled job runs later on its own: confirm unless the user explicitly asked for a schedule/cron. The same for a change that gives a job other
+    work, and for any change once outside text was read that the user's own words don't speak of."""
+    if a.get("action") == "change":
+        said, new = trust.words(ctx), str(a.get("new_text") or "")
+        item = scheduler(ctx).get(int(a.get("id") or 0)) or next(iter(scheduler(ctx).find(str(a.get("text") or ""))), None)
+        job = a.get("kind") == "task" or bool(item and item["kind"] == "task" and a.get("kind") in (None, "", "task") and (new or a.get("id") and a.get("text")))
+        if job and not (_ASKED_SCHEDULE.search(said) and not trust.of(ctx).tainted) or trust.of(ctx).tainted and not (_MOVES.search(said) or trust.WANTS_PLAN.search(said)):
+            what = new or (a.get("text") if a.get("id") else "") or (item["text"] if item else "")
+            return f"Change {_fmt(item) if item else 'a reminder'}{' to ' + str(a['when']) if a.get('when') else ''}{', ' + str(a['repeat']) if a.get('repeat') else ''}?\n\"{str(what)[:300]}\""
+        return None
+    if a.get("action") != "add" or _true_kind(ctx, a.get("kind"), str(a.get("text") or "")) != "task" or _ASKED_SCHEDULE.search(trust.words(ctx)) and not trust.of(ctx).tainted:
         return None
     rep = f", {a['repeat']}" if a.get("repeat") not in (None, "", "none") else ""
     return f"Do this by myself at {a.get('when')}{rep}?\n\"{str(a.get('text') or '')[:300]}\""
 
 
+def _span(due: datetime, now: datetime) -> str:
+    left = (due - now).total_seconds()
+    mins = int(left // 60)
+    return f"{mins // 60}h {mins % 60}m" if mins >= 60 else f"{mins} min" if mins else f"{int(left)} s"
+
+
 @tool("reminder",
       "Reminders, alarms and timers (they survive restarts; when one is due I show a Windows notification and say "
       "it; an alarm keeps ringing until the user says stop). action add: text (what to remind about), when ('in 20 "
-      "minutes', '6:30pm', 'tomorrow 7am', 'friday 3pm', '2026-12-24 09:00'), kind reminder|alarm|timer|task, "
-      "repeat none|hourly|daily|weekdays|weekly|'every 30 minutes'. kind task = a scheduled job (like a cron job): "
+      "minutes', '6:30pm', 'half past 6', 'tomorrow 7am', 'friday 3pm', 'every weekday at 7:15', '2026-12-24 09:00'), kind reminder "
+      "(the default: the USER does it; every 'remind me to ...' is one, repeating or not)|alarm|timer|task, "
+      "repeat none|hourly|daily|weekdays|weekly|'every 30 minutes'. kind task = a scheduled job (like a cron job), only for work I can do MYSELF: "
       "when it's due I DO what `text` says, as if the user had just asked (e.g. text 'check the gold market and give "
-      "me a report', when '8am', repeat weekdays) - write text as the full request. list. cancel (id, or text "
-      "words). snooze (id, default the one that just went off; minutes, default 10).",
-      {"action": {"type": "string", "enum": ["add", "list", "cancel", "snooze"]},
+      "me a report', when '8am', repeat weekdays) - write text as the full request. change = move or reword one that is already set, "
+      "keeping its number (never add a second one for that): id, or text = words from it, plus what is new: when ('8 am' keeps its day), repeat, new_text, kind. "
+      "list. cancel (id, or text words). snooze (id, default the one that just went off; minutes, default 10). "
+      "another=true with add: only when they want a second one with the same words at another time.",
+      {"action": {"type": "string", "enum": ["add", "change", "list", "cancel", "snooze"]},
        "text": {"type": "string"}, "when": {"type": "string"},
        "kind": {"type": "string", "enum": ["reminder", "alarm", "timer", "task"]},
-       "repeat": {"type": "string"}, "id": {"type": "integer"}, "minutes": {"type": "number"}},
+       "repeat": {"type": "string"}, "id": {"type": "integer"}, "minutes": {"type": "number"},
+       "new_text": {"type": "string"}, "another": {"type": "boolean"}},
       ["action"], group="productivity", confirm=_job_question)
-def reminder(ctx, action: str, text: str = "", when: str = "", kind: str = "reminder", repeat: str = "none",
-             id: int = 0, minutes: float = 0):
+def reminder(ctx, action: str, text: str = "", when: str = "", kind: str = "", repeat: str = "",
+             id: int = 0, minutes: float = 0, new_text: str = "", another: bool = False):
     s = scheduler(ctx)
     now = datetime.now()
     if action == "add":
@@ -95,8 +171,10 @@ def reminder(ctx, action: str, text: str = "", when: str = "", kind: str = "remi
             when = f"in {float(minutes):g} minutes"
         if not when:
             return "Error: say when (e.g. 'in 20 minutes', '6:30pm', 'tomorrow 7am')."
-        if kind == "reminder" and re.search(r"\bwake\b.{0,12}\b(?:me|up|user|them)\b", text or "", re.I):
-            kind = "alarm"                       # a sleeper needs a ringing one, not a sentence said once
+        asked, kind = kind, _true_kind(ctx, kind, text)
+        if kind == "reminder":
+            text = _as_reminder(text)
+        when, repeat = _when_and_repeat(when, repeat)
         try:
             due = when_.parse(when, now)
         except ValueError as e:
@@ -107,15 +185,57 @@ def reminder(ctx, action: str, text: str = "", when: str = "", kind: str = "remi
             text = f"{when.strip()} timer"
         if not text:
             return "Error: say what the reminder is for."
+        # The same words again: they want the one that is there at another time, or it is already set. (Timers and alarms may be many: "wake me at 6 and at 7")
+        many = kind == "timer" or kind == "alarm" and not _MOVES.search(_said(ctx))
+        same = [] if many else [i for i in s.pending() if i["kind"] != "timer" and alike(text, i["text"])]
+        if same and any(abs(i["due"] - due.timestamp()) < 60 and i["repeat"] == repeat for i in same):
+            return f"Already set, so I added nothing: {_fmt(next(i for i in same if abs(i['due'] - due.timestamp()) < 60 and i['repeat'] == repeat), now)}."
+        if same and (not another or _MOVES.search(_said(ctx))):
+            return (f"Error: not added, because this is already set: {'; '.join(_fmt(i, now) for i in same[:3])}. To move or reword it use action change with id {same[0]['id']}"
+                    + (f" and when '{when.strip()}'" if len(same) == 1 else "") + ". Only if they want both, add it again with another=true.")
         try:
-            item = s.add(kind or "reminder", text, due, repeat or "none")
+            item = s.add(kind, text, due, repeat)
         except ValueError as e:
             return f"Error: {e}"
-        left = due - now
-        mins = int(left.total_seconds() // 60)
-        span = (f"{mins // 60}h {mins % 60}m" if mins >= 60 else f"{mins} min" if mins else
-                f"{int(left.total_seconds())} s")
-        return f"Set: {_fmt(item, now)} (in {span})."
+        due = datetime.fromtimestamp(item["due"])
+        return f"Set: {_fmt(item, now)} (in {_span(due, now)})." + (" (Stored as a reminder for them, not as a job for me.)" if asked == "task" and kind == "reminder" else "")
+    if action == "change":
+        targets = [s.get(id)] if id else s.find(text) if text else s.pending()
+        targets = [t for t in targets if t and t["status"] == "pending"]
+        if not targets:
+            return "Error: no pending reminder matches that. Use list to see them."
+        if len(targets) > 1:
+            return "More than one matches - which one?\n" + "\n".join(_fmt(t, now) for t in targets)
+        old = targets[0]
+        words = (new_text or (text if id else "")).strip()
+        if not new_text and (when or repeat or minutes) and alike(words, old["text"], part=True):
+            words = ""                           # they only named it again ("the plant one"): no new wording
+        if not when and minutes:
+            when = f"in {float(minutes):g} minutes"
+        rep = ""
+        if repeat.strip().lower() in ("none", "no", "once", "never"):
+            rep = "none"                         # (said on purpose here: it is to stop repeating)
+        elif when or repeat:
+            when, rep = _when_and_repeat(when, repeat)
+            rep = "" if rep == "none" else rep
+        if not (when or rep or words or kind):
+            return "Error: say what to change: when, repeat, new_text or kind."
+        due = None
+        if when.strip():
+            try:
+                due = when_.move(datetime.fromtimestamp(old["due"]), when, rep or old["repeat"], now)
+            except ValueError as e:
+                return f"Error: {e}. Ask the user if unsure."
+            if due <= now:
+                return f"Error: {due:%Y-%m-%d %H:%M} has already passed."
+        new_kind = _true_kind(ctx, kind, words or old["text"]) if kind else ""
+        try:
+            item = s.change(old["id"], due, rep or None, words or None, new_kind or None)
+        except ValueError as e:
+            return f"Error: {e}"
+        if item is None:
+            return "Error: it has just gone off. Set a new one."
+        return f"Changed: {_fmt(item, now)} (in {_span(datetime.fromtimestamp(item['due']), now)}). It was {_fmt(old, now)}."
     if action == "list":
         items = s.pending()
         return "\n".join(_fmt(i, now) for i in items) if items else "No reminders, alarms or timers set."

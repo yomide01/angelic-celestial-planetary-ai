@@ -70,6 +70,16 @@ def _covered(step: str, acts: list[dict]) -> bool:
     return False
 
 
+# a note that says it was tried, not that it is so ("0 failed" and "no errors" are good news)
+_NOT_REALLY = re.compile(r"\b(?:attempted|tried|trying)\b(?! and (?:worked|succeeded))|\b(?:could ?n[o']?t|could not|unable to|cannot|can'?t|was ?n[o']t able|not possible|not (?:allowed|permitted|opened|done|completed|achieved)|"
+                         r"(?<!\b0 )(?<!\bno )(?<!none )(?<!nothing )(?<!not )failed to|was (?:refused|denied|declined|blocked)|(?:user|they) (?:said no|refused|declined|denied))\b", re.I)
+
+
+def _last_was_refused(db, tid, n: int) -> bool:
+    mine = [a for a in db.actions(tid) if a["tool"] not in ("step", "plan", "use_tools", "ask_user") and int(a.get("step") or 0) == n]
+    return bool(mine) and mine[-1]["status"] in ("denied", "refused")
+
+
 def _unproven(ctx, db, tid, n: int, steps_text: str = "") -> str:
     """Why step n can't be called done yet (empty = fine): nothing was done in it, or its last action failed. Asked
     twice, it is accepted but marked as unproven, and the final check looks at it."""
@@ -107,6 +117,9 @@ def step(ctx, number: int, status: str, note: str = "", answer: str = ""):
         return "Error: status must be done, failed, skipped or running."
     if cur["status"] == status:
         return f"Step {n} is already {status}. Don't mark it again: get on with the work."
+    beside = ""
+    if status == "done" and _NOT_REALLY.search(note or ""):
+        status, beside = "failed", " (your own note says it wasn't achieved, so it can't be 'done')"
     if status == "done":
         why = _unproven(ctx, db, tid, n, cur["text"])
         asked = ctx.extra.setdefault("unproven_steps", set())
@@ -114,7 +127,9 @@ def step(ctx, number: int, status: str, note: str = "", answer: str = ""):
             asked.add((tid, n))
             return (f"Error: step {n} is NOT done: {why}. Do it now (\"{cur['text'][:140]}\") and look at the result. "
                     "Only if what the tools already showed proves it is complete, mark it again with that evidence.")
-        if why:
+        if why and _last_was_refused(db, tid, n):
+            status, beside = "failed", " (its last action was not allowed, so it can't be 'done')"
+        elif why:
             note = f"(unproven: {why[:80]}) {note}"
     if status == "running":
         for s in steps:                     # only one step runs at a time
@@ -129,7 +144,7 @@ def step(ctx, number: int, status: str, note: str = "", answer: str = ""):
     left = nxt or next((s for s in db.steps(tid) if s["status"] in ("pending", "running")), None)
     if not left and str(answer or "").strip():
         ctx.extra["final_answer"] = str(answer).strip()      # agent.py sends it (after its checks): no extra model call for it
-    return f"Step {n} marked {status}." + (f" Now step {left['idx']}: {left['text']}" if left else
+    return f"Step {n} marked {status}{beside}." + (f" Now step {left['idx']}: {left['text']}" if left else
                                           " That was the last step: check the result, then answer.")
 
 
@@ -219,4 +234,6 @@ def ask_user(ctx, question: str, choices: list | None = None):
     if not answer.strip():
         return ("No answer came. Choose a sensible default, carry on, and tell the user which you chose (they can "
                 "correct it).")
+    from ..core import trust
+    trust.new_word(ctx)
     return f"The user answered: {answer.strip()}"

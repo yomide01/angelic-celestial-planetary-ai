@@ -205,6 +205,25 @@ class Speaker:
             self.now_saying = ""
             self.on_level(0.0)
 
+    def say_feed(self, feed):
+        """Speak what live mode's model says itself, while it is still arriving. Returns early if stop() is called."""
+        self._stop.clear()
+        self.player.resume()
+        self.speaking, self.now_saying, began = True, feed.words, time.time()
+        over = threading.Event()
+
+        def follow():                                   # so the ears know his words from yours
+            while not over.wait(0.1):
+                self.now_saying = feed.words
+        threading.Thread(target=follow, name="live-words", daemon=True).start()
+        try:
+            self.player.play_feed(feed, self._stop, self.on_level)
+        finally:
+            over.set()
+            log.info("live voice: %.1fs%s", time.time() - began, " (cut short)" if self._stop.is_set() else "")
+            self.speaking, self.now_saying = False, ""
+            self.on_level(0.0)
+
     def _first_voice(self, text: str, patience: float = 3.0):
         """Spoken by the usual voice. Not there in 3 seconds, or it failed: its twin is asked as well (then the first once
         more), and whichever is ready first speaks. None = no internet voice at all."""

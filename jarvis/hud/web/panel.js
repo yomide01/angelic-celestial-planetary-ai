@@ -151,17 +151,20 @@ function finish() {
   Workbench.endSteps();
 }
 
-// ── an answer that comes in pieces (events "delta"); the "reply" at the end replaces it ──
+// ── the answer while it is being written: a draft (all of it so far; no text = it came to nothing). It is still being checked; the "reply" takes its place ──
 let draft = null;
-function delta(e) {
-  if (!draft) { draft = { text: '', el: el('article.msg.junior', null, el('div.body.md')), wait: 0 }; add(draft.el); }
-  draft.text += e.text || '';
-  if (!draft.wait) draft.wait = setTimeout(() => { if (!draft) return; draft.wait = 0; draft.el.firstChild.replaceChildren(Markdown.render(draft.text)); toEnd(); }, 90);
+function fromStart(m) {           // a long answer: from its beginning
+  if (m.offsetHeight > $('log').clientHeight - 30) { stick = false; $('log').scrollTop += m.getBoundingClientRect().top - $('log').getBoundingClientRect().top - 8; $('latest').hidden = false; }
+}
+function showDraft(text) {
+  if (!text) { if (draft) draft.remove(); draft = null; toEnd(); return; }
+  if (!draft || !draft.isConnected) { draft = el('article.msg.junior.draft', { 'aria-label': 'Junior, draft', 'aria-live': 'off' }, el('div.body.md'), el('div.foot', null, 'Draft, not checked yet')); add(draft); }
+  draft.firstChild.replaceChildren(Markdown.render(text)); toEnd(); if (stick) fromStart(draft);
 }
 function reply(e) {
-  if (draft) { clearTimeout(draft.wait); draft.el.remove(); draft = null; }
-  const follow = stick, m = addMsg('junior', e.text, { kind: e.kind });
-  if (m && follow && m.offsetHeight > $('log').clientHeight - 30) { stick = false; $('log').scrollTop += m.getBoundingClientRect().top - $('log').getBoundingClientRect().top - 8; $('latest').hidden = false; }   // a long answer: from its beginning
+  const was = draft && draft.isConnected && !e.kind && draft === $('thread').lastElementChild ? draft : null; if (!was) showDraft('');
+  const follow = stick, m = addMsg('junior', e.text, { kind: e.kind, at: was }); if (was) { was.remove(); draft = null; }
+  if (m && follow) fromStart(m);
   if (m && !chatVisible()) toast(e.text.replace(/[*_`#]/g, '').slice(0, 220), 9000);
 }
 
@@ -260,15 +263,21 @@ function showSetup(brains) {
   for (const b of brains) {
     const inp = el('input', { type: 'password', autocomplete: 'off', placeholder: b.has_key ? 'Saved. Paste to replace' : 'Paste key', 'aria-label': `Key for ${b.label}` });
     inputs[b.env] = inp;
-    box.append(el('div.krow', null, el('label', null, b.label), inp, b.url ? el('button.btn.small', { type: 'button', onclick: () => api() && api().open_url(b.url) }, 'Get key') : null));
+    const drop = b.has_key ? el('button.btn.small', { type: 'button', 'aria-label': `Remove the key for ${b.label}`, onclick: async () => {
+      if (drop.dataset.sure !== '1') { drop.dataset.sure = '1'; drop.textContent = 'Sure?'; setTimeout(() => { drop.dataset.sure = ''; drop.textContent = 'Remove'; }, 4000); return; }
+      drop.disabled = true;
+      let res; try { res = await api().remove_key(b.env); } catch (e) { res = 'That didn\u2019t work. Please try again.'; }
+      closeCard('setup'); toast(res, 9000);
+    } }, 'Remove') : null;
+    box.append(el('div.krow', null, el('label', null, b.label), inp, drop, b.url ? el('button.btn.small', { type: 'button', onclick: () => api() && api().open_url(b.url) }, 'Get key') : null));
   }
   const save = el('button.btn.primary', { type: 'button', onclick: async () => {
     const keys = {};
     for (const [env, inp] of Object.entries(inputs)) if (inp.value.trim()) keys[env] = inp.value.trim();
     if (!Object.keys(keys).length) { toast('Paste at least one key first.'); return; }
-    save.disabled = true; save.textContent = 'Connecting';
+    save.disabled = true; save.textContent = 'Checking the keys';
     let res; try { res = await api().save_keys(keys); } catch (e) { res = 'That didn\u2019t work. Please try again.'; }
-    closeCard('setup'); toast(res, 9000);
+    closeCard('setup'); toast(res, 14000);
   } }, 'Save and connect');
   box.append(el('div.actions', null, el('button.btn', { type: 'button', onclick: () => closeCard('setup') }, 'Later'), save));
   openCard('setup', 'setup', box);
@@ -317,7 +326,7 @@ window.junior = {
         break;
       case 'hearing': hearing(e.text); break;
       case 'you': addMsg('you', e.text, { voice: !!e.voice, at: saying }); hearing(''); if (!topCard('question')) { lastAsk = e.text; if (!['thinking', 'asking'].includes(state)) newTurn(); } break;
-      case 'delta': delta(e); break;
+      case 'draft': showDraft(e.text); break;
       case 'reply': reply(e); break;
       case 'tool': $('status').textContent = e.label; stepOn(e); him.pulse(); break;
       case 'tool_done': stepOff(e); break;

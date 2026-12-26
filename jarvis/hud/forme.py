@@ -22,6 +22,22 @@ NAME_ONLY = re.compile(_BEFORE + rf"(?:only {_SPEAK}(?:ing)?(?: to)?(?: me)?(?: 
                        r"(?:when|if|unless|until|except(?: when| if)?)\W+(?:i|you hear me)\W+(?:say|call|mention|said|called)\W+(?:your name|the name|junior|you)\b.*$", re.I)
 NAME_FREE = re.compile(r"^\W*(?:(?:junior|please|abeg|ok(?:ay)?)\W+)*(?:you (?:can|may|should)|i want you to)?\W*(?:listen|answer|respond|reply|talk)(?: to me| back)? (?:even )?without (?:me |my )?(?:saying |calling |using |hearing )?(?:your name|the name|junior|my saying your name)\b.*$", re.I)
 
+_CALL = r"(?:(?:always |specifically |even |first |keep |to )*(?:say|saying|mention|mentioning|call|calling|use|using|start with|begin with|add|include) (?:out )?(?:the |your |ur |you )?(?:(?:name|word)\b ?)?(?:(?:of )?junior|by (?:your |the )?name)?)"
+# the same said in other ways: "I don't need to mention Junior before you listen to me", "listen to me even when I don't say your name"
+NAME_NOT_NEEDED = re.compile(
+    rf"\b(?:i|we)\b (?:really |also )?(?:do ?n[o']?t|do not|should ?n[o']?t|need ?n[o']?t|no longer|never|must ?n[o']?t)(?: have| need| want| wan| like| (?:be|being))*(?: to)? {_CALL}\W*(?:\w+ ){{0,3}}?(?:before|for you to|so (?:that )?you|to (?:get|make|have|talk|speak)|when|first|every|each|any ?more|again|all the time|always|$)|"
+    rf"\b(?:listen|answer|respond|reply|talk|hear)\b[^.!?]{{0,30}}\b(?:even )?(?:if|when|without)\b (?:i |me |my )?(?:do ?n[o']?t |did ?n[o']?t |have ?n[o']?t |not )?{_CALL}|"
+    rf"\bstop (?:needing|waiting for|expecting) (?:me to |your name|the name|junior)", re.I)
+
+
+def name_free(text: str) -> bool:
+    """Do they want to be heard without his name?"""
+    t = re.sub(r"\s+", " ", (text or "").replace("\u2019", "'")).strip()
+    if NAME_ONLY.match(t) or t.endswith("?") or len(t) > 260 or re.match(r"\W*(?:why|do|did|does|what|how|when|if)\b", t, re.I):
+        return False
+    m = NAME_FREE.match(t) or NAME_NOT_NEEDED.search(t)
+    return bool(m) and re.search(r"\b(?:junior|name)\b", t, re.I) is not None and not re.search(r"\b(?:only|unless|until|don'?t) (?:listen|answer|respond|reply)|\bunless\b", t, re.I)
+
 
 _ABOUT = re.compile(r"\b(?:tell|told|ask|asked|with|to|for|about|from|that|this|my|the|call(?:ed)?|named|like|and|use|using|show|make|made|build|built) junior\b|"
                     r"\bjunior(?:'s| is| was| has| had| does| did| doesn'?t| didn'?t| can'?t| will| won'?t| just| said| says| keeps| never| always)\b", re.I)
@@ -50,7 +66,7 @@ def judge(text: str, how: str, since: float, others: float, command) -> bool | N
     by_name = called(t)
     if how in ("mic", "over") or by_name or how == "name" and by_name is False:        # (heard as his name, then written down differently)
         return True
-    if NOT_YOU.match(t) or NAME_ONLY.match(t) or NAME_FREE.match(t):
+    if NOT_YOU.match(t) or NAME_ONLY.match(t) or name_free(t):
         return True                                                    # (said to him: it is about him)
     if _OTHERS.match(t + " ") or _PHONE.match(t):
         return False

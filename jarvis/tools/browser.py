@@ -6,8 +6,9 @@ import re
 import threading
 import time
 
+from ..core import trust
 from ..util import truncate
-from . import ask_if, request_of, tool
+from . import ask_if, tool
 from .browser_effect import effect, loading, looked, repeats, snap, unseen, wait_ready  # noqa: F401
 
 log = logging.getLogger("junior.browser")
@@ -45,11 +46,13 @@ _WAIT = re.compile(r"\b(ask|show|check with|confirm with|tell) me\b[^.]{0,20}\b(
 _MANY = re.compile(r"\b(all|each|every\w*|both|them|messages|replies|comments|posts)\b", re.I)
 
 
-def asked_to_send(ctx, label: str = "Send") -> bool:
+def asked_to_send(ctx, label: str = "Send", written: str = "") -> bool:
     """Did the user's own request say to send this? One send per request, unless they asked for several. Never covers money
-    or deleting."""
+    or deleting. Once text from outside has been read, only a message in the user's own words (`written`) goes without a question."""
     from ..core.policy import _asks
-    said = request_of(ctx)
+    told, said = trust.of(ctx), trust.words(ctx)
+    if told.origin == "scheduled" or told.tainted and not trust.user_said(ctx, written or told.typed, 0.8):
+        return False
     if not said or MONEY.search(label) or not SENDS.search(label) or _WAIT.search(said.replace("\u2019", "'")) or not _asks(_SAID, said):
         return False
     if not _MANY.search(said) and ctx.extra.get("sent_for") == ctx.extra.get("task_id"):
@@ -101,11 +104,11 @@ def _hold(ctx, b, how: str, x: float = 0, y: float = 0, label: str = "") -> str 
         log.debug("couldn't tell what's there: %s", e)
         w = {}
     what = sends(w, how) if w else label if speaks_or_pays(label) else ""
-    if not what or local_page() or asked_to_send(ctx, what):
+    if not what or local_page() or asked_to_send(ctx, what, w.get("written") or ""):
         return None
     written = truncate(w.get("written") or "", 160) if SENDS.search(what) else ""
     where = w.get("host") or "this page"
-    if ctx.confirm((f"Send this on {where}?\n\"{written}\"" if written else
+    if trust.confirm(ctx, (f"Send this on {where}?\n\"{written}\"" if written else
                     f"In the browser, press \"{what[:80]}\" on {where}? It may send, buy or submit something.")):
         return ""
     return "The user said no, so nothing was sent or pressed. Don't retry it; ask what they'd like instead."
@@ -163,7 +166,7 @@ def _look(ctx, b, question: str = "") -> str:
 
 def _page(ctx, b, n: int = 3000, look: bool = True) -> str:
     """The page as text; pages that are mostly pictures (charts, maps, video, canvas apps) get a look as well, once they have loaded."""
-    text = b.read(n)
+    text = b.dialogs() + b.read(n)
     vis, tlen = getattr(b, "last_visual", 0), getattr(b, "last_text_len", 0)
     if vis >= 0.6 or (vis >= 0.35 and tlen < 800):
         try:
@@ -208,7 +211,7 @@ def _xy(b, x, y):
 def _captcha_gate(ctx, b) -> str:
     """If the page shows a CAPTCHA / human check, hand it to the user and wait; never try to get past it."""
     from ..core import runtime
-    from ..env import web
+    from ..env import web_refs as web
     kind = web.blocking_captcha(b)
     if not kind:
         return ""
@@ -249,7 +252,7 @@ def _close_ad(b) -> str:
 def _did(b, act: tuple, was: dict, did: str = "click") -> str:
     """One line in front of the result of an action: what it really did to the page. Remembered, so that what does nothing isn't done forever."""
     worked, said = effect(b, was, did=did)
-    return said + repeats(b).note(act, worked)
+    return b.dialogs() + said + repeats(b).note(act, worked)
 
 
 def _moving(b) -> bool:
@@ -288,20 +291,21 @@ DRAWN = r"""(() => { const v = [...document.querySelectorAll('canvas,[onclick],b
 
 
 def _is_ref(target: str) -> bool:
-    from ..env.web import REF
+    from ..env.web_refs import REF
     return bool(target) and bool(REF.match(target.strip()))
 
 
 def _after_ref(b, ref: str, did: str) -> str:
-    from ..env import web
+    from ..env import web_refs as web
     if b.js("document.readyState", 5) != "complete":
         b.wait_loaded(6)
-    return f"{did}\nThat element now: {web.state(ref)}\n\n" + web.snapshot(6000)
+    now = web.state(ref)
+    return f"{did}\n{b.dialogs()}That element now: {now}\n\n" + web.snapshot(6000)
 
 
 def _ref_action(ctx, b, action: str, ref: str, text: str, submit: bool) -> str:
-    """Act on a snapshot ref: Playwright checks the element can be used, Junior's visible mouse does the click."""
-    from ..env import web
+    """Act on a snapshot ref: it is checked that the element can be used, then Junior's visible mouse does the click."""
+    from ..env import web_refs as web
     ref = ref.strip()
     if action == "select":
         return _after_ref(b, ref, web.select(ref, text))
@@ -392,6 +396,7 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
             question: str = "", more: bool = False, seconds: float = 0, gone: str = "", background: bool = False):
     from ..browser_pane import get_browser
     b = get_browser()
+    b.close_dialog()
     x, y = _xy(b, x, y)
     cancel = ctx.cancel
     if action == "hide":
@@ -449,7 +454,7 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
     if action == "read":
         return b.read(20000 if more else 6000) + _grid_text(b)
     if action == "snapshot":
-        from ..env import web
+        from ..env import web_refs as web
         return web.snapshot(30000 if more else 9000) + _grid_text(b) + _captcha_gate(ctx, b)
     if action in ("click", "double_click", "right_click", "type", "press", "select", "check", "uncheck"):
         gate = _captcha_gate(ctx, b)
@@ -457,12 +462,12 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
             return gate.strip()
     if action in ("select", "check", "uncheck") and not _is_ref(target):
         if action == "select":            # a numbered drop-down: the older path picks the option
-            b.type(target, text)
-            return b.read(3000)
+            now = b.type(target, text)
+            return (f"[{now}]\n" if now else "") + b.read(3000)
         return "Error: check / uncheck need a snapshot ref (take a snapshot first)."
     if _is_ref(target) and action in ("click", "double_click", "right_click", "hover", "move", "type", "select",
                                       "check", "uncheck"):
-        from ..env.web import WebError
+        from ..env.web_refs import WebError
         ad, act = _close_ad(b), (action, target.strip())
         no = repeats(b).refuse(act) if "click" in action else ""
         if no:
@@ -481,7 +486,7 @@ def browser(ctx, action: str, url: str = "", target: str = "", text: str = "", t
         from ..core import policy
         name = target or text                    # (when the policy has already asked about this name, it isn't asked twice)
         asked = action == "right_click" or policy.decide("browser", {"action": action, "target": target, "text": text}, ctx.cfg,
-                                                         request_of(ctx)).ask
+                                                         trust.words(ctx)).ask
 
         def before(px, py):
             act[1:] = b.from_page(px, py)

@@ -806,6 +806,14 @@ def select_text(hwnd: int, text: str) -> bool:
     return False
 
 
+def window_of_ref(ref: int) -> int:
+    """The window a control belongs to (0 = unknown)."""
+    try:
+        return int(_lookup(int(ref)).hwnd)
+    except Exception:
+        return 0
+
+
 def describe_ref(ref: int) -> str:
     try:
         r = _lookup(int(ref))

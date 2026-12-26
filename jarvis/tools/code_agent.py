@@ -402,6 +402,8 @@ def _try(ctx, proj: Path) -> tuple[bool | None, str]:
 def code_agent(ctx, project: str, task: str, model: str = "", parts: list | None = None, **kw):
     from ..core import runtime
     from .coding import _project
+    if ctx.extra.get("coder") == "junior":
+        return "Error: the user chose in the Code view that you write the code yourself. Use edit_file and write_file."
     exe = opencode_exe()
     if not exe:
         return ("Error: the coding agent (OpenCode) isn't installed. Install it with: npm install -g opencode-ai "

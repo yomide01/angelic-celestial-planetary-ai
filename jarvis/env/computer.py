@@ -65,6 +65,8 @@ def _overlay_send(cmd: dict) -> None:
                 return
             _state["proc"] = p
             time.sleep(0.6)       # let the window come up before the first glide
+            if _signs and cmd.get("cmd") != "live":              # (a fresh overlay doesn't know yet that he is watching)
+                p.stdin.write((json.dumps({"cmd": "live", "text": "   ".join(_signs.values())}) + "\n").encode())
         try:
             p.stdin.write((json.dumps(cmd) + "\n").encode())
             p.stdin.flush()
@@ -155,10 +157,20 @@ def clear_marks() -> None:
         _overlay_send({"cmd": "unmark"})
 
 
-def live_sign(text: str = "") -> None:
-    """The LIVE sign at the top of the screen, for as long as live mode sees it ("" = off)."""
-    if text or _state["proc"] is not None:
-        _overlay_send({"cmd": "live", "text": text})
+_signs: dict[str, str] = {}
+
+
+def live_sign(text: str = "", which: str = "live") -> None:
+    """A sign at the top of the screen for as long as he sees or films: which = live (live mode), camera, screen (reading along). "" = off."""
+    with _lock:
+        if _signs.get(which, "") == text:
+            return
+        if text:
+            _signs[which] = text
+        else:
+            _signs.pop(which, None)
+        if _signs or _state["proc"] is not None:
+            _overlay_send({"cmd": "live", "text": "   ".join(_signs.values())})
 
 
 # ── the real mouse, gently ─────────────────────────────────────────────────────────────────────────────────
@@ -655,6 +667,25 @@ def in_target() -> bool:
     return _mine(user32.GetForegroundWindow())
 
 
+def _to_main_screen(hwnd: int) -> bool:
+    """My eyes see the main screen only. An app on a second one is brought over before I work in it (its size kept where it fits)."""
+    from . import desktop
+    if len(desktop.monitors()) < 2 or desktop._monitor_of(desktop._rect(hwnd)) == 1:
+        return False
+    w = next((x for x in desktop.windows() if x.hwnd == hwnd), None)
+    if w is None:                                       # a dialog or menu of the app: its window has been brought over already
+        return False
+    big = bool(user32.IsZoomed(hwnd))
+    desktop.window_action(w, "move_to_monitor", monitor=1)
+    if big:
+        user32.ShowWindow(hwnd, 3)
+    time.sleep(0.3)
+    if desktop._monitor_of(desktop._rect(hwnd)) != 1:
+        raise WrongWindow(f"'{w.title[:60]}' is on the second screen, where I can't see, and it can't be moved. Ask the user to drag it to the main screen.")
+    log.info("brought '%s' over from the second screen", w.title[:60])
+    return True
+
+
 def bring_target(max_wait: float = 1200.0) -> None:
     """The app Junior is working in must be in front. If the USER switched away and is busy, Junior pauses, and
     carries on by itself a few seconds after they stop: it never pulls the screen away from someone using it. Only
@@ -668,6 +699,7 @@ def bring_target(max_wait: float = 1200.0) -> None:
         _state["target"] = None
         raise WrongWindow(f"the window you were working in ({t[2][:60]}) is closed. Open it again with open_app.")
     if in_target():
+        _to_main_screen(t[0])
         return
     end_at = time.time() + max_wait
     told = False
@@ -691,6 +723,7 @@ def bring_target(max_wait: float = 1200.0) -> None:
         if w is not None and desktop.focus(w):
             time.sleep(0.3)
             if in_target():
+                _to_main_screen(t[0])
                 return
         time.sleep(0.3)
     raise WrongWindow(f"couldn't bring '{t[2][:60]}' to the front; '{_label(user32.GetForegroundWindow())}' is there.")

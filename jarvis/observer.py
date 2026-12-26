@@ -4,6 +4,8 @@
   read the words, with Windows' own offline text recognition, at most every `EVERY` seconds and never while the processor is busy.
 - What he read stays in memory (the last half hour), never on the disk, without passwords, keys and card numbers. Private windows (sign-in
   pages, banks, private browsing, password managers, chats) are never looked at, and neither is anything while the laptop is locked.
+- He does it only after the user has said so ("watch my screen"), a sign on the screen shows it, and "stop watching my screen" or the menu next to
+  the clock ends it.
 - Two things come of it: an error that stays on the screen, and now and then the question whether he could do part of this better or faster
   than you. For that question the words go to one online service only (`ASKS`): the one that already turns your voice into text.
 """
@@ -39,7 +41,10 @@ class Observer:
     def __init__(self, hud, clock=time.time):
         self.hud, self.clock = hud, clock
         self.cfg = getattr(hud, "hcfg", None) or {}
-        self.on = bool(self.cfg.get("watch_screen", True)) and bool(getattr(hud, "_state_get", lambda k, d: d)("watch_screen", True))
+        self.agreed = getattr(hud, "_state_get", lambda k, d: d)("reads_along_agreed", None)      # None: never asked, True / False: what the user said
+        self.on = bool(self.cfg.get("watch_screen", True)) and self.agreed is True
+        never = [str(x) for x in self.cfg.get("never_read") or [] if str(x).strip()]
+        self.never = re.compile("|".join(map(re.escape, never)), re.I) if never else None
         self.seen: collections.deque = collections.deque(maxlen=60)       # {"at", "app", "title", "text"}
         self.lock = threading.Lock()
         self.thumb = self.read_thumb = None
@@ -48,15 +53,35 @@ class Observer:
         self.offered_at, self.working = clock(), {"on": "", "since": clock(), "reads": 0}
 
     def switch(self, on: bool) -> str:
+        if on and getattr(self.hud, "from_afar", False):
+            return "Only you can switch that on: say it, type it in my panel, or use my menu next to the clock."
+        if on and not self.cfg.get("watch_screen", True):
+            return "Reading along is switched off in config.yaml (hud: watch_screen). Set it to ask first."
         self.on = on
-        self.hud._state_set("watch_screen", on)
+        self.hud._state_set("reads_along_agreed", on)
+        self.sign()
         with self.lock:
             self.seen.clear()
         self.trouble, self.thumb = {}, None
-        return ("I'm watching your screen again. I never read private windows, chats or mail, and nothing I read is saved." if on else
+        return ("I'm reading along on your screen now; the sign at the top shows it. The words stay on this laptop, in memory, for half an hour. To see whether I can help, "
+                "some of them go to one online service, Groq. I never read private windows, banks, chats or mail. Say \"stop watching my screen\" to end it." if on else
                 "I've stopped reading your screen and forgot what I had read. Say \"watch my screen\" when you want me to look along again.")
 
+    def sign(self):
+        from .env import computer as pc
+        pc.live_sign("\u25cf Junior reads this screen \u00b7 say \u201cstop watching my screen\u201d" if self.on else "", "screen")
+        tray = getattr(self.hud, "tray", None)
+        if tray is not None:
+            try:
+                tray.update_menu()                             # (its tick mark)
+            except Exception:
+                log.debug("the menu next to the clock", exc_info=True)
+
     # ── may he look? ──
+    def unwanted(self, app: str, title: str) -> bool:
+        """Private, or on the user's own list (config.yaml > hud > never_read)."""
+        return self.private(app, title) or self.never is not None and bool(self.never.search(f"{app} {title}"))
+
     @staticmethod
     def private(app: str, title: str) -> bool:
         from .character import MONEY
@@ -66,7 +91,7 @@ class Observer:
     def _window(self) -> dict | None:
         screen = self.hud.ctx.extra.get("screen")
         w = screen.current if screen else None
-        if not self.on or not w or self.hud.locked or self.hud.busy or self.private(w["app"], w["title"]):
+        if not self.on or not w or self.hud.locked or self.hud.busy or self.unwanted(w["app"], w["title"]):
             return None
         return w
 
@@ -107,13 +132,13 @@ class Observer:
         if fg is None:
             return False
         hwnd, app, title, rect = fg
-        if self.private(app, title):
+        if self.unwanted(app, title):
             self.thumb = None
             return False
         img, _, _ = ocr.grab(rect)
         # Verify the EXACT same non-private window stayed in front during grab
         fg2 = self._live_fg()
-        if fg2 is None or fg2[0] != hwnd or self.private(fg2[1], fg2[2]):
+        if fg2 is None or fg2[0] != hwnd or not self.on or self.unwanted(fg2[1], fg2[2]):
             return False
         thumb = np.asarray(img.resize((64, 36)).convert("L"), np.int16)
         was, self.thumb = self.thumb, thumb
@@ -126,7 +151,7 @@ class Observer:
         self.cost += time.perf_counter() - t0
         self.read_thumb, self.read_at, self.reads = thumb, now, self.reads + 1
         fg3 = self._live_fg()
-        if fg3 is None or fg3[0] != hwnd or self.private(fg3[1], fg3[2]):
+        if fg3 is None or fg3[0] != hwnd or not self.on or self.unwanted(fg3[1], fg3[2]):
             return False
         self.take(app or w["app"], title or w["title"], lines)
         return True
@@ -191,7 +216,7 @@ class Observer:
         with self.lock:
             rows = [x for x in self.seen if self.clock() - x["at"] < minutes * 60]
         if not self.on:
-            return "I'm not watching the screen: you asked me not to."
+            return "I'm not reading the screen. I only do that when you say \"watch my screen\"."
         if not rows:
             return "I haven't read anything on the screen lately (private windows, chats and mail I never read)."
         out, last = [], ""
@@ -224,6 +249,16 @@ class Observer:
 
     def _run(self):
         broken = ""
+        if self.on:
+            self.sign()
+        elif self.agreed is None and self.cfg.get("watch_screen", True) and not self.hud._state_get("reads_along_told", False):
+            time.sleep(45)
+            if self.on or getattr(self.hud, "quitting", False):
+                pass
+            else:                                                   # once: he used to do this by himself
+                self.hud.emit(type="reply", text="By the way: I no longer read along on your screen by myself. If you want me to notice errors and offer help while you work, say \"watch my screen\"; "
+                                                 "a sign at the top then shows it, and \"stop watching my screen\" ends it.")
+                self.hud._state_set("reads_along_told", True)
         while not getattr(self.hud, "quitting", False):
             time.sleep(4)
             try:

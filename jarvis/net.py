@@ -105,6 +105,23 @@ class Net:
             self._set(ok)
             return ok
 
+    def mind(self, working, tell, every: float = 4.0):
+        """While a job runs (working() is true): notice within seconds that the line is gone, and say so with tell(True), and tell(False) when it is back.
+        Windows is asked first, which costs nothing; the two small pages are only fetched every third look, or when Windows says it is gone."""
+        import ctypes
+        gone, n = False, 0
+        while working():
+            time.sleep(every)
+            n += 1
+            try:
+                there = bool(ctypes.windll.wininet.InternetGetConnectedState(ctypes.byref(ctypes.c_ulong()), 0))
+            except (AttributeError, OSError):
+                there = True
+            now = (self.state is False) if self.state is False or there and n % 3 else not self.online(max_age=every)
+            if now != gone and working():
+                gone = now
+                tell(gone)
+
     def offline(self) -> bool:
         """Known to be offline? Free while everything works; once it was down, it looks again each time."""
         if self.forced is None and self.state is not False:

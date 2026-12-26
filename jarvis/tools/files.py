@@ -165,6 +165,9 @@ def read_file(ctx, path: str, start: int = 0, max_chars: int = 10000):
             return (f"Error: {p.name} is too big to read whole ({_size(p.stat().st_size)}). Look at parts with run_powershell: "
                     "Get-Content -TotalCount / -Tail, or Select-String.")
         text = _decode(p.read_bytes())
+    from ..core.redact import hide_values, key_file
+    if key_file(p):
+        text = "[A file with keys or passwords: I see which are set, never what they are. No other tool shows the values either, so don't try. If the user wants to see one, open this file ONCE on the screen for them (open_target, with_app notepad), leave it open, and say that it is there.]\n" + hide_values(text, p.name)
     chunk = text[start:start + max_chars]
     more = len(text) - (start + len(chunk))
     note = f"\n...[{more} more characters; call again with start={start + len(chunk)}]" if more > 0 else ""

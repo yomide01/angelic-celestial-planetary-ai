@@ -3,7 +3,8 @@ import re
 import time
 
 from ..memory import CATEGORIES, _whole, _words, outline, period, say
-from . import ask_if, tool
+from ..core import wipe
+from . import ask_if, request_of, tool
 
 PAGE = 6300         # a longer answer would be summed up by a helper model (agent._run_call), and the exact words lost
 
@@ -13,8 +14,18 @@ PAGE = 6300         # a longer answer would be summed up by a helper model (agen
       {"fact": {"type": "string"}, "category": {"type": "string", "enum": list(CATEGORIES)}},
       ["fact"])
 def remember(ctx, fact: str, category: str = "other"):
-    fid = ctx.memory.remember(fact, category)
-    return f"Remembered (#{fid})." if fid else "Not saved: that looks like a password, code or other secret."
+    fid, was, like = ctx.memory.save_fact(fact, category)
+    if not fid:
+        return "Not saved: that looks like a password, code or other secret."
+    if was:
+        return f"Remembered (#{fid}). It replaces what I had: {was} (kept as history). Tell the user in a few words that it changed."
+    return f"Remembered (#{fid})." + (" I also have: " + "; ".join(f"#{i} {t}" for i, t in like) + ". If the new one makes one of these untrue, use forget with its fact_id." if like else "")
+
+
+def _with_before(mem, i: int) -> str:
+    """What a fact said earlier, for "what was it before?"."""
+    olds = mem.before(i)
+    return f" (before: {'; '.join(t for _, t in olds[-2:])})" if olds else ""
 
 
 def _pages(lines: list[str], page: int) -> str:
@@ -58,7 +69,7 @@ def recall(ctx, query: str = "", when: str = "", read: int = 0, page: int = 1):
         now = {max(now)} if now else set()
     out, facts = [], mem.recall(query, k=10) if _words(query) else [] if when else mem.facts()[-40:]
     if facts:
-        out.append("Facts:\n" + "\n".join(f"#{i} [{c}] {t}" for i, c, t in facts))
+        out.append("Facts:\n" + "\n".join(f"#{i} [{c}] {t}{_with_before(mem, i)}" for i, c, t in facts))
     if span and not _words(words):
         found = mem.find("", span[0], span[1], 100_000, now)
         if not found:
@@ -92,7 +103,7 @@ def recall(ctx, query: str = "", when: str = "", read: int = 0, page: int = 1):
         lines.append("")
     if any(lines):
         out.append("From past conversations (exact words, best first; read=# gives the whole talk):\n" + re.sub(r"\n{2,}", "\n--\n", "\n".join(lines)).strip("\n-"))
-    return "\n\n".join(out) or "Nothing found in memory."
+    return "\n\n".join(out) or "Nothing found in memory. If this is something about the user, simply say you don't know it; don't go looking through their files for it."
 
 
 def _which(ctx, about: str) -> tuple[list[int], list[int]]:
@@ -101,6 +112,8 @@ def _which(ctx, about: str) -> tuple[list[int], list[int]]:
 
 def _forget_question(a, ctx):
     about = str(a.get("about") or "").strip()
+    if a.get("everything") or wipe.means_all(about):
+        return wipe.question(ctx, bool(a.get("reminders"))) if wipe.ordered(ctx) else None      # (then `forget` itself says no)
     if not about:
         return ask_if(ctx, "ask_before_file_changes", f"Forget memory #{a.get('fact_id')}?")
     msgs, facts = _which(ctx, about)
@@ -115,7 +128,7 @@ def _forget_in_tasks(ctx, about: str) -> None:
     if db is None:
         return
     with db.lock:
-        db.db.create_function("hits", -1, lambda *t: int(all(w.search(" ".join(map(str, t))) for w in words)), deterministic=True)
+        db.db.create_function("hits", -1, lambda *t: int(all(w.search(" ".join(str(db.box.text(x)) for x in t)) for w in words)), deterministic=True)
         db.db.execute("PRAGMA secure_delete=ON")                   # overwritten, not only marked as free
         ids = [r[0] for r in (db.db.execute("SELECT id FROM tasks WHERE hits(request, goal, result)") if words else
                               db.db.execute("SELECT id FROM tasks WHERE id<? ORDER BY id DESC LIMIT 1", (ctx.extra.get("task_id") or 0,)))]
@@ -130,8 +143,14 @@ def _forget_in_tasks(ctx, about: str) -> None:
 
 
 @tool("forget", "Delete from your memory for good. about = the name or words (everything said about it goes), or 'last' for what was just said; "
-      "or fact_id = the number of one saved fact.", {"about": {"type": "string"}, "fact_id": {"type": "integer"}}, [], group="self", confirm=_forget_question)
-def forget(ctx, about: str = "", fact_id: int = 0):
+      "or fact_id = the number of one saved fact; or everything=true when the user wants ALL you keep about them deleted (memory, tasks, logs, voice, face, pictures; "
+      "reminders=true takes the reminders along).", {"about": {"type": "string"}, "fact_id": {"type": "integer"}, "everything": {"type": "boolean"}, "reminders": {"type": "boolean"}},
+      [], group="self", confirm=_forget_question)
+def forget(ctx, about: str = "", fact_id: int = 0, everything: bool = False, reminders: bool = False):
+    if everything or wipe.means_all(about):
+        if not wipe.ordered(ctx):
+            return "Not done: deleting everything needs the user's own clear words, typed or spoken now, like 'delete everything you know about me'. If they want that, ask them to say it so."
+        return wipe.everything(ctx, reminders)
     if fact_id and not about:
         return "Forgotten." if ctx.memory.forget(int(fact_id)) else "No memory with that number."
     last = about.strip().lower() in ("last", "that", "this", "it")
@@ -139,6 +158,9 @@ def forget(ctx, about: str = "", fact_id: int = 0):
         return "Error: say what to forget: a name, some words, or 'last'."
     msgs, facts = _which(ctx, about)
     if not msgs and not facts:
+        if not last and ctx.memory.forget_history(about):
+            ctx.memory.vault.renew()
+            return "Forgotten for good: it was only left in what a fact said earlier."
         return "There was nothing about that in memory."
     m, f = ctx.memory.forget_these(msgs, facts, "" if last else about)
     note = ""
@@ -148,7 +170,7 @@ def forget(ctx, about: str = "", fact_id: int = 0):
             ctx.memory.sweep = lambda: _forget_in_tasks(ctx, about)
     except Exception as e:
         note = f" (My task list couldn't be cleaned: {e})"
-    return f"Forgotten for good: {m} messages and {f} facts.{note} Backups made earlier still have them, and my activity log may still name it. Don't repeat the words that were forgotten."
+    return f"Forgotten for good: {m} messages and {f} facts.{note} Backups the user saved with a passphrase still have them (my automatic daily copies are made anew without them), and my activity log may still name it. Don't repeat the words that were forgotten."
 
 
 @tool("lesson",
@@ -161,6 +183,10 @@ def forget(ctx, about: str = "", fact_id: int = 0):
 def lesson(ctx, action: str, text: str = "", index: int = 0):
     from .. import lessons
     if action == "add":
+        said = request_of(ctx)             # a casual remark is no rule: without the user's clear word it is asked about first
+        if not lessons.lasting(said) and not re.search(r"\b(rules?|lessons?|remember|note|learn|keep in mind|don'?t forget|memori[sz]e)\b", said, re.I):
+            if not ctx.confirm(f"Shall I keep this as a standing rule for every request? \"{re.sub(chr(10), ' ', text)[:200]}\""):
+                return "Not saved: the user didn't ask for a lasting rule. Do it for this request only."
         return lessons.add(text, source="told")
     if action == "remove":
         return lessons.remove(int(index or 0))

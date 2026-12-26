@@ -200,8 +200,19 @@ HOW_FAR = re.compile(_LEAD + r"(?:how far(?: (?:have you gone|with .{1,40}))?|(?
 KIND_WORD = re.compile(r"^\W*(?:(?:junior|ok(?:ay)?|oh|alright)\W+)*(?:thanks?(?: you)?|good(?: job| work)?|nice(?: one| work)?|great|cool|ok(?:ay)?|"
                        r"alright|well ?done|perfect|you do well|take your time|no (?:problem|wahala|rush|worries)|hmm+|lol|wow)"
                        r"\W*(?:(?:junior|so much|very much|bro|sir|o+|thanks|thank you)\b\W*)*$", re.I)
+def end_for_sure(seconds: float) -> bool:
+    """Windows itself ends this process after so long, without any Python: a thread that is stuck in Windows while it holds Python's lock stops
+    every other thread too, a Timer included (that happened: he stayed half closed and nothing could start him again)."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateTimerQueueTimer.argtypes = [ctypes.POINTER(wintypes.HANDLE), wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.ULONG]
+    # the timer calls TerminateProcess(this process, 1) directly: the two take the same kind of arguments
+    return bool(k.CreateTimerQueueTimer(ctypes.byref(wintypes.HANDLE()), None, ctypes.cast(k.TerminateProcess, ctypes.c_void_p), ctypes.c_void_p(-1), int(seconds * 1000), 0, 0))
+
+
 ALARM_OFF = re.compile(_LEAD + r"(?:(?:turn|switch|shut|off)\s+(?:it|that|(?:the|my) (?:alarm|timer))\s+off|off (?:it|the (?:alarm|timer))|"
-                       r"(?:stop|silence|dismiss|cancel|end|turn off|switch off|mute)\s+(?:the |that |my |this )?(?:it|alarm|timer|ringing|noise|sound)|"
+                       r"(?:stop|pause|silence|dismiss|cancel|end|turn off|switch off|mute)\s+(?:the |that |my |this )?(?:it|alarm|timer|ringing|noise|sound)|"
                        r"i'?m (?:up|awake)|i (?:have |don |'ve )?(?:woken up|wake(?: up)?|heard(?: you| it)?|hear)|ok(?:ay)?|thanks?(?: you)?|got it|"
                        rf"alright|yes|quiet|be quiet)\W*(?:(?:{_SOFT})\b\W*)*$", re.I)
 _SPAN = r"(?:\d+|an?|one|two|three|five|ten|fifteen|twenty|thirty|half an) ?(?:more )?(?:s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?)"
@@ -307,6 +318,21 @@ class Bridge:
     def code_new(self, project, rel):
         return self._hud.bench.new_file(project, rel)
 
+    def code_folder(self, project, rel):
+        return self._hud.bench.new_folder(project, rel)
+
+    def code_rename(self, project, rel, to):
+        return self._hud.bench.rename(project, rel, to)
+
+    def code_delete(self, project, rel):
+        return self._hud.bench.delete(project, rel)
+
+    def code_coder(self, who):
+        out = self._hud.bench.coder(who)
+        if out.get("ok"):
+            self._hud._state_set("coder", who)
+        return out
+
     def code_search(self, project, query, case, word):
         return self._hud.bench.search(project, query, bool(case), bool(word))
 
@@ -369,6 +395,9 @@ class Bridge:
 
     def save_keys(self, keys):
         return self._hud.save_keys(keys if isinstance(keys, dict) else {})
+
+    def remove_key(self, env):
+        return self._hud.save_keys({str(env): None})
 
     def open_url(self, url):
         url = safe_link(url)
@@ -493,6 +522,7 @@ class Hud:
         self.router.local = LocalBrain(self.cfg)          # loaded only when it's needed
         self.ctx = ToolContext(cfg=self.cfg, memory=self.memory, router=self.router, watcher=self.watcher,
                                confirm=self.request_permission, notify=self.notice, on_tool=self.on_tool)
+        self.ctx.extra["coder"] = self._state_get("coder") or ""        # who writes the code, chosen in the Code view
         self.taskbar = None
         self.character = None                             # Junior's own character, and the figure he can be (character.py)
         self.speaker = Speaker(self.cfg, on_level=self.level)
@@ -506,6 +536,7 @@ class Hud:
         self.router.pinned = self._state_get("brain") or ""
         self.listener = Listener(self, self.cfg)
         self.listener.name_only = bool(self._state_get("name_only"))
+        self.set_claps(self._state_get("claps") or "off", 0, keep=False)
         if self._state_get("ears_off"):
             self.listener.wake_enabled = False            # you told Junior to stop listening: stays off
         from ..live import Live
@@ -568,6 +599,9 @@ class Hud:
     def restart(self, why: str):
         """Start a fresh Junior and quit this one (used when the display engine dies)."""
         log.warning("restarting Junior: %s", why)
+        if not why.startswith("you asked"):
+            from .. import guard
+            guard.carry_on()
         exe = ROOT / ".venv" / "Scripts" / "pythonw.exe"
         for flags in (0x00000008 | 0x00000200 | 0x01000000, 0x00000008 | 0x00000200):
             try:  # detached, own process group, and (if allowed) outside any job that would kill it with us
@@ -1285,8 +1319,19 @@ class Hud:
             self.set_state("idle")
 
     def _who_i_listen_to(self, text: str, voice: bool) -> bool:
-        """"I'm not talking to you", "only answer when I say your name", "you can answer without your name"."""
-        from . import forme
+        """"I'm not talking to you", "only answer when I say your name", "you can answer without your name", "only listen when I clap"."""
+        from . import claps, forme
+        asked = claps.order(text)
+        if asked and asked[0] == "learn":
+            if self.busy:
+                return False
+            self.memory.add_message("user", text)
+            threading.Thread(target=lambda: self._quick_reply(claps.learn(self), voice), name="learn-claps", daemon=True).start()
+            return True
+        if asked:
+            self.memory.add_message("user", text)
+            self._quick_reply(self.set_claps(*asked), voice)
+            return True
         if forme.NOT_YOU.match(text):
             if self.busy and time.time() - getattr(self, "asked_at", 0) < 40:
                 self.stop()                          # I had just started on something that wasn't for me
@@ -1301,14 +1346,47 @@ class Hud:
                 self.memory.add_message("user", text)
                 self._quick_reply(said, voice)
                 return True
-        for rule, only, said in ((forme.NAME_ONLY, True, f"Okay. From now on I only answer when you say {self.short}."), (forme.NAME_FREE, False, "Okay. You can talk to me without my name.")):
-            if rule.match(text):
-                self.listener.name_only = only
-                self._state_set("name_only", only)
+        for rule, only in ((forme.NAME_ONLY.match, True), (forme.name_free, False)):
+            if rule(text):
                 self.memory.add_message("user", text)
-                self._quick_reply(said, voice)
+                self._quick_reply(self.set_needs_name(only), voice)
                 return True
         return False
+
+    def set_needs_name(self, only: bool) -> str:
+        """Must they say his name first? Kept until they change it."""
+        self.listener.name_only = only
+        self._state_set("name_only", only)
+        return f"Okay. From now on I only answer when you say {self.short}." if only else "Okay. You can talk to me without my name."
+
+    def set_claps(self, mode: str, times: int = 0, keep: bool = True) -> str:
+        """Claps and finger snaps wake him (claps.py): off, also, only, or "times" to change just how many. Kept until they change it."""
+        from .claps import MODES, Claps
+        was = self._state_get("claps") or "off"
+        times = times or int(self._state_get("clap_times") or 2)
+        if mode == "times":
+            mode = was if was != "off" else "also"
+        if mode not in MODES:
+            return "Error: mode is off, also or only."
+        if keep:
+            self._state_set("claps", mode)
+            self._state_set("clap_times", times)
+        ears = self.listener
+        ears.clap_mode = mode
+        ears.claps = None if mode == "off" else Claps(times, self._state_get("clap_ref"))
+        if mode != "off" and keep and not ears.wake_enabled:
+            self.set_ears(True)
+        many = {1: "Clap or snap once", 2: "Clap or snap your fingers twice", 3: "Clap or snap three times"}[max(1, min(3, times))]
+        if mode == "off":
+            return f"Okay. I no longer listen for claps. Say {self.short} when you need me."
+        said = f"Okay. {many} and I'll listen" + (". Until then I don't listen to what you say." if mode == "only" else f"; saying {self.short} still works too.")
+        if times == 1:
+            said += " One clap is easier to mistake for another noise than two."
+        return said + " (If I miss it, say or type \"learn my clap\".)"
+
+    def set_speak_typed(self, on: bool) -> str:
+        self._state_set("speak_typed", on)
+        return "Okay. From now on I always say my answers, also when you type." if on else "Okay. When you type, I'll answer in writing only."
 
     def _answers_question(self, text: str, remote: bool = False) -> bool:
         """While a clarifying question is open, what you type or say is its answer ("stop" still stops)."""
@@ -1477,8 +1555,10 @@ class Hud:
         return True
 
     # ── doing the work ──
-    def submit(self, text: str, voice: bool = False, remote: bool = False, from_live: bool = False):
-        """remote: it came through the control socket, so it can never allow anything. from_live: live mode hands a bigger job over."""
+    def submit(self, text: str, voice: bool = False, remote: bool = False, from_live: bool = False, words: str | None = None):
+        """remote: it came through the control socket, so it can never allow anything. from_live: live mode hands a bigger job over;
+        the task is a model's wording then, and `words` is what the user really said."""
+        told = {"origin": "remote" if remote else "live" if from_live else "voice" if voice else "typed", "words": words}
         if tells_secret(text):
             # A password / code was said or typed: it goes no further than this line.
             if self.busy:
@@ -1500,7 +1580,11 @@ class Hud:
             return
         if self._who_i_listen_to(text, voice):
             return
-        said = self.him("heard", text)            # about himself: "be still", "turn into the orb", "why did you do that?"
+        self.from_afar = remote                   # (a program that types for you can't switch on what watches you)
+        try:
+            said = self.him("heard", text)
+        finally:
+            self.from_afar = False                # about himself: "be still", "turn into the orb", "why did you do that?"
         if said:
             self.memory.add_message("user", text)
             self._quick_reply(said, voice)
@@ -1528,7 +1612,7 @@ class Hud:
             # "cancel" while a shutdown / restart is counting down means the countdown
             self.power_until = 0
             self.stop()
-            self.jobs.put({"kind": "ask", "text": "cancel the shutdown", "voice": voice})
+            self.jobs.put({"kind": "ask", "text": "cancel the shutdown", "voice": voice, **told})
             return
         if working and WAIT_NOW.match(text):
             self.memory.add_message("user", text)
@@ -1593,13 +1677,14 @@ class Hud:
                        "still right, don't repeat finished steps, and undo or redo only what the change affects. If "
                        "it's something new, just do this.]")
             self.listener.resume()
-            self.jobs.put({"kind": "ask", "text": text, "voice": voice, "context": context, "chain": chain})
+            self.jobs.put({"kind": "ask", "text": text, "voice": voice, "context": context, "chain": chain, **told})
             return
         if self.live.on and not from_live:
             self.live.text(text, remote=remote)
             return
         mind = self.ctx.extra.get("initiative")
-        self.jobs.put({"kind": "ask", "text": text, "voice": voice, "context": mind.about(text) if mind else ""})
+        about = mind.about(text) if mind else ""
+        self.jobs.put({"kind": "ask", "text": text, "voice": voice, "context": about, "outside": "what was on the screen" if about else "", **told})
 
     def _live_word(self, text: str, voice: bool) -> bool:
         """"Go live", "stop live", "you can look at my chats": live mode on and off (live.py)."""
@@ -1744,7 +1829,7 @@ class Hud:
                     self._current, self._superseded = job["text"], False
                     self._chain = [*job.get("chain", []), job["text"]]
                     self.listener.resume()
-                    follow = self._answer(job["text"], job["voice"], job.get("context", ""))
+                    follow = self._answer(job["text"], job["voice"], job.get("context", ""), {k: job[k] for k in ("origin", "words", "outside") if job.get(k) is not None})
             except Exception:
                 log.exception("job failed")
             finally:
@@ -1771,19 +1856,31 @@ class Hud:
                 if self.state != "error":
                     self.set_state("idle")
 
-    def _answer(self, text: str, voice: bool, context: str = "") -> bool:
+    def _line(self, gone: bool):
+        """The internet went, or came back, in the middle of a job."""
+        self.emit(type="tool", label="No internet: I'm waiting for it (or say stop)" if gone else "The internet is back: carrying on")
+        if gone:
+            self.emit(type="reply", text="The internet has just gone. I'll carry on as soon as it's back; what needs no internet goes on meanwhile. Say stop if you'd rather leave it.")
+
+    def _answer(self, text: str, voice: bool, context: str = "", told: dict | None = None) -> bool:
         self._tools_open.clear()
         self.set_state("thinking")
         failed, began = False, time.time()
         self.him("feel", "asked", text=text)
         self._aloud_now = self.aloud(voice) and not text.startswith("[Junior's own idea]")
         self.butler.begin()
+        from ..net import net
+        mine = object()
+        self._minded = mine
+        if self.router.mode == "online" and self.router.pinned != "local":
+            threading.Thread(target=net.mind, args=(lambda: self._minded is mine and not self.quitting, self._line), name="line", daemon=True).start()
         try:
-            reply = self.agent.handle(text, voice=voice, context=context)
+            reply = self.agent.handle(text, voice=voice, context=context, **(told or {}))
         except Exception as e:
             log.exception("agent failed")
             reply, failed = f"Sorry, something went wrong: {e}", True
         finally:
+            self._minded = None
             self.butler.done()
         stopped = self.agent.cancel.is_set()
         self.him("job", text, time.time() - began, None if stopped else not failed and self.agent.last_status not in ("failed", "incomplete"))
@@ -1828,7 +1925,7 @@ class Hud:
         from datetime import datetime
         from ..tools.productivity import windows_notification
         label = {"alarm": "Alarm", "timer": "Timer done", "reminder": "Reminder"}.get(item["kind"], "Reminder")
-        late = (f" (due at {datetime.fromtimestamp(item['due']):%H:%M} while I was off)" if missed else "")
+        late = (f" (due at {datetime.fromtimestamp(item['due']):%H:%M} while I was off or asleep)" if missed else "")
         if item["kind"] == "task":
             # a scheduled job (cron): do it now, as if you had just asked (it waits for any task that's running)
             rep = f", repeats {item['repeat']}" if item.get("repeat", "none") != "none" else ""
@@ -1836,7 +1933,7 @@ class Hud:
             self.emit(type="reply", kind="task", text=f"{item['text']}{late} (task #{item['id']}{rep})")
             threading.Thread(target=windows_notification, args=("AAT Junior - Scheduled task", item["text"] + late),
                              daemon=True).start()
-            self.jobs.put({"kind": "ask", "voice": not self.locked, "text": item["text"],
+            self.jobs.put({"kind": "ask", "voice": not self.locked, "text": item["text"], "origin": "scheduled",
                            "context": f"[This is scheduled task #{item['id']}{rep} that the user set up earlier{late}; "
                                       "it's due now: do it, then report the result briefly.]"})
             return
@@ -2001,6 +2098,18 @@ class Hud:
         self.speaker.stop()
         if self.agent:
             self.agent.cancel.set()
+        keep = []
+        while True:                   # stop means everything I was still going to do for you; only what was set for a time stays
+            try:
+                job = self.jobs.get_nowait()
+            except queue.Empty:
+                break
+            if job.get("origin") == "scheduled":
+                keep.append(job)
+        for job in keep:
+            self.jobs.put(job)
+        for entry in list(self.permissions.values()):         # and an open question is a no
+            entry["ev"].set()
         runtime.resume()
         self.listener.cancel()
         if not self.busy:
@@ -2219,7 +2328,16 @@ class Hud:
             lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
             changed = 0
             for k, v in keys.items():
-                if k not in allowed or not isinstance(v, str):
+                if k not in allowed:
+                    continue
+                if v is None:                       # the "Remove" button
+                    gone = [x for x in lines if x.split("=", 1)[0].strip() == k]
+                    if gone or os.environ.get(k):
+                        os.environ.pop(k, None)
+                        lines = [x for x in lines if x not in gone]
+                        changed += 1
+                    continue
+                if not isinstance(v, str):
                     continue
                 v = v.strip().strip('"').strip("'")
                 if not v or len(v) > 300 or any(c.isspace() for c in v):
@@ -2237,17 +2355,22 @@ class Hud:
             tmp = env_path.with_suffix(".env.tmp")
             tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
             os.replace(tmp, env_path)
-        log.info("saved %d API key(s)", changed)
+        log.info("changed %d API key(s)", changed)
         from . import fish
         fish.wake()
         reserves = build_reserves(self.cfg) if self.cfg.get("reserve_helpers", True) else []
         self.router.brains = build_brains(self.cfg) + reserves
         self.ctx.extra["helpers"].brains = build_helpers(self.cfg)
         self.watcher.refresh_all(self.router.brains)
-        ready = [f"{b.name} ({b.model})" for b in self.router.brains if b.ready()]
-        trouble = [f"{b.name}: {b.state()}" for b in self.router.brains if b.api_key and not b.ready()]
-        msg = ("Connected: " + ", ".join(ready)) if ready else "No brain could connect yet."
-        return msg + (" | " + "; ".join(trouble) if trouble else "")
+        envs = {b["name"]: b.get("api_key_env") for b in self.cfg["brains"]}
+        said = [f"{str(k).replace('_API_KEY', '').replace('_', ' ').title()}: key removed" for k, v in keys.items() if v is None and k in allowed]
+        for b in self.router.brains:                    # one real request with each new key
+            if b.api_key and b.name in envs and keys.get(envs[b.name]):
+                said.append(self.watcher.check_key(b))
+        if keys.get("FISH_API_KEY"):
+            said.append("Fish Audio: works" if fish.make("Hello.", "british") else f"Fish Audio: {fish.resting() or 'no voice answered'}")
+        trouble = self.router.key_trouble()
+        return ". ".join(said or ["Saved"]) + "." + (f" {trouble}" if trouble else "")
 
     # ── greetings (spoken only; the dot just glows) ──
     def _asked_quiet(self) -> bool:
@@ -2394,6 +2517,16 @@ class Hud:
                     self._face_rect = rect
                     self._save_dot_position(rect)
 
+    def _read_along(self):
+        eyes = self.ctx.extra.get("observer")
+        if eyes is not None:
+            self.emit(type="reply", text=eyes.switch(not eyes.on))
+
+    def _camera_off(self):
+        eyes = sys.modules.get("jarvis.tools.eyes")
+        if eyes is not None:
+            eyes.stop_watch()
+
     def _start_tray(self):
         import pystray
         from pystray import Menu, MenuItem as Item
@@ -2410,6 +2543,8 @@ class Hud:
             Item(f'Listen for "{self.short}"', lambda: self.set_ears(not self.listener.wake_enabled),
                  checked=lambda item: self.listener.wake_enabled),
             Item("Live mode (sees the screen, acts at once)", lambda: self._live_word("stop live" if self.live.on else "go live", False), checked=lambda item: self.live.on),
+            Item("Read along on the screen", lambda: self._read_along(), checked=lambda item: bool(getattr(self.ctx.extra.get("observer"), "on", False))),
+            Item("Stop the camera", lambda: self._camera_off()),
             Item(f"Show {self.short}", toggle_dot, checked=lambda item: not self.user_hid_dot),
             Item("As the angel", lambda: self.him("heard", "turn into the orb" if self.is_man() else "turn into the angel"),
                  checked=lambda item: self.is_man()),
@@ -2425,7 +2560,16 @@ class Hud:
     def quit(self):
         log.info("quitting")
         self.quitting = True
+        end_for_sure(8.0)
         threading.Timer(4.0, lambda: os._exit(0)).start()      # whatever hangs below, it does close
+        try:
+            from .. import guard
+            eyes = sys.modules.get("jarvis.tools.eyes")
+            if eyes is not None:
+                eyes.stop_watch()
+            guard.remember(None)                               # closed by you: the camera stays off when I start again
+        except Exception:
+            log.exception("ending the guard")
         try:
             self.home.show_taskbar()
         except Exception:
@@ -2618,9 +2762,19 @@ class Hud:
         except Exception:
             log.exception("character unavailable: the orb stays")
         from .. import guard
-        if guard.left() > 60:                       # I was on guard when I was restarted: straight back to it
+        if guard.left() > 60:                       # I was on guard when I stopped
+            by_myself = guard.restarted_by_myself()
+
             def back():
                 from ..tools import eyes
+                if not by_myself:                   # (a crash, or the laptop went off: the camera only goes on again with your yes)
+                    time.sleep(6)
+                    self.show_panel(focus=False)
+                    if not self.ask_panel(f"I was guarding this laptop when I stopped. Shall I switch the camera on again and guard until {time.strftime('%H:%M', time.localtime(time.time() + guard.left()))}?"):
+                        guard.remember(None)
+                        return
+                    if guard.left() < 30:           # (the time ran out while the question stood there)
+                        return
                 log.info("back on guard: %s", eyes.guard(self.ctx, guard.left(), again=True)[:80])
             threading.Thread(target=back, name="guard-again", daemon=True).start()
         self.watcher.refresh_all(self.router.brains)
@@ -2641,7 +2795,7 @@ class Hud:
         if not local.installed:
             return
         from ..net import net
-        net.on_gone.append(lambda: local.preload(self.agent.system_prompt(local.brain, ""), self.agent.local_kit()))
+        net.on_gone.append(lambda: self.busy or local.preload(self.agent.system_prompt(local.brain, ""), self.agent.local_kit()))
         system, kit = self.agent.system_prompt(local.brain, ""), self.agent.local_kit()
         while not self.quitting and not local.is_warm(system, kit):
             time.sleep(60)
@@ -2808,6 +2962,11 @@ class CleanLog:
 
 def setup_logging():
     DATA.mkdir(parents=True, exist_ok=True)
+    try:
+        from ..initiative import clean_logs
+        clean_logs()
+    except Exception:
+        pass
     handler = RotatingFileHandler(DATA / "hud.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
     from ..core.redact import RedactingFilter
     handler.addFilter(RedactingFilter())   # no key, password or card number is ever written to the log

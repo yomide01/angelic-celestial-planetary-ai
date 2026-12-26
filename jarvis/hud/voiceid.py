@@ -15,6 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ..core import atrest
+
 log = logging.getLogger("junior.voiceid")
 SR = 16000
 # The model file: github.com/k2-fsa/sherpa-onnx, release "speaker-recongition-models",
@@ -33,7 +35,7 @@ class VoiceID:
         self.prints: list[np.ndarray] = []
         if store.exists():
             try:
-                self.prints = list(np.load(store)["prints"])
+                self.prints = list(atrest.load_npz(store)["prints"])
             except Exception as e:
                 log.warning("couldn't read voiceprint: %s", e)
 
@@ -84,8 +86,7 @@ class VoiceID:
         with self._lock:
             self.prints.append(emb.astype(np.float32))
             self.prints = self.prints[-self.keep:]
-            self.store.parent.mkdir(parents=True, exist_ok=True)
-            np.savez(self.store, prints=np.stack(self.prints))
+            atrest.save_npz(self.store, prints=np.stack(self.prints))
         log.info("voiceprint updated (%d samples)", len(self.prints))
 
     def forget(self):

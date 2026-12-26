@@ -677,9 +677,9 @@ def _run(name: str, r: dict, file: str, args: list, values: dict, code: str, fil
         from .skill_scan import BAD, Report, scan_python
         rep = Report()
         scan_python(code, "inline_code.py", rep)
-        bad = [f for f in rep.findings if f.level == BAD]
+        bad = [what for level, _, what in rep.findings if level == BAD]
         if bad:
-            return "Refused: inline code failed security scan (" + "; ".join(f.say for f in bad[:3]) + ")."
+            return "Refused: inline code failed security scan (" + "; ".join(bad[:3]) + ")."
         mode, target, send, paths = "code", code, [], [folder, folder / "scripts"]
         grants = {**grants, "programs": False, "native": False}
     elif r["kind"] == "python" and not file:

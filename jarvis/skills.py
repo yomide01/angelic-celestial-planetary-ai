@@ -1,6 +1,6 @@
 """Skills: abilities added to Junior, always with the user's yes. Two kinds live in skills/:
 
-  skills/<name>.py   written by Junior itself (create_skill): a SPEC dict and a run(**kwargs) function. Loaded at start as a tool.
+  skills/<name>.py   written by Junior itself (create_skill): a SPEC dict and a run(**kwargs) function (own_skills.py). A tool from the start on.
   skills/<name>/     installed from GitHub (tools/github_skills.py): a guide (SKILL.md), a Python skill or a small program. Never loaded
                      into Junior: it runs in a process of its own, with what the user granted and nothing else.
 
@@ -9,7 +9,6 @@ What was approved is written down in data/ with the hash of every file. A file t
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import logging
 import re
@@ -91,19 +90,25 @@ def changed(name: str) -> str:
 
 
 # ── loading ──
+def _use(path: Path, ctx, args: dict) -> str:
+    from . import own_skills
+    if _read("own_skills.json").get(path.name) != file_hash(path):
+        return "Error: this skill's file was changed since the user agreed to it, so I don't run it."
+    how, out = own_skills.run(path, args, ctx)
+    return out if how in ("ok", "stopped") else (f"Error: the skill {path.stem} didn't work: {out}. Do the job with your other tools now; if the skill itself is wrong, repair it with create_skill "
+                                                 "(same name, whole code).")
+
+
 def load_skill(path: Path) -> str:
-    spec = importlib.util.spec_from_file_location(f"jarvis_skill_{path.stem}", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    s = mod.SPEC
-    run = mod.run
+    from . import own_skills
+    s = own_skills.spec_of(path)
     name = s["name"]
     if name in TOOLS and TOOLS[name].source == "built-in":
         raise ValueError(f"skill name {name!r} clashes with a built-in tool")
     params = s.get("parameters") or {"type": "object", "properties": {}}
     ask = bool(s.get("ask_first"))
     register(Tool(name=name, description=s.get("description", ""), parameters=params,
-                  fn=lambda ctx, **kw: run(**kw),
+                  fn=lambda ctx, **kw: _use(path, ctx, kw),
                   confirm=(lambda a, ctx, n=name: f"Run skill {n} with {a}?") if ask else None,
                   source=f"skill:{path.name}"))
     return name

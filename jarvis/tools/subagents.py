@@ -23,7 +23,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from ..agent import SMALL_PROMPT, Agent
 from ..brains import AllBrainsBusy
 from ..config import DATA
-from ..core import effort
+from ..core import effort, trust
 from ..util import est_tokens, truncate
 from . import TOOLS, groups_for, schemas, tool
 
@@ -99,6 +99,7 @@ class Worker(Agent):
     def __init__(self, boss, name: str, kind: str, task: str, how: str, groups: list[str], role: str, given: str = "",
                  until: float | None = None, why=None):
         # (not Agent.__init__: that one belongs to the main Junior and takes over the stop button and the database)
+        trust.of(boss)                                # what one of them reads makes the whole job stricter
         extra = {k: v for k, v in boss.extra.items() if k not in ("ask_user", "told", "attach_image", "unlock", "groups")}
         extra["unlock"] = []
         self.name, self.kind, self.task, self.how, self.given = name, kind, task, how, given

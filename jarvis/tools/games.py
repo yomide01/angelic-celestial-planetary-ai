@@ -2390,8 +2390,14 @@ class Table:
             raise GameError(no)
         self.b._mouse(x, y)
 
-    def button(self, pattern: re.Pattern) -> bool:
-        """Press the page's button whose words match (never a link that leaves the page)."""
+    def button(self, pattern: re.Pattern, below: bool = False) -> bool:
+        """Press the page's button whose words match (never a link that leaves the page). below: also one further down, scrolled to first."""
+        if below and not any(pattern.search(it["label"]) for it in self.b.js(BUTTONS_JS) or []):
+            hit = next((it for it in self.b.js(BUTTONS_JS.replace("r.bottom < 0 || r.top > innerHeight", "false")) or [] if pattern.search(it["label"])), None)
+            if hit is None:
+                return False
+            self.b.js(f"scrollBy({{top: {hit['y']:.0f} - innerHeight / 2, behavior: 'instant'}})")
+            self.rest(0.3)
         for it in self.b.js(BUTTONS_JS) or []:
             if pattern.search(it["label"]):
                 self.press(it["x"], it["y"], it["label"])
@@ -2447,7 +2453,7 @@ class Table:
 BUTTONS_JS = r"""(() => { const out = [];
   for (const e of document.querySelectorAll('button,[role=button],input[type=button],input[type=submit],a,[onclick],label,div,span')) {
     if (/^(DIV|SPAN)$/.test(e.tagName) && (e.children.length > 1 || getComputedStyle(e).cursor !== 'pointer')) continue;
-    if (e.tagName === 'A') { const h = e.getAttribute('href') || ''; if (h && !/^(#|javascript:)/i.test(h)) continue; }
+    const link = e.closest('a'); if (link) { const h = link.getAttribute('href') || ''; if (h && !/^(#|javascript:)/i.test(h)) continue; }
     const t = (e.innerText || e.value || e.getAttribute('aria-label') || e.title || '').trim().replace(/\s+/g, ' ');
     if (!t || t.length > 40) continue;
     const r = e.getBoundingClientRect();
@@ -2513,8 +2519,11 @@ class Match:
     def sit_down(self) -> None:
         """Find the board and be sure of the position and of which side is mine."""
         e, eyes, t = self.e, self.eyes, self.t
+        late = time.time() + 12                                    # a page that is still loading has no board yet
+        while not eyes.find() and time.time() < late and t.b.js("document.readyState") != "complete":
+            t.rest(0.7)
         for turn in range(4):
-            if eyes.find():
+            if eyes.grid is not None or eyes.find():
                 break
             if turn == 3 or not t.button(_BEGIN):
                 if turn < 2:
@@ -2637,6 +2646,14 @@ class Match:
             across = [eyes._apart(looks[order[g[0]]], looks[order[h[0]]]) for (x, g), (y, h) in combinations(groups.items(), 2) if x[0] != y[0]]
             return max(within, default=0) if min(across, default=0) > 0.03 else 1.0
         same, turned = list(range(64)), list(range(63, -1, -1))
+        late = time.time() + 14
+        while fits(same) > 0.3 and time.time() < late:             # pieces still being drawn, or a box that came up over the board
+            self.t.rest(0.7)
+            eyes.find()
+            if eyes.grid is None or not self.t.clear(*eyes.cell(len(eyes.grid["cells"]) // 2)):
+                continue
+            self._stable()
+            looks = eyes._pictures()
         if fits(same) > 0.3:
             raise GameError(f"the board isn't at the start of a game of {e.name}; press the page's new-game button first, so that I can learn its pieces")
         bright = {x: float(np.mean([looks[i][8:18, 8:18].mean() for i in range(64) if cells[i] == x])) for x in set(cells) - {"."}}
@@ -2738,6 +2755,8 @@ class Match:
             for c in e.clicks(m):
                 at = self._on_page(c)
                 x, y = self.eyes.cell(at)
+                if self.eyes.grid["how"] == "picture" and t.b.js(f"({COVER_JS})({x:.1f}, {y:.1f})") and self.eyes.find():       # (a bar of the page: the board is moved out from under it)
+                    x, y = self.eyes.cell(at)
                 if not t.clear(x, y):
                     raise GameError("something covers the board and can't be closed")
                 x, y = self.eyes.cell(at)
@@ -2757,6 +2776,11 @@ class Match:
                 if seen is None and not e.result(after):
                     raise GameError(f"after {text} the page looks different and I can't read the board any more, so I stopped clicking")
                 break
+            if not self.log and go == 1 and t.button(_BEGIN, below=True):       # nothing moved: this page wants its "Play" pressed first
+                t.rest(2.0)
+                if self.eyes.find() and t.clear(*self.eyes.cell(len(self.eyes.grid["cells"]) // 2)):
+                    before = self.eyes.glance()
+                    continue
             if first and self._they_begin(0.6):       # it wasn't my turn: they had the first move
                 self.log.append("(the other side had the first move)")
                 return self.my_move()
@@ -3147,6 +3171,12 @@ def play_game(ctx, game: str, url: str = "", me: str = "", rounds: int = 1, size
     if other:
         from . import gameplay
     b = get_browser()
+    tries = ctx.extra.setdefault("game_tries", {})
+    host = lambda u: (re.search(r"//([^/]+)", str(u or "")) or [0, ""])[1].removeprefix("www.")
+    here = (ctx.extra.get("task_id"), g, host(url) or host(b.js("location.href") if not b.asleep else ""))
+    if tries.get(here, 0) >= 2:
+        return ("NOT PLAYED: this page didn't take my moves twice already, so I don't try it a third time. Tell the user plainly that I couldn't play "
+                f"{game} there, and offer another page or a board in our own chat. Don't open this page again.")
     b.show()
     if other and not url:
         now = b.js("location.href + ' ' + document.title") or ""
@@ -3174,6 +3204,7 @@ def play_game(ctx, game: str, url: str = "", me: str = "", rounds: int = 1, size
             return _play_2048(ctx, table, max(16, int(goal or 2048)))
         return _play_sudoku(ctx, table) if g == "sudoku" else _play_mines(ctx, table, int(mines or 0))
     except GameError as err:
+        tries[here] = tries.get(here, 0) + 1
         return f"NOT FINISHED: {err}." + (f" ({'; '.join(dict.fromkeys(table.notes))})" if table.notes else "")
     finally:
         b.unfit()

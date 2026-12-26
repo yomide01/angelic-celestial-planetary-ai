@@ -2,7 +2,7 @@
 // live steps and a terminal. Everything it knows comes from Bridge (hud/workbench.py), which only ever looks inside a project.
 'use strict';
 const Workbench = (() => {
-  const S = { project: '', projects: [], files: [], dirs: new Set(), open: new Set(), tabs: [], tab: null, view: 'files', bottom: 'terminal', git: new Map(), junior: new Map(), problems: [],
+  const S = { project: '', projects: [], files: [], empty: [], coder: '', dirs: new Set(), open: new Set(), tabs: [], tab: null, view: 'files', bottom: 'terminal', git: new Map(), junior: new Map(), problems: [],
     branch: '', cwd: '', on: false, runs: new Map(), steps: [], history: [], back: -1, url: '', built: false };
   const N = {};                                                       // the elements that change
   const call = async (name, ...args) => {
@@ -30,7 +30,7 @@ const Workbench = (() => {
     N.qinfo = el('div.side-note'); N.qlist = el('div.results');
     N.changes = el('div.changes');
     N.sides = {
-      files: el('div.side', null, el('div.side-h', null, el('span', null, 'Explorer'), iconButton('newfile', 'New file', newFile), iconButton('refresh', 'Refresh', () => refresh()), iconButton('collapse', 'Close all folders', () => { S.open.clear(); drawTree(); }), iconButton('external', 'Open in VS Code', vscode)), N.tree),
+      files: el('div.side', null, el('div.side-h', null, el('span', null, 'Explorer'), iconButton('newfile', 'New file', () => newFile()), iconButton('newfolder', 'New folder', () => newFile(true)), iconButton('refresh', 'Refresh', () => refresh()), iconButton('collapse', 'Close all folders', () => { S.open.clear(); drawTree(); }), iconButton('external', 'Open in VS Code', vscode)), N.tree),
       search: el('div.side', null, el('div.side-h', null, el('span', null, 'Search')), el('div.side-in', null, N.q, N.qcase, N.qword), N.qinfo, N.qlist),
       changes: el('div.side', null, el('div.side-h', null, el('span', null, 'Changes'), iconButton('refresh', 'Refresh', () => loadChanges())), N.changes),
     };
@@ -47,8 +47,10 @@ const Workbench = (() => {
     N.center = el('div.wb-center', null, N.tabs, N.crumb, N.bar, N.main, sash('h', 'bottom'), N.bottom);
     N.branch = el('button.st', { type: 'button', title: 'Changes', onclick: () => showSide('changes', true) }, icon('branch', 13), el('span'));
     N.count = el('button.st', { type: 'button', title: 'Problems', onclick: () => showBottom('problems') });
-    N.busy = el('span.st.quiet'); N.pos = el('button.st', { type: 'button', title: 'Go to line (Ctrl+G)', onclick: () => palette(':') }); N.lang = el('span.st'); N.enc = el('span.st.enc');
-    N.status = el('footer.wb-status', null, N.branch, N.count, N.busy, el('span.sp'), N.pos, N.enc, N.lang);
+    N.busy = el('span.st.quiet'); N.pos = el('button.st', { type: 'button', title: 'Go to line (Ctrl+G)', onclick: () => palette(':') }); N.coder = el('select.st', { 'aria-label': 'Who writes the code', title: 'Who writes the code', onchange: async () => { const r = await call('code_coder', N.coder.value); if (r.ok) S.coder = N.coder.value; else { N.coder.value = S.coder; say(r.error); } } },
+      el('option', { value: '' }, 'Coder: Junior chooses'), el('option', { value: 'junior' }, 'Coder: Junior'), el('option', { value: 'opencode' }, 'Coder: OpenCode'));
+    N.lang = el('span.st'); N.enc = el('span.st.enc');
+    N.status = el('footer.wb-status', null, N.branch, N.count, N.coder, N.busy, el('span.sp'), N.pos, N.enc, N.lang);
     $('work').append(
       el('div.wb-title', null, N.project, N.quick, el('span.sp'), iconButton('side', 'Show or hide the sidebar (Ctrl+B)', () => toggleSide()), iconButton('panel', 'Show or hide the terminal (Ctrl+J)', () => toggleBottom()), N.chat, iconButton('max', 'Bigger / back', () => call('panel_max')), iconButton('back', 'Back to the chat', () => window.junior.code(false)), iconButton('close', 'Hide', () => api() && api().hide_panel())),
       el('div.wb-main', null, N.act, N.side, sash('v', 'side'), N.center), N.status);
@@ -56,6 +58,7 @@ const Workbench = (() => {
     let wait; N.q.addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(runSearch, 300); });
     N.q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(wait); runSearch(); } });
     N.input.addEventListener('keydown', termKeys); N.tree.addEventListener('keydown', treeKeys);
+    N.tree.addEventListener('contextmenu', (e) => { const row = e.target.closest('.row'); if (row && rowPath(row)) { e.preventDefault(); menu(row, e.clientX, e.clientY); } });
     document.addEventListener('keydown', keys, true);
     $('work').addEventListener('click', refs);
     new ResizeObserver(() => {
@@ -109,7 +112,7 @@ const Workbench = (() => {
     build();
     const r = await call('code_state');
     if (!r.ok) { if (!S.project) message(r.error); return; }
-    S.projects = r.projects;
+    S.projects = r.projects; S.coder = N.coder.value = r.coder || '';
     const want = r.project || S.project || store.get('project', '');
     if (want && r.projects.includes(want) && want !== S.project) await setProject(want, false);
     else if (!S.project && r.projects.length) await setProject(r.projects[0], false);
@@ -118,9 +121,10 @@ const Workbench = (() => {
   }
   async function setProject(name, chosen = true) {
     if (name === S.project) return;
-    if (chosen && S.tabs.some((t) => t.dirty) && !window.confirm(`You have unsaved changes in ${S.project}. Leave them?`)) return;
+    for (const t of S.tabs) keepDraft(t);
+    if (chosen && S.tabs.some((t) => t.dirty && !hasDraft(t)) && !window.confirm(`You have unsaved changes in ${S.project}. Leave them?`)) return;
     for (const t of S.tabs) if (t.ed) t.ed.destroy();
-    Object.assign(S, { project: name, tabs: [], tab: null, open: new Set(), cwd: '', url: '', problems: [], files: [] });
+    Object.assign(S, { project: name, tabs: [], tab: null, open: new Set(), cwd: '', url: '', problems: [], files: [], empty: [] });
     S.git.clear(); S.junior.clear();
     store.set('project', name);
     N.project.firstChild.textContent = name; prompt();
@@ -139,7 +143,7 @@ const Workbench = (() => {
       const p = S.project; if (!p) return;
       const r = await call('code_tree', p);
       if (r.ok && p === S.project) {
-        S.files = r.files; S.more = r.more; S.branch = r.branch; N.branch.lastChild.textContent = r.branch || 'no git'; drawTree();
+        S.files = r.files; S.empty = r.empty || []; S.more = r.more; S.branch = r.branch; N.branch.lastChild.textContent = r.branch || 'no git'; drawTree();
         for (const t of [...S.tabs]) if (t.kind === 'file') await freshen(t);
         await loadChanges(); await loadProblems();
       } else if (!r.ok) message(r.error);
@@ -152,8 +156,11 @@ const Workbench = (() => {
 
   // ── the file tree ──
   function drawTree() {
+    if (N.tree.querySelector('.row.new')) { S.redraw = true; return; }                          // a name is being typed: draw when that's over
+    S.redraw = false;
     const top = { dirs: new Map(), files: [] };
     for (const f of S.files) { const parts = f.split('/'); let n = top; for (const d of parts.slice(0, -1)) { if (!n.dirs.has(d)) n.dirs.set(d, { dirs: new Map(), files: [] }); n = n.dirs.get(d); } n.files.push(f); }
+    for (const e of S.empty) { let n = top; for (const d of e.split('/')) { if (!n.dirs.has(d)) n.dirs.set(d, { dirs: new Map(), files: [] }); n = n.dirs.get(d); } }
     const rows = [], touched = new Set([...S.junior.keys(), ...S.git.keys()].map(folder));
     const walk = (n, path, deep) => {
       for (const [d, sub] of n.dirs) {
@@ -170,7 +177,7 @@ const Workbench = (() => {
     };
     walk(top, '', 0);
     if (S.more) rows.push(el('div.side-note', null, 'Only the first 4000 files are listed.'));
-    if (!S.files.length && S.project) rows.push(el('div.side-note', null, 'This project is empty.'));
+    if (!S.files.length && !S.empty.length && S.project) rows.push(el('div.side-note', null, 'This project is empty.'));
     const at = N.tree.scrollTop; N.tree.replaceChildren(...rows); N.tree.scrollTop = at;
     const cur = N.tree.querySelector(`[data-k]`) || N.tree.querySelector('.on'); if (cur) cur.classList.add('cur');
   }
@@ -182,29 +189,104 @@ const Workbench = (() => {
     const rows = [...N.tree.querySelectorAll('.row')]; if (!rows.length || e.target.tagName === 'INPUT') return;
     let i = rows.findIndex((r) => r.classList.contains('cur'));
     const cur = rows[i];
+    if (cur && e.key === 'F2') { e.preventDefault(); rename(cur); return; }
+    if (cur && e.key === 'Delete') { e.preventDefault(); remove(rowPath(cur)); return; }
+    if (cur && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) { e.preventDefault(); const b = cur.getBoundingClientRect(); menu(cur, b.left + 30, b.bottom); return; }
     if (e.key === 'ArrowDown') i++; else if (e.key === 'ArrowUp') i = i < 0 ? 0 : i - 1; else if (e.key === 'Home') i = 0; else if (e.key === 'End') i = rows.length - 1;
     else if (cur && (e.key === 'Enter' || (e.key === 'ArrowRight' && cur.dataset.d && !S.open.has(cur.dataset.d)) || (e.key === 'ArrowLeft' && cur.dataset.d && S.open.has(cur.dataset.d)))) { e.preventDefault(); treeRow(cur); return; } else return;
     e.preventDefault(); i = Math.max(0, Math.min(rows.length - 1, i));
     if (cur) cur.classList.remove('cur'); rows[i].classList.add('cur'); rows[i].scrollIntoView({ block: 'nearest' });
   }
-  function newFile() {
+  // rename and delete: right click, F2 and Delete in the tree
+  const rowPath = (row) => row.dataset.f || row.dataset.d;
+  const under = (p, at) => p === at || p.startsWith(at + '/');
+  function menu(row, x, y) {
+    closeMenu();
+    const p = rowPath(row); if (!p) return;
+    const item = (name, key, go) => el('button', { type: 'button', role: 'menuitem', onclick: () => { closeMenu(); go(); } }, el('span', null, name), el('kbd', null, key));
+    const m = el('div.wb-menu', { role: 'menu', onkeydown: (e) => {
+      const all = [...m.children], i = all.indexOf(document.activeElement);
+      if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); N.tree.focus(); }
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); all[(i + (e.key === 'ArrowDown' ? 1 : -1) + all.length) % all.length].focus(); }
+    } }, item('Rename or move', 'F2', () => rename(row)), item('Delete', 'Del', () => remove(p)));
+    $('work').append(m);
+    const box = $('work').getBoundingClientRect();
+    m.style.left = `${Math.max(4, Math.min(x - box.left, box.width - m.offsetWidth - 4))}px`; m.style.top = `${Math.max(4, Math.min(y - box.top, box.height - m.offsetHeight - 4))}px`;
+    m.firstChild.focus();
+    document.addEventListener('mousedown', offMenu, true);
+  }
+  function offMenu(e) { if (!e.target.closest('.wb-menu')) closeMenu(); }
+  function closeMenu() { document.removeEventListener('mousedown', offMenu, true); const m = $('work').querySelector('.wb-menu'); if (m) m.remove(); }
+  function rename(row) {
+    const from = rowPath(row), project = S.project;
+    if (S.tabs.some((t) => t.dirty && under(t.path || '', from))) { say('Save the open changes in it first.'); return; }
+    const box = el('input', { type: 'text', 'aria-label': 'New name', spellcheck: 'false' }); box.value = from;
+    const edit = el('div.row.new', null, icon('edit'), box); let over = false; const done = () => { if (!over) { over = true; edit.replaceWith(row); drawTree(); } };
+    box.addEventListener('keydown', async (e) => {
+      e.stopPropagation();
+      if (e.key === 'Escape') { done(); N.tree.focus(); return; }
+      const to = box.value.trim().replace(/\\/g, '/');
+      if (e.key !== 'Enter' || !to) return;
+      if (to === from) { done(); return; }
+      const r = await call('code_rename', project, from, to);
+      if (!r.ok) { say(r.error); return; }
+      done();
+      for (const t of S.tabs) if (t.path && under(t.path, from)) { t.path = r.path + t.path.slice(from.length); t.lang = t.ed ? t.lang : Highlight.languageOf(t.path); }
+      keepTabs(); drawTabs(); await refresh();
+    });
+    box.addEventListener('blur', () => setTimeout(done, 200));
+    row.replaceWith(edit); box.focus(); const cut = from.lastIndexOf('/') + 1, dot = from.lastIndexOf('.'); box.setSelectionRange(cut, dot > cut ? dot : from.length);
+  }
+  function remove(p) {
+    const n = S.files.filter((f) => under(f, p)).length, open = S.tabs.some((t) => t.dirty && under(t.path || '', p)), project = S.project;
+    bar(`Delete ${p}${n > 1 ? ` (${n} files)` : ''}${open ? ', which has unsaved changes' : ''}? It goes to the Recycle Bin.`, [['Delete', async () => {
+      bar(); const r = await call('code_delete', project, p);
+      if (!r.ok) { say(r.error); return; }
+      for (const t of S.tabs.filter((x) => under(x.path || '', p))) closeTab(t, true);
+      await refresh();
+    }], ['Cancel', () => bar()]]);
+    const b = N.bar.querySelector('button:last-child'); if (b) b.focus();
+  }
+  function newFile(dir = false) {
     if (!S.project) return;
-    const at = S.tab && S.tab.path && folder(S.tab.path), box = el('input', { type: 'text', 'aria-label': 'Name of the new file', placeholder: 'folder/name.js', spellcheck: 'false' });
+    const at = S.tab && S.tab.path && folder(S.tab.path), box = el('input', { type: 'text', 'aria-label': `Name of the new ${dir ? 'folder' : 'file'}`, placeholder: dir ? 'folder' : 'folder/name.js', spellcheck: 'false' });
     box.value = at ? at + '/' : '';
-    const row = el('div.row.new', null, icon('newfile'), box), done = () => row.remove();
+    const row = el('div.row.new', null, icon(dir ? 'newfolder' : 'newfile'), box), done = () => { row.remove(); if (S.redraw) drawTree(); };
     box.addEventListener('keydown', async (e) => {
       e.stopPropagation();
       if (e.key === 'Escape') { done(); return; }
       if (e.key !== 'Enter' || !box.value.trim()) return;
-      const p = box.value.trim().replace(/\\/g, '/'), r = await call('code_new', S.project, p);
+      const p = box.value.trim().replace(/\\/g, '/'), r = await call(dir ? 'code_folder' : 'code_new', S.project, p);
       if (!r.ok) { say(r.error); return; }
-      done(); await refresh(); openFile(p);
+      done(); if (dir) for (let d = folder(p); d; d = folder(d)) S.open.add(d);
+      await refresh(); if (!dir) openFile(p);
     });
     box.addEventListener('blur', () => setTimeout(done, 200));
     N.tree.prepend(row); N.tree.scrollTop = 0; box.focus();
   }
 
+  // ── drafts: what isn't saved yet survives a restart, a crash and another project ──
+  // (never for files that hold keys: those would lie readable in the panel's own storage)
+  const KEYS = /(^|\/)(\.env[^/]*|[^/]*\.env|[^/]*(secret|credential|token|password)[^/]*|id_(rsa|dsa|ecdsa|ed25519)|[^/]*\.(pem|key|pfx|p12|ppk))$/i;
+  const draftKey = (t, project = S.project) => `junior.draft.${project}/${t.path}`;
+  const hasDraft = (t) => { try { return localStorage.getItem(draftKey(t)) !== null; } catch (e) { return false; } };
+  function keepDraft(t) {
+    clearTimeout(t.later); if (t.kind !== 'file' || !t.ed) return;
+    try {
+      const text = t.ed.text;
+      if (text === t.saved) localStorage.removeItem(draftKey(t)); else if (!KEYS.test(t.path) && text.length < 1e6) localStorage.setItem(draftKey(t), JSON.stringify({ id: t.id, text, at: Date.now() }));
+    } catch (e) { if (!t.nodraft) { t.nodraft = true; say(`${base(t.path)}: there's no room to keep unsaved changes. Save it soon.`); } }
+  }
+  function takeDraft(t) {
+    let d = null; try { d = JSON.parse(localStorage.getItem(draftKey(t))); } catch (e) { /* none */ }
+    if (!d || typeof d.text !== 'string' || !t.ed || d.text === t.saved) return;
+    if (d.id !== t.id) { t.id = d.id; t.stale = true; }                  // the file has changed since: saving asks first
+    t.ed.setText(d.text); t.dirty = true; t.back = true;
+  }
+  addEventListener('pagehide', () => { for (const t of S.tabs) keepDraft(t); });
+
   // ── tabs ──
+  const keepTabs = () => store.set('tabs.' + S.project, S.tabs.filter((x) => x.kind === 'file').map((x) => x.path));
   async function openFile(path, { line = 0, col = 1, len = 0, quiet = false } = {}) {
     let t = S.tabs.find((x) => x.kind === 'file' && x.path === path);
     if (!t) {
@@ -214,7 +296,7 @@ const Workbench = (() => {
       if (!t) {
         if (!r.ok && quiet) return;
         t = { kind: 'file', path, dirty: false, lang: Highlight.languageOf(path) };
-        if (!r.ok) t.error = r.error; else if (r.image) t.image = r.image; else fill(t, r);
+        if (!r.ok) t.error = r.error; else if (r.image) t.image = r.image; else { fill(t, r); takeDraft(t); }
         S.tabs.push(t);
       }
     }
@@ -228,7 +310,7 @@ const Workbench = (() => {
     Object.assign(t, { id: r.id, enc: r.encoding, eol: r.eol, saved: r.text, dirty: false, stale: false });
     if (t.ed) { t.ed.setText(r.text); return; }
     t.ed = new Editor(r.text, t.lang, {
-      change: () => { const d = t.ed.text !== t.saved; if (d !== t.dirty) { t.dirty = d; drawTabs(); } },
+      change: () => { const d = t.ed.text !== t.saved; if (d !== t.dirty) { t.dirty = d; drawTabs(); } clearTimeout(t.later); t.later = setTimeout(() => { if (S.tabs.includes(t)) keepDraft(t); }, 500); },
       caret: (l, c, n) => { if (S.tab === t) N.pos.textContent = `Ln ${l}, Col ${c}${n ? ` (${n} selected)` : ''}`; },
     });
   }
@@ -239,6 +321,7 @@ const Workbench = (() => {
   }
   function closeTab(t, sure) {
     if (t.dirty && !sure) { S.tab = t; drawTabs(); drawTab(); bar(`${base(t.path)} has unsaved changes.`, [['Save', async () => { if (await save(t)) closeTab(t); }], ["Don't save", () => closeTab(t, true)], ['Cancel', () => bar()]]); return; }
+    clearTimeout(t.later); try { localStorage.removeItem(draftKey(t)); } catch (e) { /* none */ }
     const i = S.tabs.indexOf(t); S.tabs.splice(i, 1); if (t.ed) t.ed.destroy(); bar();
     if (S.tab === t) S.tab = S.tabs[Math.min(i, S.tabs.length - 1)] || null;
     activate(S.tab); store.set('tabs.' + S.project, S.tabs.filter((x) => x.kind === 'file').map((x) => x.path));
@@ -277,6 +360,7 @@ const Workbench = (() => {
         t.ed.scroll.onscroll = () => { t.top = t.ed.scroll.scrollTop; };
         t.ed.setProblems(S.problems.filter((p) => p.path === t.path)); t.ed.moved();
         if (t.stale) staleBar(t);
+        else if (t.back) bar('Your unsaved changes from last time are back.', [['Save', () => save(t)], ['Drop them', () => { t.back = false; t.ed.setText(t.saved); t.dirty = false; keepDraft(t); drawTabs(); bar(); }], ['OK', () => { t.back = false; bar(); }]]);
       }
     } else if (t.kind === 'diff') drawDiff(t); else drawPreview(t);
   }
@@ -290,12 +374,12 @@ const Workbench = (() => {
     const text = t.ed.text, r = await call('code_save', S.project, t.path, text, t.id, t.enc, t.eol, force);
     if (r.conflict) { t.stale = true; staleBar(t); return false; }
     if (!r.ok) { say(r.error); return false; }
-    Object.assign(t, { id: r.id, enc: r.encoding, saved: text, stale: false }); t.dirty = t.ed.text !== text;
+    Object.assign(t, { id: r.id, enc: r.encoding, saved: text, stale: false }); t.dirty = t.ed.text !== text; t.back = false; keepDraft(t);
     if (S.tab === t) bar(); drawTabs(); soon(); return true;
   }
   function staleBar(t) {
     if (S.tab !== t) return;
-    bar('This file changed on disk while you were editing it.', [['Keep mine', () => save(t, true)], ['Load the new one', async () => { const r = await call('code_read', S.project, t.path); if (r.ok) { fill(t, r); drawTabs(); drawTab(); } }]]);
+    bar('This file changed on disk while you were editing it.', [['Keep mine', () => save(t, true)], ['Load the new one', async () => { const r = await call('code_read', S.project, t.path); if (r.ok) { t.back = false; fill(t, r); keepDraft(t); drawTabs(); drawTab(); } }]]);
   }
   async function freshen(t) {                                             // Junior may have changed an open file
     if (!S.files.includes(t.path) || !t.ed) return;
@@ -564,6 +648,7 @@ const Workbench = (() => {
   }
   // Esc inside the workbench: close what's open on top of it. Says whether it did anything.
   function escape() {
+    if ($('work').querySelector('.wb-menu')) { closeMenu(); N.tree.focus(); return true; }
     const p = $('work').querySelector('.palette'); if (p) { p.remove(); return true; }
     if (current() && current().findBox) { current().closeFind(); return true; }
     return false;

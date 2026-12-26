@@ -20,6 +20,7 @@ import re
 import time
 from dataclasses import dataclass, field
 
+from .. import wishes
 from ..util import truncate
 
 log = logging.getLogger("junior.orchestrator")
@@ -172,6 +173,8 @@ Reply with ONLY a JSON object:
   complete for the agent: that you can't see the rest of it is never a problem.
 - If the request says HOW to do it (right-click, by hand, in a certain app) and it was done another way, that is a
   problem unless the reply openly says so.
+- Every condition in the request counts ("without...", "don't...", "only...", "quietly"). A result that shows the opposite (asked for no
+  noise, and the tool says it will sound an alarm) is a problem, also when the reply says all is as asked.
 - If there's no plan, return "steps": []."""
 
 
@@ -390,7 +393,7 @@ def verify(router, request: str, steps: list[dict], actions: list[dict], answer:
     if wrong:                            # certain, so no model needs to be asked (or can wave it through)
         log.info("checked by code: NOT ok %s", wrong[:200])
         return Verdict(ok=False, problems=wrong, steps=[], brain="code", checked=True)
-    if proven(steps, actions):
+    if proven(steps, actions) and not wishes.binding(request):
         log.info("checked by code: ok")
         return Verdict(ok=True, steps=[], brain="code", checked=True)
     lines, cut = evidence(actions)
@@ -518,11 +521,51 @@ def should_verify(steps: list[dict], actions: list[dict], request: str = "") -> 
     if request and _REMARK.search(request):
         return False
     changes = [a for a in actions if a.get("tier") not in ("read", "") and a.get("status") == "ok"]
-    return len(changes) >= 3
+    return len(changes) >= 3 or bool(changes and wishes.binding(request))      # "without...", "don't...": was that kept too?
 
 
 SOURCE_EXT = {".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".java", ".cs", ".go", ".rs", ".c",
               ".cpp", ".h", ".hpp", ".kt", ".php", ".rb", ".swift"}
+
+
+_FILLER = frozenset("about after again also always another because been before being could does doing done each every from give given gives have here into just like made make many more most much need "
+                    "only other over please same should some such than that them then there these they thing this those through under until used using very want well were what when where which while "
+                    "will with would your yours".split())
+
+
+def _content(text: str) -> set[str]:
+    return {w for w in re.findall(r"[^\W_]{4,}", (text or "").lower()) if w not in _FILLER} | set(re.findall(r"\b\d[\d.,:]*\d\b", text or ""))
+
+
+def old_answer(request: str, answer: str, history: list[dict], results: str = "") -> bool:
+    """Is this the answer to an EARLIER question once more? (Seen with a small model: the last answer came back word for word.) Not when the same is asked again."""
+    now, asked = _content(answer), _content(request)
+    if len(now) < 8:
+        return False
+    before = ""
+    for m in history:
+        text = str(m.get("content") or "")
+        if m.get("role") == "user":
+            before = text
+            continue
+        if m.get("role") != "assistant":
+            continue
+        old, was = _content(re.sub(r"\n\[task [^\]]*\]\s*$", "", text)), _content(before)
+        alike = len(now & old) / max(1, min(len(now), len(old)))
+        if len(old) >= 8 and alike >= 0.8 and len(asked & was) < 0.6 * max(1, min(len(asked), len(was))):
+            fresh = now - old
+            if len(asked & now) < 0.5 * max(1, len(asked)) and len(fresh & _content(results)) < 5:
+                return True
+    return False
+
+
+def beside_the_point(request: str, answer: str, actions: list[dict]) -> bool:
+    """Looked it up on the internet, and then nearly nothing of the answer stands in what was found or asked."""
+    found = [str(a.get("result") or "") for a in actions if a.get("tool") in ("web_search", "read_webpage") and a.get("status") == "ok"]
+    now = _content(answer)
+    if not found or len(now) < 15 or re.search(r"couldn'?t|could not|not find|no (?:information|results?)", answer, re.I):
+        return False
+    return len(now & (_content(" ".join(found)) | _content(request))) < 0.2 * len(now)
 
 
 def code_unchecked(actions: list[dict]) -> list[str]:

@@ -27,7 +27,6 @@ pycaw                 # volume control
 ddgs                  # free DuckDuckGo search, no key needed
 beautifulsoup4
 trafilatura           # the article text of a web page, without menus and ads
-playwright            # Junior's own browser window (uses Microsoft Edge that is already on Windows)
 
 # Senses
 opencv-python         # camera

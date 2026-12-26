@@ -62,8 +62,13 @@ def _ui_act_confirm(args, ctx):
     label = desktop.describe_ref(args.get("ref", 0)).lower()
     named = re.search(r"['\"](.*)['\"]", label)
     name = named.group(1) if named else label
+    if args.get("action") in ("type", "set_value"):
+        from .computer import command_box
+        ask = command_box(ctx, str(args.get("value") or ""), desktop.window_of_ref(args.get("ref", 0)))
+        if ask:
+            return ask
     if args.get("action") == "type" and "\n" in str(args.get("value") or "") and COMPOSER.search(name) and not SEARCHES.search(name):
-        return None if asked_to_send(ctx) else f"Send this in \"{name[:60]}\"?\n\"{str(args['value']).strip()[:160]}\""
+        return None if asked_to_send(ctx, written=str(args["value"])) else f"Send this in \"{name[:60]}\"?\n\"{str(args['value']).strip()[:160]}\""
     if (args.get("action") or "click") in ("click", "invoke", "press", "double_click") and speaks_or_pays(name) and \
             not asked_to_send(ctx, name):
         return f"Click {desktop.describe_ref(args.get('ref', 0))}? It may send, buy, delete or publish something."
@@ -81,7 +86,21 @@ def _ui_act_confirm(args, ctx):
        "value": {"type": "string", "description": "Text for set_value/type, option name for select"}},
       ["ref", "action"], confirm=_ui_act_confirm, group="desktop")
 def ui_act(ctx, ref: int, action: str, value: str = ""):
+    from ..live_hands import glance, unchanged
+    call, task = (int(ref), action, value or ""), ctx.extra.get("task_id")
+    idle = ctx.extra.get("ui_idle") or {}
+    then = idle.get((task, call))
+    if then is not None and unchanged(then, glance()):
+        return ("Error: not done again. This same action changed nothing just now, and the screen is still the same. Run ui_tree again and choose another "
+                "control or action, or tell the user plainly what doesn't work.")
     try:
-        return desktop.act(int(ref), action, value or "")
+        before = glance()
+        out = desktop.act(*call)
+        if action not in ("read", "focus") and "(unchanged)" in out:
+            now = glance()
+            if unchanged(before, now):
+                ctx.extra["ui_idle"] = {**{k: v for k, v in list(idle.items())[-7:] if k[0] == task}, (task, call): now}
+                out += " NOTHING CHANGED on the screen either: that did nothing. Don't repeat it."
+        return out
     except Exception as e:
         return _err(e)

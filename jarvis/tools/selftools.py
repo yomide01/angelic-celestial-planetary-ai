@@ -7,7 +7,7 @@ import pprint
 import re
 
 from .. import __version__, config
-from . import TOOLS, tool
+from . import TOOLS, gate, tool
 
 
 @tool("self_status", "Report on yourself: your brains (models, status, deprecation warnings), tools, skills, "
@@ -23,6 +23,8 @@ def self_status(ctx):
         lines.append(f"  - offline: {local.brain.model} on this laptop [{local.state()}], used only without internet or when "
                      f"every online model is used up for the day. In use now: "
                      f"{'yes, because the user chose it (they undo it with \"go back to automatic\")' if getattr(ctx.router, 'pinned', '') == 'local' else 'no' if ctx.router.mode == 'online' else 'yes'}")
+    from ..core import trainer
+    lines.append(trainer.standing())
     if hasattr(ctx.router, "standing"):
         lines.append(ctx.router.standing())
     warnings = ctx.watcher.recent_warnings(10, days=30) if ctx.watcher else []
@@ -63,6 +65,11 @@ def my_body(ctx, do: str, for_minutes: float = 0):
         return "Error: my figure isn't running right now, so I'm the orb."
     if do not in _BODY:
         return "Error: do is one of " + ", ".join(_BODY)
+    if do == "watch the screen":                              # only the user switches on what watches them, in their own words
+        from ..core import trust
+        said = trust.words(ctx)
+        if not re.search(r"\b(watch|read|observe|look at|keep an eye on)\w*\b.{0,40}\b(screen|laptop|work)", said, re.I | re.S) or re.search(r"\b(don'?t|do not|stop|never|quit|no longer)\b", said, re.I):
+            return "Not switched on: reading along on the screen needs the user's own words. Tell them to say \"watch my screen\" if they want it."
     if he.form != "man" and do not in ("orb", "figure", "leave me alone", "stop watching the screen", "watch the screen"):
         he.heard(_BODY["figure"])
     from .. import orders
@@ -74,56 +81,65 @@ def my_body(ctx, do: str, for_minutes: float = 0):
 
 def _skill_preview(a, ctx):
     return (f"Junior wants to add a new skill '{a.get('name')}': {a.get('description')}\n"
-            f"--- code ---\n{a.get('code', '')}\n--- end ---\nSave and enable this skill?")
+            f"--- code ---\n{a.get('code', '')}\n--- end ---\nTry it out with {str(a.get('test') or 'no arguments')[:200]}, and keep it if it works?")
 
 
 @tool("create_skill",
-      "Give yourself a new ability by writing a Python skill. code must define run(...) returning a string; its "
-      "keyword arguments must match parameters (a JSON-schema 'properties' object as a JSON string). Only standard "
-      "library and installed packages (install more with `install` first). Saved skills are kept in skills/ and load at every start.",
-      {"name": {"type": "string", "description": "snake_case"}, "description": {"type": "string"},
-       "parameters": {"type": "string", "description": 'JSON, e.g. {"city": {"type": "string"}}'},
+      "Give yourself a new ability by writing a REAL, working Python skill. code defines run(...), which does the whole job and RETURNS the result as text (print isn't seen). "
+      "It is tried out at once with `test`, and only kept if that gives a real result: no placeholders, no pretending. You are told what to repair when it doesn't work; repair it and call this again. "
+      "Installed packages may be used (install more with `install` first), and your own tools: import junior; junior.tool(\"web_search\", query=\"...\") gives that tool's text. "
+      "A skill runs when it is called and then ends: nothing that waits or listens in the background. The same name again = a new version.",
+      {"name": {"type": "string", "description": "snake_case"}, "description": {"type": "string", "description": "what it does and when to use it"},
+       "parameters": {"type": "string", "description": 'JSON, one entry for each argument of run, e.g. {"city": {"type": "string"}}; types: string, number, integer, boolean, array, object'},
        "code": {"type": "string"},
-       "ask_first": {"type": "boolean", "description": "True if running it should need the user's OK each time"}},
-      ["name", "description", "code"], confirm=_skill_preview, group="self")
-def create_skill(ctx, name: str, description: str, code: str, parameters: str = "{}", ask_first: bool = False):
+       "test": {"type": "string", "description": 'JSON with the arguments of a real, harmless example call, e.g. {"city": "Lagos"}'},
+       "expect": {"type": "string", "description": "a few words or a number that must be in the result of that call, when you know it for sure"},
+       "ask_first": {"type": "boolean", "description": "True if running it should need the user's OK each time (it deletes, sends, or changes settings)"}},
+      ["name", "description", "code", "parameters", "test"], confirm=_skill_preview, group="self")
+def create_skill(ctx, name: str, description: str, code: str, parameters: str = "{}", test: str = "{}", expect: str = "", ask_first: bool = False):
+    from .. import own_skills
     from ..skills import approve_own, load_skill
-    from .skill_scan import BAD, Report, scan_python
-    if not re.fullmatch(r"[a-z][a-z0-9_]{2,40}", name):
-        return "Error: name must be snake_case letters/numbers (3-40 chars)."
-    if name in TOOLS and TOOLS[name].source == "built-in":
-        return "Error: that name is taken by a built-in tool."
-    if name in TOOLS and TOOLS[name].source.startswith("github:"):
-        return "Error: that name is taken by a skill from GitHub; pick another one or remove that skill first."
-    try:
-        props = json.loads(parameters or "{}")
-    except json.JSONDecodeError as e:
-        return f"Error: parameters is not valid JSON: {e}"
-    if "def run" not in code:
-        return "Error: code must define a run(...) function."
-    try:
-        compile(code, name, "exec")
-    except SyntaxError as e:
-        return f"Error: syntax error in skill code: {e}"
-    # Security scan every self-authored skill before writing or loading it
-    rep = Report()
-    scan_python(code, f"{name}.py", rep)
-    bad = [f for f in rep.findings if f.level == BAD]
-    if bad:
-        reasons = "; ".join(f.say for f in bad[:4])
-        return f"Refused: skill code failed security scan ({reasons})."
-    spec = {"name": name, "description": description, "ask_first": bool(ask_first),
-            "parameters": {"type": "object", "properties": props, "required": []}}
+    why, params = own_skills.look(name, description, code, parameters)
+    args, wrong = own_skills.example(test, params) if not why else ({}, "")
+    if why or wrong:
+        return f"Error: not saved: {why or wrong}"
+    good, out = own_skills.prove(name, code, args, expect, ctx)
+    if not good:
+        return f"Error: not saved: {out}. Repair the code and call create_skill again."
+    spec = {"name": name, "description": description, "ask_first": bool(ask_first), "parameters": params}
     path = config.SKILLS / f"{name}.py"
+    old = path.read_text(encoding="utf-8") if path.is_file() else None
     path.write_text(f'"""Skill written by Junior on {datetime.date.today()}."""\n'
                     f"SPEC = {pprint.pformat(spec, sort_dicts=False)}\n\n{code.strip()}\n", encoding="utf-8")
     try:
         load_skill(path)
     except Exception as e:
-        path.unlink(missing_ok=True)
+        path.unlink(missing_ok=True) if old is None else path.write_text(old, encoding="utf-8")
         return f"Error: the skill didn't load ({e}); nothing was saved."
     approve_own(path)          # changed by anybody else after this, it isn't loaded
-    return f"Skill '{name}' saved to {path} and ready to use."
+    return (f"Skill '{name}' is saved and works: tried with {json.dumps(args, ensure_ascii=False)[:200]} it gave: {out[:600]}\n"
+            f"It is a tool of yours now, called {name}. If the user's request needs it, call it now with their own values; then tell them in one sentence what it can do.")
+
+
+@gate("create_skill")
+def _seen_before_asking(args: dict, ctx) -> str | None:
+    """What can be seen to be wrong with a skill is sent back before the user is bothered with a question."""
+    from .. import own_skills
+    name = str(args.get("name") or "")
+    if name in TOOLS and TOOLS[name].source == "built-in":
+        return "Error: that name is taken by a built-in tool. Use that tool, or pick another name."
+    if name in TOOLS and TOOLS[name].source.startswith("github:"):
+        return "Error: that name is taken by a skill from GitHub; pick another one or remove that skill first."
+    why, params = own_skills.look(name, str(args.get("description") or ""), str(args.get("code") or ""), args.get("parameters"))
+    if not why:
+        why = own_skills.example(args.get("test") or "{}", params)[1]
+    return f"Error: not saved: {why} Repair it and call create_skill again." if why else None
+
+
+@tool("remove_skill", "Remove a skill you wrote yourself (its file is kept aside).", {"name": {"type": "string"}}, ["name"], group="self")
+def remove_skill(ctx, name: str):
+    from .. import own_skills
+    return own_skills.remove(name)
 
 
 @tool("your_day", "What the user has been doing on this laptop, from your own record: day = the day in order with times and totals per "
@@ -159,11 +175,12 @@ def laptop_care(ctx, action: str = "report"):
     return care.round() if action == "now" else care.report()
 
 
-@tool("my_manner", "Change how YOU sound, address the user, or think, when they ask (also when their words came out garbled by speech-to-text: \"speak bridge ish\" = British). "
-      "accent: british, american, nigerian. call_them: sir, ma, boss, name. brain: a model's name, local, automatic. show: map = your live workflow / architecture / inner workings on the whole screen (\"show me your workflow\": never describe it in words instead).",
-      {"accent": {"type": "string", "enum": ["british", "american", "nigerian"]}, "call_them": {"type": "string"}, "brain": {"type": "string"}, "show": {"type": "string", "enum": ["map"]}}, group="self")
-def my_manner(ctx, accent: str = "", call_them: str = "", brain: str = "", show: str = ""):
-    from .. import instant, manners, mind
+@tool("my_manner", "Your own settings: change how YOU sound, address the user, listen, guard or think, when they ask, in whatever words (also when their words came out garbled by speech-to-text: \"speak bridge ish\" = British). "
+      "accent: british, american, nigerian. call_them: sir, ma, boss, name. brain: a model's name, local, automatic. needs_name: must they say your name before you listen? speak_typed: also say answers aloud when they type. "
+      "guard_quietly: true = on guard you make no noise at all, only take pictures and report later; false = warn and siren. show: map = your live workflow / architecture / inner workings on the whole screen (\"show me your workflow\": never describe it in words instead).",
+      {"accent": {"type": "string", "enum": ["british", "american", "nigerian"]}, "call_them": {"type": "string"}, "brain": {"type": "string"}, "needs_name": {"type": "boolean"}, "speak_typed": {"type": "boolean"}, "guard_quietly": {"type": "boolean"}, "live_voice": {"type": "string", "enum": ["fast", "own"], "description": "in live mode: fast = answers at once in the live model's voice; own = your usual voice, some seconds later"}, "show": {"type": "string", "enum": ["map"]}}, group="self")
+def my_manner(ctx, accent: str = "", call_them: str = "", brain: str = "", show: str = "", needs_name: bool | None = None, speak_typed: bool | None = None, guard_quietly: bool | None = None, live_voice: str = ""):
+    from .. import instant, lessons, manners, mind
     hud, said = ctx.extra.get("hud"), []
     if hud is None:
         return "Error: my voice and body aren't running."
@@ -175,6 +192,16 @@ def my_manner(ctx, accent: str = "", call_them: str = "", brain: str = "", show:
     if brain:
         said.append(mind.answer(hud, ctx.router, "go back to automatic" if brain.lower().startswith("auto") else "use your local brain" if brain.lower() in ("local", "offline") else
                                 f"switch your brain to {brain}", instant._model_name) or f"Error: I have no brain called {brain}.")
+    if needs_name is not None:
+        said.append(hud.set_needs_name(needs_name))
+    if speak_typed is not None:
+        said.append(hud.set_speak_typed(speak_typed))
+    if live_voice in ("fast", "own"):
+        hud._state_set("live_voice", live_voice)
+        said.append("In live mode I speak in my usual voice from the next time live mode starts, a few seconds later than the fast one." if live_voice == "own" else "In live mode I answer in the fast voice from the next time live mode starts.")
+    if guard_quietly is not None:                 # kept as a rule, so there is one place that says it (wishes.guard_quiet)
+        lessons.add("When you keep guard: make no noise, just take the person's picture and report to me when I'm back." if guard_quietly else "When you keep guard: warn them out loud and sound the siren.", source="told")
+        said.append("On guard I make no noise from now on: I take their picture and tell you when you're back." if guard_quietly else "On guard I warn out loud and sound the siren from now on.")
     if show:
         said.append(mind.answer(hud, ctx.router, "show me your architecture", instant._model_name) or "Error: the map didn't open.")
     return " ".join(said) or "Error: say what to change."

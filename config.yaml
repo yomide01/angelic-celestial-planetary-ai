@@ -193,8 +193,12 @@ safety:
   ask_before_installing: false      # winget / pip / npm installs
   # MT5 orders: see trading.execution below (off by default; when on, every order asks)
 
+privacy:
+  keep_days: 0         # clear finished tasks and the activity log after this many days, e.g. 90 (7 or more). 0 = keep them for ever
+
 # --- On screen: home screen, panel, angel and orb ----------------------------------------
 hud:
+  camera: 0                     # which camera he uses, if the laptop has several (0 = the first)
   hotkey: ctrl+alt+j            # opens / closes the typing panel (same as clicking the dot)
   voice_trigger: true           # hands-free: start any request with "Junior" ("Junior, open Chrome")
   trigger_model: tiny.en        # small offline model that listens for the name (on this laptop only)
@@ -237,6 +241,8 @@ hud:
     models: [gemini-4-live, gemini-live-1]   # tried in this order
     speed: fast                 # how the hand moves and types: deliberate, balanced or fast ("move slower" changes it too)
     end_of_speech_seconds: 0.55 # the pause after which he answers
+    voice: fast                 # fast = the live model's own voice, which comes with the answer; own = Junior's usual voice, a few seconds later
+    voice_name: Charon          # which of Google's voices: Charon, Orus, Puck, Fenrir, Kore, Aoede
     off_after_minutes: 10       # nothing said for this long: live mode ends by itself
   # Fish Audio's free voice model (s3-pro-free): more human. Speaks when FISH_API_KEY is in .env; otherwise, or when it fails, the voice above
   fish_voice: {on: true}
@@ -245,8 +251,9 @@ hud:
   initiative_a_day: 36          # at most this many remarks and thoughts of his own a day
   chat_every_minutes: 45        # after this long without a word he may start a conversation
   help_every_minutes: 12        # how often he asks himself whether he could do part of your work better or faster
-  watch_screen: true            # reads along on the screen (offline, kept in memory for half an hour, never private windows, chats or mail).
-                                # Online they go only to Groq for "can I help here?", and to the model that answers when you take up an offer or ask what he saw. Say "stop watching my screen" to switch it off
+  watch_screen: ask             # he may read along on the screen once you have said "watch my screen" (a sign at the top shows it; "stop watching my screen" ends it). false = never.
+                                # Read offline, kept in memory for half an hour, never private windows, chats or mail. Online the words go only to Groq for "can I help here?", and to the model that answers when you take up an offer or ask what he saw
+  never_read: []                # more programs or window titles he must not read, e.g. ["Excel", "Payroll"]
   guard_home: true              # minds his own folder: comes when you open it, takes fright when something in it changes (he never blocks anything)
   look_after_laptop: true       # twice a day, while you're away: old temporary files, protection, disk, crashes, start-up programs
   care_every_hours: 12
@@ -288,7 +295,4 @@ trading:
 browser:
   cookies: reject      # cookie banners are answered automatically: reject (privacy-friendly) or accept
   type_keys_up_to: 400 # text up to this long is typed key by key like a person; longer text is pasted
-  playwright: true     # Playwright attaches to Junior's browser (accessibility snapshot with refs, checked
-                       # actions). It opens a DevTools port on 127.0.0.1 only (a random free port) while the
-                       # browser runs; set false to turn that off (the browser keeps working the older way).
   captcha_wait: 300    # seconds to wait for you to complete a CAPTCHA Junior handed to you

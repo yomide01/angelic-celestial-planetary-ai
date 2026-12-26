@@ -13,7 +13,9 @@ action and key press in a trading terminal is checked here first. Refused:
     attaches Expert Advisors, which trade on their own);
   - dragging on a chart while positions or pending orders are open, or when that can't be checked (dragging
     their lines changes the trade);
-  - keys: F9 (new order), Alt+B (depth of market), Alt+T (one-click panel), Ctrl+E (algo trading), Ctrl+O.
+  - keys: F9 (new order), Alt+B (depth of market), Alt+T (one-click panel), Ctrl+E (algo trading), Ctrl+O;
+  - every click and nearly every key in a MetaTrader that isn't clearly in English. The names above are English, so
+    in another language "Verkaufen" would look harmless. Looking, scrolling and the `market` tool still work there.
 Placing orders stays with the trade_execute tool, which is off unless the user switches it on.
 """
 from __future__ import annotations
@@ -30,6 +32,13 @@ DENY_NAME = re.compile(r"\b(new order|buy|sell|close( by| all| position)?|modify
                        r"auto ?trading|depth of market|options|open an account|login|log in|password|deposit|"
                        r"withdraw|attach|expert|signal|subscribe|payment|trade|trading|order|position|stop loss|"
                        r"take profit|bulk|reverse)\b", re.I)
+# the same in other languages, for the terminals whose menus can't be read (TradingView, cTrader ...): a second net, never the only one
+DENY_FOREIGN = re.compile(r"\b(?:kaufen|verkaufen|neue order|acheter|vendre|ordres?|comprar|vender|[oó]rdene?s?|ordem|ordens|acquista(?:re)?|vendi|vendere|ordin[ei]|kup|sprzedaj|"
+                          r"zlecenie|satın al|satış|emir|kopen|verkopen|beli|jual|mua|bán|lệnh|купить|покупка|продать|продажа|ордер|закрыть)\b|"
+                          r"买入|卖出|買入|賣出|订单|訂單|平仓|平倉|買い|売り|注文|決済|매수|매도|주문|청산|شراء|بيع|ซื้อ|ขาย|खरीद|बेच", re.I)
+ENGLISH_MENUS = {"file", "view", "charts", "tools", "help"}       # all of these on the menu bar = it is in English
+LOOKING = ("scroll", "hover")
+VIEW_KEYS = {"esc", "alt+tab", "left", "right", "home", "end", "pageup", "pagedown", "pgup", "pgdn"}     # they close a box or move a chart, in any language
 DENY_DIALOG = re.compile(r"order|position|one[- ]?click|trade|trading|options|account|login|password|deposit|"
                          r"withdraw|depth of market|signal|market|payment|expert|algo|close|modify|confirm", re.I)
 DENY_KEYS = {"f9", "alt+b", "alt+t", "ctrl+e", "ctrl+o", "shift+f9", "ctrl+f9", "f10", "shift+f10", "apps", "alt+f4"}
@@ -130,6 +139,84 @@ def _uia_name(x: int, y: int) -> str:
         return ""
 
 
+def _main_window(top) -> int:
+    """The MetaTrader main window of the program this window belongs to (its boxes and menus are windows of their own). 0 = none found."""
+    if _class(top).startswith("MetaQuotes::MetaTrader"):
+        return int(top)
+    pid, found = wintypes.DWORD(), []
+    user32.GetWindowThreadProcessId(top, ctypes.byref(pid))
+
+    def each(h, _):
+        p = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(h, ctypes.byref(p))
+        if p.value == pid.value and _class(h).startswith("MetaQuotes::MetaTrader"):
+            found.append(int(h))
+        return True
+    if pid.value:
+        user32.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(each), 0)
+    return found[0] if found else 0
+
+
+def _menu_names(h) -> list[str]:
+    """What is written on a window's menu bar: from Windows itself, else from UI Automation. [] = it can't be read."""
+    u = ctypes.WinDLL("user32")                 # (its own copy: the shared one keeps its settings)
+    u.GetMenu.restype, u.GetMenu.argtypes = wintypes.HMENU, [wintypes.HWND]
+    u.GetMenuItemCount.argtypes = [wintypes.HMENU]
+    u.GetMenuStringW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT]
+    names, bar = [], u.GetMenu(h)
+    for i in range(max(0, u.GetMenuItemCount(bar)) if bar else 0):
+        b = ctypes.create_unicode_buffer(80)
+        u.GetMenuStringW(bar, i, b, 80, 0x400)  # MF_BYPOSITION
+        names.append(b.value)
+    names = [n.replace("&", "").split("\t")[0].strip() for n in names]
+    if len([n for n in names if n]) >= 3:
+        return [n for n in names if n]
+    from . import desktop
+
+    @desktop.on_uia_thread
+    def probe():
+        with desktop.uia() as auto:
+            level = [auto.ControlFromHandle(h)]
+            for _ in range(7):                  # the bar is near the top of the tree: level by level
+                below = []
+                for c in level:
+                    try:
+                        kids = c.GetChildren()
+                    except Exception:
+                        continue
+                    if c.ControlTypeName == "MenuBarControl":
+                        got = [(k.Name or "").replace("&", "").strip() for k in kids]
+                        if len([n for n in got if n]) >= 3:          # (the little System menu has one)
+                            return [n for n in got if n]
+                    below += kids
+                level = below[:400]
+        return []
+    try:
+        return probe() or []
+    except Exception:
+        return []
+
+
+_language: dict = {}             # main window -> (when it was looked at, its menu names, are they English?)
+
+
+def _not_english(top) -> str:
+    """"" when this MetaTrader is clearly in English, else why it isn't safe to click in. Unknown counts as not English."""
+    main = _main_window(top)
+    at, names, ok = _language.get(main, (0.0, [], False))
+    if not main or not ok and time.time() - at > 5 or time.time() - at > 600:     # (changing the language takes a restart: a new window)
+        names = _menu_names(main) if main else []
+        ok = ENGLISH_MENUS <= {n.lower() for n in names}
+        if len(_language) > 20:
+            _language.clear()
+        _language[main] = (time.time(), names, ok)
+    if ok:
+        return ""
+    return ((f"its menus aren't in English ({', '.join(names[:4])})" if names else "I couldn't read its menus, so I can't tell that it is in English") +
+            ", and I know the buy, sell and order buttons only by their English names. Nothing was pressed. Reading prices and analysing charts still works with "
+            "the `market` tool. To let me work in it by hand, the user can choose English in its View > Languages menu and restart it.")
+
+
 def _open_trades() -> int | None:
     """Open positions + pending orders (both have lines on the chart that a drag can move). None = can't tell."""
     if time.time() - _pos_cache["t"] < 5:
@@ -158,8 +245,12 @@ def check_point(action: str, x: int, y: int) -> str | None:
     if not app:
         return None
     refuse = f"Refused in {app} (real money): "
+    if app.startswith("MetaTrader") and action not in LOOKING:
+        foreign = _not_english(top)
+        if foreign:
+            return refuse + foreign
     name = _uia_name(x, y)
-    if name and DENY_NAME.search(name):
+    if name and (DENY_NAME.search(name) or DENY_FOREIGN.search(name)):
         return refuse + (f"that's '{name}', which places, closes or changes trades or trading settings. I only "
                          "analyse; orders go through trade_execute, which only the user can switch on.")
     top_cls, top_title = _class(top), _title(top)
@@ -184,8 +275,9 @@ def check_point(action: str, x: int, y: int) -> str | None:
         return refuse + "clicking/dragging in the Navigator can attach Expert Advisors (they trade by themselves)."
     if action in ("double_click", "right_click") and any(t.startswith("Market Watch") for t in titles):
         return refuse + ("clicking in Market Watch can open a new order. Open charts through the MT5 Python/chart API instead.")
-    if "AfxFrameOrView140su" in classes or any(re.match(r"^[A-Za-z0-9._#&+-]+,((M|H|D|W|MN)\d*|Daily|Weekly|Monthly)$", t) for t in titles):
-        view = chain[classes.index("AfxFrameOrView140su")] if "AfxFrameOrView140su" in classes else chain[0]
+    views = [c for c, k in zip(chain, classes, strict=True) if k.startswith("AfxFrameOrView")]            # (the number in it changes from build to build)
+    if views or any(re.match(r"^[A-Za-z0-9._#&+-]+,((M|H|D|W|MN)\d*|Daily|Weekly|Monthly)$", t) for t in titles):
+        view = views[0] if views else chain[0]
         left, top_y, _, _ = _rect(view)
         scale = _dpi_scale(top)
         if action not in ("scroll", "hover") and x - left < int(320 * scale) and y - top_y < int(115 * scale):
@@ -213,6 +305,10 @@ def check_keys(keys: str = "", text: str = "") -> str | None:
     if combo in DENY_KEYS or "f9" in parts or combo == "alt" or (combo.startswith("alt+") and combo not in ("alt+tab",)):
         return (f"Refused in {app} (real money): {combo} opens trading menus/dialogs (new order / depth of market / one-click "
                 "panel / algo trading / options).")
+    if app.startswith("MetaTrader") and (text or combo not in VIEW_KEYS):       # Enter in an order box places the order, whatever the box is called
+        foreign = _not_english(top)
+        if foreign:
+            return f"Refused in {app} (real money): " + foreign
     title = _title(top)
     if not _class(top).startswith("MetaQuotes::MetaTrader") and app in ("MetaTrader 5", "MetaTrader 4", "cTrader") and combo != "esc":
         if not title or DENY_DIALOG.search(title):

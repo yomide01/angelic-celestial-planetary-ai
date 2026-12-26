@@ -14,7 +14,6 @@ import time
 from pathlib import Path
 
 import httpx
-import openai
 
 from .brains import LEDGER, Brain, classify, is_free
 
@@ -168,11 +167,28 @@ class ModelWatcher:
             brain.client.chat.completions.create(
                 model=model_id, messages=[{"role": "user", "content": "Reply with: OK"}], max_tokens=32)
             return True, "ok"
-        except openai.APIError as e:
+        except Exception as e:
             kind, _, _ = classify(e)
-            if kind in ("rate_limit", "daily_quota", "network", "server", "slow"):
+            if kind in ("rate_limit", "daily_quota", "account_daily", "network", "server", "slow", "garbled"):
                 return True, kind  # it exists; it's just busy right now
             return False, kind
+
+    def check_key(self, brain: Brain) -> str:
+        """One real request with this key, and what came of it in words. (A provider's list of models is no proof: some show it to anybody.)"""
+        name = brain.provider.capitalize()
+        if str(brain.disabled or "").startswith("API key rejected"):
+            return f"{name}: the key was not accepted. Copy it again from their page"
+        if not brain.model:
+            return f"{name}: no model answered ({brain.disabled or 'try again later'})"
+        ok, kind = self.probe(brain, brain.model)
+        if kind == "auth":
+            brain.disabled = "API key rejected: check it"
+            return f"{name}: the key was not accepted. Copy it again from their page"
+        return (f"{name}: works" if kind == "ok" else
+                f"{name}: today's free allowance is used up, it works again tomorrow" if kind in ("daily_quota", "account_daily") else
+                f"{name}: the key is fine, but it is busy for a minute" if kind == "rate_limit" else
+                f"{name}: couldn't be reached, so the key isn't checked yet" if kind == "network" else
+                f"{name}: has trouble right now, so the key isn't checked yet" if ok else f"{name}: {brain.model} doesn't answer ({kind})")
 
     def openrouter_left(self, brains: list[Brain]):
         """OpenRouter says how many of the account's free requests are used today; asking isn't a model request."""
@@ -217,6 +233,9 @@ class ModelWatcher:
         try:
             models = self.list_models(brain)
         except Exception as e:
+            if classify(e)[0] == "auth":
+                brain.disabled = "API key rejected: check it"
+                return None
             if entry.get("model") and entry["model"] not in bad and same_cfg:       # (config.yaml names another one now: that one)
                 self._apply(brain, entry)
                 return brain.model
@@ -255,7 +274,7 @@ class ModelWatcher:
             if ok:
                 return self._pick(brain, entry, m)
             if why == "auth":
-                brain.disabled = "API key rejected: check it in .env"
+                brain.disabled = "API key rejected: check it"
                 return None
             bad[m["id"]] = now + BAD_FOR
         if current and current in by_id and current not in bad:

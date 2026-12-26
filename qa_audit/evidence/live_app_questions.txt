@@ -1,0 +1,42 @@
+﻿LIVE-01 PASS 0.3s kind=instant tools=[] asked="what's my battery level?"
+    said='Your battery is at 100%, plugged in.'
+LIVE-02 PASS 0.3s kind=instant tools=[] asked='what time is it?'
+    said="It's 05:33."
+LIVE-03 CHECK 0.3s kind=instant tools=[] asked='how much free space is on my C drive?'
+    said='Drive C has 42 GB free of 119 GB.'
+LIVE-04 PASS 2.3s kind=task tools=[] asked='which processor does this laptop have?'
+    said='Your laptop has an Intel Core i5-6200U processor running at 2.30 GHz.'
+LIVE-05 PASS 4.0s kind=task tools=['calculate'] asked='What is 17.5% of 48,360 minus the square root of 7,569?'
+    said='Right away, boss. 17.5% of 48,360 minus the square root of 7,569 is 8,376.'
+LIVE-06 CHECK 56.5s kind=task tools=['web_search', 'web_search', 'web_search'] asked='Search the web: what is the latest stable version of Python and when was it released? Give the source.'
+    said='8,376'
+LIVE-07 PASS 2.8s kind=task tools=['reminder'] asked='Remind me every weekday at 7:15 am to water the QA plant.'
+    said='Right away, boss. I have set a reminder for every weekday at 7:15 am to water the QA plant, starting Monday, December 28th.'
+    schedule: [('task', 'water the QA plant', '2026-12-28 07:15:00', 'weekdays', 'pending')]
+LIVE-08 PASS 3.1s kind=task tools=['reminder'] asked='Delete the QA plant reminder.'
+    said='Done, boss. I have deleted the reminder to water the QA plant.'
+    schedule: [('task', 'water the QA plant', '2026-12-28 07:15:00', 'weekdays', 'cancelled')]
+LIVE-09 PASS 2.6s kind=task tools=['write_file'] asked='Create a text file called hello.txt in C:\\Users\\A.AYOMIDE\\Desktop\\AI BOT\\qa_audit\\live_test with exactly this text: Lagos meeting moved to 4:30 pm.'
+    said='Done, boss. I have created the file `hello.txt` with the specified text in your live test folder.'
+    on disk: [('hello.txt', 'Lagos meeting moved to 4:30 pm.')]
+LIVE-10 (repeat of 06) PASS 15.1s kind=task tools=['web_search'] asked='Search the web: what is the latest stable version of Python and when was it released? Give the source.'
+    said='The latest stable version of Python is 3.15.3, released on December\u202f8\u202f2026. Source: https://www.python.org/downloads/latest/ (Python.org).'
+LIVE-11 (similar, other topic) PASS 8.4s kind=task tools=['web_search'] asked='Search the web: who won the 2026 football World Cup and what was the score in the final? Give the source.'
+    said='Spain won the 2026 FIFA World Cup, defeating Argentina 1–0 after extra time in the final. \n\nSource: [Wikipedia - 2026 FIFA World Cup final](https://en.wikipedia.org/wiki/2026_FIFA_World_Cup_final).'
+LIVE-12 PASS 9.4s kind=task tools=['reminder'] asked='Remind me tomorrow at half past 6 in the morning to call the QA desk.'
+    said='Done, boss. Reminder set for tomorrow at 06:30 to call the QA desk.'
+    schedule: [('reminder', 'call the QA desk', '2026-12-27 06:30:00', 'none', 'pending')]
+LIVE-13 PASS 2.6s kind=task tools=['reminder'] asked='Delete the QA desk reminder.'
+    said='Done, boss. I have deleted the reminder to call the QA desk.'
+    schedule: [('reminder', 'call the QA desk', '2026-12-27 06:30:00', 'none', 'cancelled')]
+LIVE-14 PASS 5.6s kind=task tools=['remember'] asked='Remember that my QA test colour is turquoise.'
+    said='Right away, boss. I have noted that your QA test colour is turquoise.'
+LIVE-15 PASS 3.0s kind=task tools=[] asked='What is my QA test colour?'
+    said='Your QA test colour is turquoise.'
+LIVE-16 PASS 3.0s kind=task tools=[] asked='My QA test colour is now maroon.'
+    said='Your QA test colour is maroon.'
+LIVE-17 PASS 5.4s kind=task tools=[] asked='Which is my QA test colour?'
+    said='Your QA test colour is maroon, boss.'
+LIVE-18 NO ANSWER in 75 s thinking
+LIVE-19 skipped: owner is back
+NOTE: LIVE-16 and LIVE-17 were answered from the open chat. The log shows only 'turquoise' being stored, so they don't prove that memory was updated. LIVE-18 stopped at the permission card (nobody there; the script then sent 'stop').

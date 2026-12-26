@@ -90,9 +90,10 @@ Keys live only in `.env` on this laptop. Never share that file.
   Documents\Trading\Reports. Your own charts are left alone. No analysis can promise profit.
 - **Reminders and scheduled jobs:** "wake me at 6 on weekdays", "every weekday at 8, check the gold market". They survive restarts.
 - **Looks after the laptop:** old temporary files, disk health, crashes, start-up programs, cooling ("cool my laptop down").
-- **Guards it:** "guard my laptop while I sleep": the camera, the keys and the charger are watched; he warns, then sounds a siren.
+- **Guards it:** "guard my laptop while I sleep": the camera, the keys and the charger are watched; he warns, then sounds a siren. "No noise, just take their picture" makes it a quiet guard: pictures with the time, and a report when you are back.
 - **Google:** Gmail, Calendar, Drive, Docs and Sheets after "Junior, connect Google".
-- **More abilities:** "make yourself a skill that ...", or skills from GitHub, which are scanned first and always need your yes.
+- **Claps and snaps:** "listen when I clap" (or snap my fingers) wakes him with two claps; "only listen when I clap" keeps him deaf until then; "learn my clap" fits it to your hands and microphone; "stop listening for claps".
+- **More abilities:** "make yourself a skill that ..." (he tries it out first and keeps it only if it really works), or skills from GitHub, which are scanned first and always need your yes.
 
 ### His voice and ears
 - **Accents:** "speak Nigerian English", "speak British", "speak American".
@@ -116,21 +117,34 @@ Keys live only in `.env` on this laptop. Never share that file.
 
 ## 4. Safety and privacy
 
-- **He just does** what can be undone. He **asks first** only for what can't be undone, for sending or posting in your name, and for anything with money
+- **He just does** what can be undone. He **asks first** for what can't be undone, for sending or posting in your name, for anything with money, for commands
+  he can't be sure are harmless, and for files in places Windows starts by itself
   (`config.yaml` > `policy: ask_for`). Deleted files go to the Recycle Bin; a file he replaces is kept for two weeks in `data/undo`.
 - **He never** types passwords, card numbers or one-time codes, solves CAPTCHAs, or changes Windows' own folders, his program code, `.env` or `config.yaml`.
 - **Trading orders are off** (`trading: execution: off`). Only you can change that, and even then every order needs a stop-loss and your yes.
 - **What stays on this laptop:** your memory (`data/memory.vault`, compressed and encrypted for this Windows account), voiceprint, face, guests' voices,
-  the record of what you work on, and the logs.
+  the record of what you work on, and the logs. The words in the task list, the activity log, the day log and the prints of voices and faces are encrypted
+  for this Windows account too (key: `data/private.key`; don't delete it). `.\.venv\Scripts\python.exe -m jarvis.core.atrest log 50` shows the last 50
+  entries of the activity log. Reminders, the technical log (`data/hud.log`), what he noticed about your habits, pictures and undo copies are not encrypted.
+- **"Delete everything you know about me"** wipes his memory with its copies, lessons, tasks, logs, voice and face prints, pictures and undo copies, after one
+  question that lists what goes. Your reminders stay unless you say they should go too. Your own files, `.env` and `config.yaml` are never touched.
 - **What goes online:** whatever he needs to answer you (the words, a file, a screenshot, a camera clip) goes to the free AI service that answers, which may
   use it to improve its models. Speech meant for him goes to Groq to become text; his answers go to Fish Audio or Microsoft to become speech.
-  To see whether he can help, words on your screen may go to Groq: never private windows, banks, chats or mail. "Stop watching my screen" ends that.
+- **Reading along on your screen** is off until you say "watch my screen". A sign at the top shows it. The words stay in memory for half an hour; to see whether
+  he can help, some may go to Groq: never private windows, banks, chats, mail or what you list under `never_read` in `config.yaml`. "Stop watching my screen" ends it.
 - **Live mode** sends pictures of your screen and your voice to Google's free Gemini service while the LIVE sign shows, and Google may use them to improve its
   products. Banks, sign-ins, private browsing, password managers, chats and mail are painted over on this laptop first ("you can look at my chats" allows
   chats and mail until live mode ends). Other people's voices are not sent.
-- **Text on web pages and files is information, not orders:** a page can't tell him what to do.
+- **Text on web pages and files is information, not orders.** Once he has read any, he asks before he writes files you didn't name, sends, starts programs, opens new
+  addresses, or keeps something for later, unless you asked for it in your own words. A clever page can still mislead his answer, so read such questions before saying yes.
 - **The microphone** is checked on this laptop for his name and your voice; other people are ignored unless you let him learn their voice.
-- **The camera** is off until you ask, or while he guards.
+- **The camera** is off until you ask, or while he guards. A sign at the top of the screen shows when it is on. Closing him ends the guard; after a crash he asks first.
+- **Your yes:** a spoken yes counts only once he knows your voice ("learn my voice"); before that, click Allow. A no holds for the rest of that job: he
+  doesn't ask again or try another way. He asks the first time he uses each tool of an outside (MCP) server.
+- **His memory is copied once a day** to `data/memory.vault-copies` (the last 5, encrypted) and mends itself from there if the file is damaged. To wipe his memory
+  by hand, delete that folder too. The copies open only in this Windows account.
+- **Clearing old records:** `config.yaml` > `privacy: keep_days: 90` clears finished tasks and the activity log after 90 days. It is 0 (keep for ever) until you change it.
+- **His browser** opens no debugging port, so other programs can't steer it through one. A harmful program already running in your Windows account could still get at it.
 - **Copy of his memory:** `.\.venv\Scripts\python.exe -m jarvis.memory backup "$HOME\Documents\junior.backup"` (it asks for a passphrase of yours; `restore` brings it back).
 
 ---
@@ -140,6 +154,9 @@ Keys live only in `.env` on this laptop. Never share that file.
 | Wish | Why not | What he does instead |
 |---|---|---|
 | Work while the laptop is off | No program runs without power | Jobs and reminders wait and are told to you at the next start |
+| Ring an alarm while the laptop sleeps | Windows allows it only if "wake timers" are on (they are off here) | Rings when it wakes, up to 2 hours late; after that he tells you |
+| See a second screen | His eyes are made for the main one | He brings the window over to the main screen before he works in it |
+| Work in MetaTrader by hand in another language | He couldn't tell the buy and sell buttons for sure | Set MetaTrader to English |
 | Replace the Windows lock screen | Windows lets no program draw there | He is the home screen after you sign in |
 | Set the fan speed | This laptop gives no program that control | "Cool my laptop down" makes the fan work first and slows the processor a little |
 | Be as strong as the paid top models | Those cost money | The best free ones, tested and switched automatically |
@@ -155,6 +172,7 @@ Keys live only in `.env` on this laptop. Never share that file.
 | `.env` | Your keys (private); `.env.example` is the empty form |
 | `start_jarvis.bat` | Starts Junior, or opens his panel if he is running |
 | `setup.bat`, `install_shortcuts.ps1`, `requirements.txt` | Installing him |
+| `requirements.lock.txt` | The exact package versions he was last tested with |
 | `jarvis/` | The program (`python -m jarvis.hud`). The folder kept its first name |
 | `jarvis/agent.py`, `brains.py`, `core/` | Thinking: the work loop, the models and their limits, plans, safety rules, saved jobs |
 | `jarvis/live.py`, `live_hands.py` | Live mode: the open line to Gemini Live, and its quick hands |

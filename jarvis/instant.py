@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime
 import re
+import threading
 
 from . import festive
 
@@ -227,7 +228,10 @@ def _stop_watch(run, m):
 
 
 def _guard(run, m):
-    """"Keep watch of my laptop while I sleep, sound me if anyone comes": he stands guard (guard.py)."""
+    """"Keep watch of my laptop while I sleep, sound me if anyone comes": he stands guard (guard.py), with or without noise as they say it."""
+    from . import wishes
+    if [h for h in wishes.binding(run.text) if wishes.noise(h) is None and not re.search(r"\b(?:pictures?|photos?|tell|report|snap|image)\b", h, re.I)]:
+        return None                                    # a condition I don't know here: that needs thinking
     from .core import when
     from . import everyday
     due = everyday.wake_time(run.text)                 # "wake me at 12:20 and keep watch till then": two orders, and both are carried out
@@ -401,8 +405,20 @@ def _bright(action):
     return go
 
 
+def _any_sound() -> bool:
+    """Does the laptop make a sound now? (Windows' sound meter wants a thread of its own.)"""
+    from .live import _sounding
+    got = []
+    t = threading.Thread(target=lambda: got.append(_sounding()), name="sound-meter", daemon=True)
+    t.start()
+    t.join(3)
+    return got[0] if got else True
+
+
 def _media(action, said):
     def go(run, m):
+        if action == "play_pause" and m.group(0).lower().startswith("pause") and not _any_sound():       # one key for both: in silence it would START the music
+            return "Nothing is playing now."
         out = run("pc_settings", {"what": "media", "action": action})
         return said if out.startswith("Pressed") else None
     return go
@@ -492,10 +508,9 @@ def _move_last(run, m):
     item = _last_set(run, 900)
     if item is None or item["kind"] == "timer":
         return None
-    out = run("reminder", {"action": "add", "kind": item["kind"], "when": m.group("t").strip(), "text": item["text"], "repeat": item["repeat"] or "none"})
-    if not out.startswith("Set:"):
+    out = run("reminder", {"action": "change", "id": item["id"], "when": m.group("t").strip()})
+    if not out.startswith("Changed:"):
         return None
-    run("reminder", {"action": "cancel", "id": item["id"]})
     at = re.search(rf"{item['kind']} (.+?): ", out)
     return f"Changed: {'the alarm rings' if item['kind'] == 'alarm' else 'I will remind you'} {at.group(1) if at else 'then'}."
 
@@ -595,7 +610,17 @@ def _home_screen(run, m):
 
 
 _HOME = r"(?:home ?screen|home ?page|desktop(?: ?screen)?)"
+def _forget(run, m):
+    """"Forget everything about Ada", "forget my test colour": done, not only said (he asks first, forget() sees to that)."""
+    out = run("forget", {"about": m.group("what") or m.group("what2")})
+    if out.startswith("Forgotten"):
+        return "Done. That's gone from my memory for good."
+    return "I had nothing about that in my memory." if out.startswith("There was nothing") else "Okay, I've kept it." if "said no" in out else None
+
+
 RULES: list[tuple[str, object]] = [
+    (r"forget (?:everything|all|anything|whatever)(?: that)?(?: you (?:know|have|remember|saved|kept)| i (?:told you|said)| we said)? about (?!(?:me|myself|us|it|this|that|them)$)(?P<what>[\w' -]{2,60})|"
+     r"forget (?=my )(?!.*\b(?:alarm|reminder|timer|appointment|meeting|last|previous|earlier|password|request|order|question|and|but|if|when|because)s?\b)(?P<what2>my(?: [\w'-]+){1,5})", _forget),
     (rf"(?P<off>(?:bring|give|put|get|take)(?: me)? (?:back )?(?:to )?(?:my |the )?(?:normal |old |usual |real |original |windows )*{_HOME}(?: back)?|(?:restore|go back to|return to|switch back to) (?:my |the )?(?:normal |old |usual |real |original |windows )*{_HOME}|"
      rf"(?:stop being|leave|exit|turn off|switch off|remove|close) (?:my |the |your )?{_HOME}(?: mode)?)|"
      rf"(?:(?:replace|take over|be|become|act (?:as|like)|(?:turn|make|change)(?: yourself| urself)?(?: into)?|use yourself as|switch to|turn on|start|open|show(?: me)?)(?: to)? (?:my |the |your )?(?:whole |entire |new )?home ?screen(?: mode)?|replace (?:my |the )(?:whole |entire )?desktop|home ?screen mode)"

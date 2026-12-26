@@ -86,6 +86,30 @@ class Reference:
         return out
 
 
+class Feed:
+    """Sound that is still arriving (live mode's own voice): add() as it comes, end() after the last of it."""
+    def __init__(self, sr: int = 24000):
+        self.sr, self.ended = sr, False
+        self.x, self.near = np.zeros((0, 1), np.float32), np.zeros(0, np.float32)
+        self.words = ""                             # what is being said, as far as it is known
+        self._rest = np.zeros(0, np.int16)
+
+    def add(self, pcm: np.ndarray):
+        pcm = np.concatenate([self._rest, pcm])
+        n = len(pcm) // 480 * 480                   # whole steps for the ears' 16 kHz as well
+        pcm, self._rest = pcm[:n], pcm[n:]
+        if n:
+            self.near = np.concatenate([self.near, to16k(pcm, self.sr)])        # (the ears' part first: the player looks at x)
+            self.x = np.concatenate([self.x, (pcm.astype(np.float32) / 32768)[:, None]])
+
+    def end(self):
+        self.ended = True
+
+    @property
+    def seconds(self) -> float:
+        return len(self.x) / self.sr
+
+
 class Player:
     """Plays a ready sound. duck(True): clearly quieter at once, the words run on; pause(): silent, and resume() goes on from there."""
     LOW = 0.4
@@ -109,14 +133,23 @@ class Player:
 
     def source(self, pcm: np.ndarray, sr: int):
         """fill(out) puts the next samples into `out` and returns False after the last one (apart from play, so tests need no sound card)."""
-        x = np.asarray(pcm)
-        x = x.astype(np.float32) / (32768.0 if x.dtype == np.int16 else 1.0)
-        x = x.reshape(len(x), -1)
-        near = to16k(pcm, sr)
+        feed = pcm if isinstance(pcm, Feed) else None
+        if feed is None:
+            x = np.asarray(pcm)
+            x = x.astype(np.float32) / (32768.0 if x.dtype == np.int16 else 1.0)
+            x = x.reshape(len(x), -1)
+            near = to16k(pcm, sr)
+        else:
+            x, near = feed.x, feed.near
         step = 1.0 / max(1, int(self.RAMP * sr))
         st = {"at": 0, "level": 0.0 if self.held else self.gain, "out": 0, "ref": 0}
 
         def fill(out: np.ndarray) -> bool:
+            nonlocal x, near
+            last = feed is None or feed.ended
+            if feed is not None:
+                x = feed.x
+                near = feed.near
             n, at = len(out), st["at"]
             want = 0.0 if self.held else self.gain
             was = st["level"]
@@ -141,9 +174,43 @@ class Player:
                 heard[:len(part)] = part * np.interp(np.arange(len(part)) * (sr / SR), np.arange(k), g[:k]) if was != want else part * was
             self.reference.write(heard)
             st["at"] = at + k
-            return st["at"] < len(x)
+            return st["at"] < len(x) or not last
         fill.state = st
         return fill
+
+    def play_feed(self, feed: Feed, stop: threading.Event, on_level=lambda v: None):
+        """As play(), for sound that is still coming in: starts at once and waits, silent, when the next piece is late."""
+        import sounddevice as sd
+        fill, done, first, late = self.source(feed, feed.sr), threading.Event(), [True], time.time()
+
+        def cb(out, n, t, status):
+            if first[0]:
+                first[0] = False
+                ahead = t.outputBufferDacTime - t.currentTime
+                self.reference.begin(time.perf_counter() + (ahead if 0 < ahead < 1 else 0.1))
+            if stop.is_set():
+                out[:] = 0
+                raise sd.CallbackAbort
+            if not fill(out):
+                raise sd.CallbackStop
+        self.playing = True
+        hop = feed.sr // 20
+        try:
+            with sd.OutputStream(samplerate=feed.sr, channels=1, dtype="float32", latency=self.latency, callback=cb, finished_callback=done.set) as out:
+                while not stop.is_set() and not done.is_set():
+                    at = fill.state["at"]
+                    part = feed.x[at:at + hop]
+                    on_level(0.0 if self.held or not len(part) else float(np.clip(np.sqrt(np.sqrt(np.mean(part ** 2)) / 0.2), 0, 1)) * (0.3 if self.gain < 1 else 1.0))
+                    late = time.time() if len(part) or self.held else late
+                    if time.time() - late > 6:                  # the line broke in the middle of it
+                        break
+                    if self.held and time.perf_counter() - self.held_at > 6:
+                        self.resume()
+                    done.wait(0.05)
+                if stop.is_set():
+                    out.abort()
+        finally:
+            self.playing = False
 
     def play(self, pcm: np.ndarray, sr: int, stop: threading.Event, on_level=lambda v: None):
         """Blocking, until its end or `stop`. The loudness goes to on_level about 20 times a second."""

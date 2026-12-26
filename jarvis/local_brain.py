@@ -116,6 +116,7 @@ class LocalBrain:
         self._http: httpx.Client | None = None
         self.stop_at = 0.0
         self.busy = False
+        self.on_text = None                    # gets the answer so far while it is being written (brains.Drafts)
 
     @staticmethod
     def _path(p: str) -> Path:
@@ -377,6 +378,8 @@ class LocalBrain:
                     last = json.loads(row[6:])
                     text += last.get("content") or ""
                     ids += last.get("tokens") or []
+                    if self.on_text is not None:
+                        self.on_text(text)
         return {**last, "content": text, "tokens": ids}
 
     def _answer(self, body: dict, cancel: threading.Event | None) -> dict:
@@ -394,7 +397,7 @@ class LocalBrain:
                 raise LocalUnavailable("I stopped")
 
     def complete(self, messages: list, tools: list | None, max_tokens: int | None = None,
-                 cancel: threading.Event | None = None):
+                 cancel: threading.Event | None = None, on_text=None):
         """One reply. Raises LocalUnavailable with a message for the user if it can't.
         A user message may carry "ask" (the bare request: then it is first tried without the model), "plain" (no tool fits) and
         "more" (names of local_tools.MORE that this request may need besides the everyday ones)."""
@@ -409,7 +412,7 @@ class LocalBrain:
                     self.preload(system, tools)              # the next one may need it
                 return quick
         with self._lock:
-            self.busy = True
+            self.busy, self.on_text = True, on_text
             try:
                 self.start(cancel)
                 fresh = not any(m["role"] == "tool" for m in messages)

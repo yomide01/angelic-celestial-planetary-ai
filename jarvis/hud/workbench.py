@@ -64,6 +64,18 @@ def inside(project: str, rel: str, writing: bool = False) -> Path:
     return real
 
 
+def empty_folders(root: Path, limit: int = 500) -> list[str]:
+    """Folders with nothing in them (a file list alone wouldn't show them)."""
+    out = []
+    for here, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP]
+        if not dirs and not files and Path(here) != root:
+            out.append(os.path.relpath(here, root).replace("\\", "/"))
+            if len(out) >= limit:
+                break
+    return out
+
+
 def walk(root: Path, limit: int = MAX_FILES) -> tuple[list[str], bool]:
     """The project's files (relative, with /), folders that hold only generated things left out."""
     out: list[str] = []
@@ -151,7 +163,8 @@ class Workbench:
                 except (OSError, Outside):
                     continue
         names = [n for _, n in sorted(found, reverse=True)][:100]
-        return {"projects": names, "project": now.name if now and now.name in names else ""}
+        return {"projects": names, "project": now.name if now and now.name in names else "",
+                "coder": self.ctx.extra.get("coder") or ""}
 
     @answer
     def choose(self, project):
@@ -161,7 +174,7 @@ class Workbench:
     def tree(self, project):
         root = root_of(project)
         files, more = walk(root)
-        return {"files": files, "more": more, "branch": self.branch(root)}
+        return {"files": files, "empty": empty_folders(root), "more": more, "branch": self.branch(root)}
 
     @staticmethod
     def branch(root: Path) -> str:
@@ -225,6 +238,67 @@ class Workbench:
             raise Outside("There's already something with that name.")
         self._write(p, b"")
         self._mine(root_of(project).name, p.relative_to(root_of(project)).as_posix(), None, b"", p)
+
+    @answer
+    def new_folder(self, project, rel):
+        p = inside(project, rel, writing=True)
+        if p.exists():
+            raise Outside("There's already something with that name.")
+        p.mkdir(parents=True)
+
+    @answer
+    def rename(self, project, rel, to):
+        """Give a file or folder another name or place inside the project. Never over something that is there."""
+        root, p, q = root_of(project), inside(project, rel, writing=True), inside(project, to, writing=True)
+        if not p.exists():
+            raise Outside("It isn't there any more.")
+        if q.exists() and not (p.parent == q.parent and p.name.lower() == q.name.lower()):       # (only big and small letters: allowed)
+            raise Outside("There's already something with that name.")
+        if p in q.parents:
+            raise Outside("A folder can't go inside itself.")
+        q.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(p, q)
+        self._moved(root.name, rel, q.relative_to(root).as_posix())
+        return {"path": q.relative_to(root).as_posix()}
+
+    @answer
+    def delete(self, project, rel):
+        """To the Recycle Bin, never for good."""
+        from send2trash import send2trash
+        p = inside(project, rel, writing=True)
+        if not p.exists():
+            raise Outside("It isn't there any more.")
+        try:
+            send2trash(str(p))
+        except OSError:
+            raise Outside("Windows wouldn't move it to the Recycle Bin (it may be open in a program). Nothing was deleted.") from None
+        if p.exists():
+            raise Outside("Windows didn't move it to the Recycle Bin.")
+        self._moved(root_of(project).name, rel, "")
+
+    def _moved(self, project: str, old: str, new: str):
+        """The user renamed or deleted this: that isn't Junior's change."""
+        old = old.replace("\\", "/")
+        with self._lock:
+            for key in [k for k in self._before if k[0] == project and (k[1] == old or k[1].startswith(old + "/"))]:
+                was = self._before.pop(key)
+                self._seen.pop(key, None)
+                if new:
+                    self._before[(project, new + key[1][len(old):])] = was
+            if new and project in self._whole:
+                root = root_of(project)
+                known = {k[1] for k in self._before if k[0] == project}
+                self._whole[project] |= {f for f in walk(root)[0] if (f == new or f.startswith(new + "/")) and f not in known}
+
+    @answer
+    def coder(self, who):
+        """Who writes the code: "junior" (his own edits), "opencode" (the big coder) or "" (he chooses by the size of the job)."""
+        if who not in ("", "junior", "opencode"):
+            raise Outside("I don't know that coder.")
+        from ..tools.code_agent import opencode_exe
+        if who == "opencode" and not opencode_exe():
+            raise Outside("OpenCode isn't installed on this laptop, so Junior writes the code himself.")
+        self.ctx.extra["coder"] = who
 
     @answer
     def search(self, project, query, case=False, word=False):
@@ -542,7 +616,7 @@ class Workbench:
         if shell.refuse:
             raise Outside(shell.refuse)
         d = policy.decide("code_run", {"project": root.name, "command": command}, self.ctx.cfg)
-        if d.ask and not self.ask(d.ask):
+        if d.ask and d.tier != "unclear" and not self.ask(d.ask):        # (the user typed it themselves: only what destroys or publishes is asked again)
             self._audit(root, command, "the user said no", "denied", d.tier)
             return {"denied": True}
         with self._lock:
