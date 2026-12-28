@@ -21,12 +21,12 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Angelic Celestial Planetary AI Setup")]
 [assembly: AssemblyProduct("Angelic Celestial Planetary AI")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 
 static class Work
 {
-    public const string Product = "Angelic Celestial Planetary AI", Version = "1.0.0", Mark = "angelic.installed";
+    public const string Product = "Angelic Celestial Planetary AI", Version = "1.0.1", Mark = "angelic.installed";
     const string Uv = "https://github.com/astral-sh/uv/releases/download/0.14.0/uv-x86_64-pc-windows-msvc.zip";
     const string UvSha = "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f";
     const string ListKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AngelicAI";

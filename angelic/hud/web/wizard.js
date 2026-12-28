@@ -4,7 +4,14 @@ const core = new Core($('core'));
 const A = { assistant: '', user: '', gender: '', call: '', models: {}, use: { brain: '', eyes: '', ears: '', voice: '', songs: '' }, local: 'none', voice: 'male', accent: 'british', coder: '', allowed: {} };
 const L = { q: '', cost: '', open: new Set() };          // the list of services: what is searched, which are ticked
 let D = null, pc = null, at = 0, works = {}, ended = false;
-const ask = (what, ...a) => (api() && api()[what] ? api()[what](...a) : Promise.resolve(DEMO[what] ? DEMO[what](...a) : null));
+// inside the app the bridge to Python appears a moment after the page: wait for it, and use the made-up answers only in an ordinary browser
+const inApp = () => !!(window.chrome && window.chrome.webview) || !!window.pywebview;
+const bridge = new Promise((done) => {
+  if (api() && api().begin) return done();
+  addEventListener('pywebviewready', () => done(), { once: true });
+  setTimeout(() => { if (!inApp()) done(); }, 1500);
+});
+const ask = async (what, ...a) => { await bridge; return api() && api()[what] ? api()[what](...a) : (DEMO[what] ? DEMO[what](...a) : null); };
 const page = (...kids) => { $('page').replaceChildren(...kids.filter(Boolean)); $('page').scrollTop = 0; };
 
 // ── small sounds, made here (after the first click; the button at the bottom silences them) ──
@@ -31,7 +38,7 @@ place(true);
   .forEach(([a, b], i) => $('boot').append(el('li', { style: `animation-delay:${0.5 + i * 0.33}s` }, `${a} `.padEnd(20, '.') + ' ', el('b', null, String(b)))));
 
 const field = (label, key, hint, max = 24) => {
-  const i = el('input', { type: 'text', value: A[key], maxlength: max, autocomplete: 'off', spellcheck: 'false', oninput: () => { A[key] = i.value; if (key === 'assistant') named(); } });
+  const i = el('input', { type: 'text', value: A[key], maxlength: max, autocomplete: 'off', spellcheck: 'false', oninput: () => { A[key] = i.value; if (key === 'assistant') showName(); } });
   return el('label.field', null, el('span', null, label), i, hint ? el('small', null, hint) : null);
 };
 const pick = (key, options, then) => {
@@ -40,7 +47,7 @@ const pick = (key, options, then) => {
   return box;
 };
 const option = (name, value, title, text, note, checked, onpick, type = 'radio') => el('label.opt', null, el('input', { type, name, value, checked, onchange: (e) => onpick(e.target.checked) }), el('div', null, title, el('small', null, text)), note ? el('em', null, note) : el('span'));
-const named = () => { $('who').textContent = A.assistant || 'Angelic'; };
+const showName = () => { $('who').textContent = A.assistant || 'Angelic'; };
 const list = (x) => x.filter(Boolean).join(', ');
 
 // ── the pages ──
@@ -57,8 +64,9 @@ const PAGES = [
   }],
   ['This computer', async () => {
     page(el('h2', null, 'Scanning this computer'), el('p', null, 'What it has decides what works best. Nothing of this leaves it.'));
-    core.scan = 1; core.want = 0.9; if (!pc) { const [r] = await Promise.all([ask('scan'), new Promise((r) => setTimeout(r, 1600))]); pc = r; } core.scan = 0; core.want = 0.35; Tone.good();
+    core.scan = 1; core.want = 0.9; if (!pc) { const [r] = await Promise.all([ask('scan').catch(() => null), new Promise((r) => setTimeout(r, 1600))]); pc = r; } core.scan = 0; core.want = 0.35; Tone.good();
     if (PAGES[at][0] !== 'This computer') return;
+    if (!pc) { page(el('h2', null, 'The scan did not work'), el('p', null, 'This does not stop the setup. Press Continue.')); return; }
     const g = pc.gpus.map(([n, m]) => (m ? `${n} (${m} GB)` : n)).join(', ') || 'not found', yes = (b, no) => (b ? 'found' : no);
     page(el('h2', null, 'Scan complete'), el('p', null, 'What it has decides what works best. Nothing of this leaves it.'),
       el('dl', null, ...[['Windows', pc.windows], ['Processor', `${pc.cpu}, ${pc.cores} cores`], ['Memory', `${pc.ram} GB`], ['Graphics', g], ['Free space', `${pc.disk} GB`], ['Screen', pc.screen.join(' \u00d7 ')],
@@ -100,7 +108,10 @@ const PAGES = [
   ['Ready', () => {
     page(el('h2', null, 'Bringing it to life'), el('p', null, 'The last parts are being fetched. This depends on your internet; you can leave the window open and do something else.'),
       el('div.bar', null, el('i', { id: 'bar' })), el('p', { id: 'doing' }, 'Starting'), el('ul', { id: 'log' }), el('p.no', { id: 'trouble' }));
-    $('back').hidden = true; next('Start without waiting'); core.want = 1; ask('finish', A); follow();
+    $('back').hidden = true; next('Start without waiting'); core.want = 1;
+    ask('finish', A).then(follow, (e) => {          // not saved: say so and let them go back and try again
+      $('trouble').textContent = `Your choices could not be saved (${(e && e.message) || e}). Press Back, then Finish to try again.`; $('doing').textContent = 'Stopped'; $('back').hidden = false; $('next').disabled = true;
+    });
   }],
 ];
 
@@ -167,7 +178,7 @@ async function follow() {
 async function quiet() { while (at < PAGES.length - 1) { const p = await ask('progress'); if (p && !document.body.classList.contains('intro')) $('fetch').textContent = p.at && p.done < 1 ? `Fetching ${p.at.toLowerCase()} \u00b7 ${Math.round(p.done * 100)}%` : ''; await new Promise((r) => setTimeout(r, 900)); } $('fetch').textContent = ''; }
 function go(n) {
   at = n; $('steps').replaceChildren(...PAGES.map(([t], i) => el(i === n ? 'li.on' : i < n ? 'li.was' : 'li', { 'aria-current': i === n ? 'step' : null, title: t }, t)));
-  $('back').hidden = n === 0; next(n === PAGES.length - 2 ? 'Finish' : 'Continue'); core.done = n / (PAGES.length - 1); core.pulse(); Tone.step(); PAGES[n][1]();
+  $('back').hidden = n === 0; $('next').disabled = false; next(n === PAGES.length - 2 ? 'Finish' : 'Continue'); core.done = n / (PAGES.length - 1); core.pulse(); Tone.step(); PAGES[n][1]();
 }
 $('back').onclick = () => go(at - 1);
 $('next').onclick = async () => {
@@ -176,10 +187,17 @@ $('next').onclick = async () => {
   go(at + 1);
 };
 $('begin').onclick = async () => {
-  $('begin').disabled = true; try { Tone.ctx = new AudioContext(); } catch (e) { Tone.on = false; } Tone.wake(); core.want = 1; if (!D) D = await ask('begin');
+  $('begin').disabled = true; try { Tone.ctx = new AudioContext(); } catch (e) { Tone.on = false; } Tone.wake(); core.want = 1;
+  try {
+    if (!D) D = await Promise.race([ask('begin'), new Promise((_, no) => setTimeout(() => no(new Error('no answer after 90 seconds')), 90000))]);
+    if (!D) throw new Error('no answer');
+  } catch (e) {          // never leave a dead button: say what went wrong and let them press it again
+    $('line').textContent = `It could not start (${(e && e.message) || e}). Press Initialize to try again. Details: data\\setup.log in the program's folder.`;
+    $('begin').disabled = false; core.want = 0.35; Tone.bad(); return;
+  }
   const w = D.was || {}; Object.assign(A, { assistant: w.assistant || '', user: w.user || '', gender: w.gender || '', call: w.call || '', voice: w.voice || 'male', accent: w.accent || 'british', allowed: { ...(w.allowed || {}) }, use: { ...A.use, ...(w.use || {}) } });
   const l = w.local || {}; if (l.enabled) { localSet = true; A.local = l.engine === 'ollama' ? l.ollama_model : 'light'; }
-  core.modules(Object.entries(D.jobs)); named();
+  core.modules(Object.entries(D.jobs)); showName();
   document.body.classList.remove('intro'); place(); $('setup').hidden = false; core.want = 0.35; go(0); quiet();
 };
 window.setup = { voice: (v) => { core.level = Math.max(core.level, v); } };
