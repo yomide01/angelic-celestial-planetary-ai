@@ -83,3 +83,4 @@ def run() -> None:
 
 threading.Timer(600, lambda: os._exit(2)).start()
 webview.start(run, gui="edgechromium", private_mode=False, storage_path=os.path.join(os.environ["ANGELIC_DATA"], "webview"))
+sys.exit(1)                             # the window closed before the check could finish
